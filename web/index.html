@@ -36,6 +36,12 @@
       <span id="current-section" class="current-section"></span>
       <div class="topbar-controls">
         <a id="account-link" href="#account" class="account-link" aria-label="Account settings"><span id="avatar" class="avatar" aria-hidden="true"></span><span id="account-name"></span><span class="account-chevron" data-icon="chevron" aria-hidden="true"></span></a>
+        <button type="button" id="start-selection" class="button secondary small mobile-select-start" data-action="start-selection">Select</button>
+      </div>
+      <div class="mobile-selection-header">
+        <button type="button" class="button plain" data-action="cancel-selection">Cancel</button>
+        <strong id="mobile-selection-count" role="status">0 selected</strong>
+        <button type="button" id="mobile-selection-actions" class="button secondary icon-only" data-sheet-target="selection-actions" data-sheet-title="Selection actions" aria-controls="action-sheet" aria-haspopup="dialog" aria-label="Selection actions"><span data-icon="more" aria-hidden="true"></span></button>
       </div>
     </header>
     <aside id="workspace-navigation" class="sidebar">

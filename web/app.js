@@ -171,6 +171,7 @@ function showSignin(message) {
   fileSelectionScope = undefined;
   setWorkspaceMenu(false);
   closeActionSheet();
+  workspace.classList.remove('mobile-selecting');
   if (dialog.open) dialog.close();
   duplicateResults = undefined;
   lastScan = undefined;
@@ -227,8 +228,9 @@ function readRoute() {
   return {name: allowed ? requested : 'media', params: new URLSearchParams(query)};
 }
 
-function sheetButton(label, target, title = label) {
-  return `<button type="button" class="button secondary small sheet-trigger" data-sheet-target="${target}" data-sheet-title="${escape(title)}" aria-haspopup="dialog" aria-controls="action-sheet">${icon('more')}${escape(label)}</button>`;
+function sheetButton(label, target, title = label, glyph = 'more') {
+  const name = label ? '' : ` aria-label="${escape(title)}" title="${escape(title)}"`;
+  return `<button type="button" class="button secondary small sheet-trigger${label ? '' : ' icon-only'}" data-sheet-target="${target}" data-sheet-title="${escape(title)}" aria-haspopup="dialog" aria-controls="action-sheet"${name}>${icon(glyph)}${escape(label)}</button>`;
 }
 
 function openActionSheet(trigger) {
@@ -252,8 +254,8 @@ function closeActionSheet() {
   restoreSheetControls();
 }
 
-function header(title, description, actions = '', moreActions = '') {
-  const more = moreActions ? `<div id="page-more-actions" class="page-more-actions">${moreActions}</div>${sheetButton('More', 'page-more-actions', title + ' actions')}` : '';
+function header(title, description, actions = '', moreActions = '', mobileMore = true) {
+  const more = moreActions ? `<div id="page-more-actions" class="page-more-actions">${moreActions}</div>${mobileMore ? sheetButton('More', 'page-more-actions', title + ' actions') : ''}` : '';
   return `<header class="page-header"><div><h1>${title}</h1><p class="subtle">${description}</p></div>${actions || more ? `<div class="page-actions">${actions}${more}</div>` : ''}</header>`;
 }
 
@@ -445,13 +447,13 @@ function shareCheckbox(item, purpose = ' for sharing') {
 function shareSelectionToolbar() {
   const files = route.name === 'files';
   const status = files ? ' role="status"' : '';
+  const disabled = shareSelection.size === 0;
   const fileActions = files ? `
     ${button('Download', 'download-selected-files', {appearance: 'secondary small', glyph: 'download', disabled: true})}
     ${button('Move to Trash', 'trash-selected-files', {appearance: 'danger-text small', glyph: 'trash', disabled: true})}` : '';
   return `<div id="share-selection-bar" class="row spread share-selection-bar${files ? ' files-selection-bar' : ''}"${shareSelection.size ? '' : ' hidden'}>
     <strong data-share-selection-count${status}>${plural(shareSelection.size, 'item')} selected</strong>
-    <div class="row selection-actions" id="selection-actions">${fileActions}${button('Clear', 'clear-share-selection', {appearance: 'plain small'})}${button('Share selected', 'share-selected', {appearance: 'primary small', glyph: 'link'})}</div>
-    ${sheetButton('Actions', 'selection-actions', 'Selection actions')}
+    <div class="row selection-actions" id="selection-actions">${fileActions}${button('Clear', 'clear-share-selection', {appearance: 'plain small', disabled})}${button('Share selected', 'share-selected', {appearance: 'primary small', glyph: 'link', disabled})}</div>
   </div>`;
 }
 
@@ -464,6 +466,10 @@ function shareSelectionControls(countId) {
 }
 
 function updateShareSelectionBar(change) {
+  el('#mobile-selection-count').textContent = `${numberFormat.format(shareSelection.size)} selected`;
+  for (const action of el('#selection-actions')?.querySelectorAll('[data-action="clear-share-selection"], [data-action="share-selected"]') || []) {
+    action.disabled = shareSelection.size === 0;
+  }
   const clear = main.querySelector('.toolbar [data-action="clear-share-selection"]');
   if (clear) clear.disabled = shareSelection.size === 0;
   const tally = main.querySelector('[data-share-selection-tally]');
@@ -499,6 +505,23 @@ function clearShareSelection() {
   updateShareSelectionBar({cleared: true});
 }
 
+function setMobileSelection(enabled) {
+  workspace.classList.toggle('mobile-selecting', enabled);
+  if (!enabled) clearShareSelection();
+  el(enabled ? '#mobile-selection-actions' : '#start-selection').focus({preventScroll: true});
+}
+
+main.addEventListener('click', (event) => {
+  if (!mobileLayout.matches || !workspace.classList.contains('mobile-selecting') ||
+      event.defaultPrevented || event.target.closest('.share-select')) return;
+  const item = event.target.closest('.file-table tbody tr, .media-tile');
+  const checkbox = item?.querySelector('[data-share-select]');
+  if (!checkbox) return;
+  event.preventDefault();
+  event.stopPropagation();
+  checkbox.click();
+});
+
 function breadcrumbs(path) {
   if (!path) return '<nav class="breadcrumbs" aria-label="Folder"><span aria-current="location">All files</span></nav>';
   const parts = path.split('/');
@@ -524,8 +547,8 @@ async function filesView(signal) {
   const galleryLink = path ? linkButton('View media', withQuery('#media', {path}), 'secondary', 'image') : '';
   const scan = path ? linkButton('Find duplicates', withQuery('#duplicates', {folder: path}), 'secondary', 'layers') : '';
   const share = path ? button('Share folder', 'create-share', {value: path, glyph: 'link'}) : '';
-  main.innerHTML = `${header('Files', 'Upload, browse, and download files in your vault.', upload, `${uploadFolder}${newFolder}${refresh}${galleryLink}${scan}${share}`)}
-    <div class="toolbar files-toolbar">${breadcrumbs(path)}<div class="row">${shareSelectionControls('files-count')}${sheetButton('Filter & sort', 'file-controls', 'Filter and sort')}</div></div>
+  main.innerHTML = `${header('Files', 'Upload, browse, and download files in your vault.', upload, `${uploadFolder}${newFolder}${refresh}${galleryLink}${scan}${share}`, false)}
+    <div class="toolbar files-toolbar">${breadcrumbs(path)}<div class="row">${shareSelectionControls('files-count')}${sheetButton('Filter & sort', 'file-controls', 'Filter and sort')}${sheetButton('', 'page-more-actions', 'Folder actions', 'folder')}</div></div>
     ${fileFilterControls(filter, sort, order)}<div id="items">${loading()}</div>${shareSelectionToolbar()}`;
   await liveFileListing(scope, sort, order);
 }
@@ -677,9 +700,9 @@ function updateFileSelection() {
   const selected = control ? selectedListedFiles(scope).length : 0;
   const download = el('[data-action="download-selected-files"]');
   const trash = el('[data-action="trash-selected-files"]');
-  download.hidden = selected === 0;
+  download.hidden = selected === 0 && !mobileLayout.matches;
   download.disabled = selected === 0 || Boolean(scope.downloading);
-  trash.hidden = selected === 0;
+  trash.hidden = selected === 0 && !mobileLayout.matches;
   trash.disabled = selected === 0;
   if (!control) return;
   const busy = Boolean(scope.selecting);
@@ -1671,6 +1694,9 @@ async function navigate() {
   viewRequest = new AbortController();
   const {signal} = viewRequest;
   route = readRoute();
+  const selectionAvailable = route.name === 'files' || route.name === 'media';
+  workspace.classList.toggle('selection-available', selectionAvailable);
+  if (!selectionAvailable) workspace.classList.remove('mobile-selecting');
   imageListing = undefined;
   mediaImageSource = undefined;
   refreshMedia = undefined;
@@ -1706,6 +1732,8 @@ const actions = {
   'create-share': createShareForm,
   'sort-files': sortFiles,
   'clear-file-filter': () => filterFiles(),
+  'start-selection': () => setMobileSelection(true),
+  'cancel-selection': () => setMobileSelection(false),
   'download-selected-files': downloadFileSelection,
   'trash-file': confirmTrashFiles,
   'trash-selected-files': confirmTrashFiles,
@@ -1848,7 +1876,9 @@ sheet.addEventListener('close', () => {
   if (!sheet.open) restoreSheetControls();
 });
 mobileLayout.addEventListener('change', ({matches}) => {
+  updateFileSelection();
   if (matches) return;
+  workspace.classList.remove('mobile-selecting');
   setWorkspaceMenu(false);
   closeActionSheet();
 });

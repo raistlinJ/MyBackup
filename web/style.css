@@ -97,7 +97,7 @@ h3 { font-size: 1.02rem; }
 #account-name { max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-chevron svg { width: 15px; color: var(--muted); }
 .avatar { display: inline-grid; place-items: center; height: 30px; width: 30px; background: var(--green-soft); border-radius: 50%; color: var(--green-dark); font-size: .8rem; font-weight: 740; }
-.mobile-brand, .workspace-menu, .drawer-heading, .sheet-trigger { display: none; }
+.mobile-brand, .workspace-menu, .drawer-heading, .sheet-trigger, .mobile-select-start, .mobile-selection-header { display: none; }
 .content { grid-area: 2 / 2; width: 100%; min-width: 0; margin: 0 auto; max-width: 1550px; padding: clamp(21px, 4vw, 50px); }
 .content:focus { outline: none; }
 .page-header { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 16px; margin-bottom: 23px; }
@@ -423,6 +423,22 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
   .account-link .avatar { flex: none; }
   #account-name { max-width: min(16vw, 95px); }
   .workspace-menu, .sheet-trigger { display: inline-flex; }
+  .workspace.selection-available .mobile-select-start { display: inline-flex; }
+  .workspace.selection-available #account-name { display: none; }
+  .workspace.mobile-selecting .topbar > :not(.mobile-selection-header) { display: none; }
+  .workspace.mobile-selecting .mobile-selection-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+  }
+  .mobile-selection-header .button:first-child { justify-self: start; }
+  .mobile-selection-header .button:last-child { justify-self: end; }
+  .workspace:not(.mobile-selecting) :is(.file-table, .media-month) .share-select { display: none; }
+  .workspace:not(.mobile-selecting) .media-tile:has(.share-select :checked) .media-card { outline: none; }
+  .workspace.mobile-selecting .file-table tbody .actions { display: none; }
+  .workspace.mobile-selecting .file-table tr:has([data-share-select]:checked) { background: var(--green-soft); }
   .workspace > .sidebar { display: none; }
   .workspace-drawer {
     position: fixed;
@@ -459,8 +475,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
   .share-select { min-width: 44px; }
   input:not([type="checkbox"]):not([type="radio"]), select, textarea { min-height: 44px; font-size: 16px; }
   .share-selection-bar { bottom: max(8px, env(safe-area-inset-bottom)); }
-  #share-selection-bar { width: min(100%, 390px); }
-  .page-actions .page-more-actions, #main > .file-controls, #share-selection-bar .selection-actions,
+  #share-selection-bar, .page-actions .page-more-actions, #main > .file-controls,
   .media-toolbar :is(#media-type-filters, [data-share-selection-tally]),
   :is(.files-toolbar, .media-toolbar) [data-action="clear-share-selection"] { display: none; }
   .files-toolbar .breadcrumbs { flex: 1 1 125px; }

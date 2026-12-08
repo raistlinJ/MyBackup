@@ -158,6 +158,7 @@ async function submit(form, operation) {
 function showSignin(message) {
   session = undefined;
   viewRequest?.abort();
+  fileSelectionScope = undefined;
   if (dialog.open) dialog.close();
   duplicateResults = undefined;
   lastScan = undefined;
@@ -389,11 +390,14 @@ function shareCheckbox(item, purpose = ' for sharing') {
 }
 
 function shareSelectionToolbar() {
-  const status = route.name === 'media' ? '' : ' role="status"';
-  const trash = route.name === 'files' ? button('Move to Trash', 'trash-selected-files', {appearance: 'danger-text small', glyph: 'trash', disabled: true}) : '';
-  return `<div id="share-selection-bar" class="row spread share-selection-bar"${shareSelection.size ? '' : ' hidden'}>
+  const files = route.name === 'files';
+  const status = files ? ' role="status"' : '';
+  const fileActions = files ? `
+    ${button('Download', 'download-selected-files', {appearance: 'secondary small', glyph: 'download', disabled: true})}
+    ${button('Move to Trash', 'trash-selected-files', {appearance: 'danger-text small', glyph: 'trash', disabled: true})}` : '';
+  return `<div id="share-selection-bar" class="row spread share-selection-bar${files ? ' files-selection-bar' : ''}"${shareSelection.size ? '' : ' hidden'}>
     <strong data-share-selection-count${status}>${plural(shareSelection.size, 'item')} selected</strong>
-    <div class="row">${trash}${button('Clear', 'clear-share-selection', {appearance: 'plain small'})}${button('Share selected', 'share-selected', {appearance: 'primary small', glyph: 'link'})}</div>
+    <div class="row">${fileActions}${button('Clear', 'clear-share-selection', {appearance: 'plain small'})}${button('Share selected', 'share-selected', {appearance: 'primary small', glyph: 'link'})}</div>
   </div>`;
 }
 
@@ -466,13 +470,7 @@ async function filesView(signal) {
   const galleryLink = path ? linkButton('View media', withQuery('#media', {path}), 'secondary', 'image') : '';
   const scan = path ? linkButton('Find duplicates', withQuery('#duplicates', {folder: path}), 'secondary', 'layers') : '';
   const share = path ? button('Share folder', 'create-share', {value: path, glyph: 'link'}) : '';
-  const options = `<select id="file-options" class="button secondary" aria-label="Options" title="Options for selected files and folders" disabled>
-    <option value="" selected disabled>Options</option>
-    <option value="share">Share</option>
-    <option value="download">Download</option>
-    <option value="delete">Delete</option>
-  </select>`;
-  main.innerHTML = `${header('Files', 'Upload, browse, and download files in your vault.', `${upload}${uploadFolder}${newFolder}${refresh}${galleryLink}${scan}${share}${options}`)}
+  main.innerHTML = `${header('Files', 'Upload, browse, and download files in your vault.', `${upload}${uploadFolder}${newFolder}${refresh}${galleryLink}${scan}${share}`)}
     <div class="toolbar">${breadcrumbs(path)}${shareSelectionControls('files-count')}</div>
     ${fileFilterControls(filter, sort, order)}<div id="items">${loading()}</div>${shareSelectionToolbar()}`;
   await liveFileListing(scope, sort, order);
@@ -617,15 +615,16 @@ async function selectedFileActionPaths(scope) {
 }
 
 function updateFileSelection() {
-  const bulkTrash = el('[data-action="trash-selected-files"]');
-  const options = el('#file-options');
   const scope = fileSelectionScope;
-  if (!options || !scope) return;
+  if (!scope) return;
   const control = el('[data-file-folder-select]');
   const selected = control ? selectedListedFiles(scope).length : 0;
-  options.disabled = selected === 0 || Boolean(scope.choosingOption);
-  bulkTrash.hidden = selected === 0;
-  bulkTrash.disabled = selected === 0;
+  const download = el('[data-action="download-selected-files"]');
+  const trash = el('[data-action="trash-selected-files"]');
+  download.hidden = selected === 0;
+  download.disabled = selected === 0 || Boolean(scope.downloading);
+  trash.hidden = selected === 0;
+  trash.disabled = selected === 0;
   if (!control) return;
   const busy = Boolean(scope.selecting);
   const pageSelected = [...entries.keys()].every((path) => shareSelection.has(path));
@@ -663,47 +662,33 @@ async function selectFolderItems(checked) {
   }
 }
 
-async function chooseFileOption(control) {
-  const action = control.value;
-  control.value = '';
+async function downloadFileSelection() {
   const scope = fileSelectionScope;
-  if (!action || !scope || scope.choosingOption) return;
-  scope.choosingOption = true;
+  if (!scope || scope.downloading) return;
+  scope.downloading = true;
   updateFileSelection();
   try {
-    if (action === 'delete') {
-      await confirmTrashFiles();
-      return;
-    }
     const paths = await selectedFileActionPaths(scope);
     if (scope.signal.aborted || !paths.length) return;
-    if (action === 'share') {
-      if (paths.length === 1) createShareForm(paths[0]);
-      else await shareSelected(paths);
-    } else if (action === 'download') {
-      downloadFileSelection(scope.path, paths);
+
+    const form = document.createElement('form');
+    form.hidden = true;
+    form.method = 'post';
+    form.action = '/api/files/download';
+    for (const [name, value] of Object.entries({path: scope.path, paths: JSON.stringify(paths)})) {
+      const field = document.createElement('input');
+      field.type = 'hidden';
+      field.name = name;
+      field.value = value;
+      form.append(field);
     }
+    document.body.append(form);
+    form.submit();
+    form.remove();
   } finally {
-    scope.choosingOption = false;
+    scope.downloading = false;
     if (!scope.signal.aborted) updateFileSelection();
   }
-}
-
-function downloadFileSelection(folder, paths) {
-  const form = document.createElement('form');
-  form.hidden = true;
-  form.method = 'post';
-  form.action = '/api/files/download';
-  for (const [name, value] of Object.entries({path: folder, paths: JSON.stringify(paths)})) {
-    const field = document.createElement('input');
-    field.type = 'hidden';
-    field.name = name;
-    field.value = value;
-    form.append(field);
-  }
-  document.body.append(form);
-  form.submit();
-  form.remove();
 }
 
 async function confirmTrashFiles(path) {
@@ -1048,7 +1033,8 @@ async function moveImage(direction) {
   }
 }
 
-async function shareSelected(paths = [...shareSelection]) {
+async function shareSelected() {
+  const paths = [...shareSelection];
   if (!paths.length) return;
   const {signal} = viewRequest;
   showDialog('Share selected', loading());
@@ -1651,6 +1637,7 @@ const actions = {
   'create-share': createShareForm,
   'sort-files': sortFiles,
   'clear-file-filter': () => filterFiles(),
+  'download-selected-files': downloadFileSelection,
   'trash-file': confirmTrashFiles,
   'trash-selected-files': confirmTrashFiles,
   'clear-share-selection': clearShareSelection,
@@ -1723,7 +1710,6 @@ document.addEventListener('change', (event) => {
   const input = event.target;
   if (input.matches('#scan-form select[name="scope"]')) updateScope();
   if (input.matches('#shared-folder-form select[name="folderId"]')) selectSharedFolder(input);
-  if (input.matches('#file-options')) chooseFileOption(input).catch((error) => showToast(error.message));
   if (input.matches('#file-sort')) {
     const [field, order] = input.value.split(':');
     setFileSort(field, order, '#file-sort').catch((error) => showToast(error.message));

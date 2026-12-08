@@ -106,7 +106,7 @@ Opening **Files** or **Media** reads the current contents of your vault, includi
 
 In **Files**, click **Name**, **Modified**, or **Size** to sort the current folder. Click the same heading again to reverse the order. The filename filter searches across all pages and ignores case by default. Select **Regex** to match a regular expression. Use `(?i)` to ignore case in a regex, as in `(?i)\.(jpg|heic)$`.
 
-Use the checkbox to the left of **Name** to select every file and folder in the current listing, including items on other pages. Select at least one item to enable **Options**, then choose **Share**, **Download**, or **Delete**. A single file downloads in its original format. A folder or multiple items download as one ZIP streamed by the server. When a filter is active, **Options** applies to selected matches. **Delete** asks for confirmation and moves items to Trash, where you can restore them to their original paths or delete them permanently.
+Use the checkbox to the left of **Name** to select every file and folder in the current listing, including items on other pages. The selection bar offers **Download**, **Move to Trash**, and **Share selected**. One file downloads in its original format. A folder or multiple items download as one ZIP streamed by the server. With a filter active, **Download** and **Move to Trash** apply to selected matches. **Move to Trash** asks for confirmation. Open **Trash** to restore items or delete them permanently.
 
 Use **Upload media** in **Media** to file photos, videos, and audio in `Photos/<month-year>`, such as `Photos/December-2026`. The server uses the upload date in UTC and creates the folder as needed. Existing filenames in that folder are skipped.
 
@@ -165,7 +165,7 @@ For recipients outside your machine, create and copy the link while using MyBack
 
 ## Share selected files and folders
 
-Select the items you want to share and choose **Share selected** in **Files** or **Media**. You can also use **Options → Share** in **Files**. A single item selected through **Options** opens the one-time link form. For multiple items, create a named shared folder or add the selection to an existing one. Each shared folder stores references to paths in your vault, so existing files stay in place and use no extra file storage. A folder reference includes its current contents. If you move or rename an item over SFTP, add its new path to share it again.
+Select the items you want to share and choose **Share selected** in **Files** or **Media**. Create a named shared folder or add the selection to an existing one. Each shared folder stores references to paths in your vault, so existing files stay in place and use no extra file storage. A folder reference includes its current contents. If you move or rename an item over SFTP, add its new path to share it again.
 
 In **Media**, check the box beside a month to select every item in that month that matches the current filter, or click and drag a box around thumbnails to select a group.
 

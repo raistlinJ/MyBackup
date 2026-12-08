@@ -103,8 +103,6 @@ h3 { font-size: 1.02rem; }
 .page-header { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 16px; margin-bottom: 23px; }
 .page-header p { margin-top: 7px; }
 .page-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
-.page-actions #file-options { width: auto; }
-.page-actions #file-options:disabled { cursor: default; opacity: .65; }
 .surface { background: var(--white); border: 1px solid var(--line); border-radius: var(--radius); }
 .panel { padding: 20px; }
 .panel h2 + p { margin-top: 5px; }
@@ -120,6 +118,7 @@ h3 { font-size: 1.02rem; }
 .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 15px; }
 .share-selection-bar { position: sticky; bottom: 9px; z-index: 2; width: min(100%, 510px); margin: 12px auto 0; padding: 7px 10px; background: var(--white); border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: var(--shadow); }
 .share-selection-bar > .row { gap: 5px; }
+.files-selection-bar { width: fit-content; max-width: 100%; }
 .share-select { display: grid; flex: none; place-items: center; min-width: 34px; min-height: 34px; cursor: pointer; }
 .share-select input { cursor: pointer; }
 .filter-group { display: inline-flex; gap: 3px; align-items: center; background: var(--white); padding: 3px; border: 1px solid var(--line); border-radius: 11px; }

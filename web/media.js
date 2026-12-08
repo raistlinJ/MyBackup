@@ -36,7 +36,7 @@ async function mediaView(signal) {
   const upload = button('Upload media', 'upload-media', {appearance: 'primary', glyph: 'upload'});
   const refresh = button('Refresh', 'refresh', {glyph: 'refresh'});
   main.innerHTML = `${header('Media', 'Browse photos, videos, and audio from your backups.', `${upload}${refresh}`)}
-    <div class="toolbar"><nav class="filter-group" aria-label="Media type">${buttons}</nav>${shareSelectionControls()}</div>
+    <div class="toolbar media-toolbar"><nav class="filter-group" aria-label="Media type">${buttons}</nav>${shareSelectionControls()}</div>
     ${path ? `<p class="breadcrumbs">${linkButton('All folders', '#media', 'plain small')}<span aria-current="location">${escape(path)}</span></p>` : ''}
     <div id="items"><div class="surface load-state" role="status">Loading media timeline…</div></div>${shareSelectionToolbar()}`;
 
@@ -135,6 +135,10 @@ function mountMediaTimeline(container, path, kind, result, reload) {
     years.get(year).push(month);
   }
   container.innerHTML = `<div class="media-layout">
+    <label class="media-month-jump">Jump to month
+      <select>${[...years].map(([year, yearMonths]) => `<optgroup label="${year}">${yearMonths.map((month) =>
+        `<option value="${month.month}">${escape(month.label)}</option>`).join('')}</optgroup>`).join('')}</select>
+    </label>
     <div class="media-months">${months.map((month) => `<section class="media-month" data-month="${month.month}" aria-labelledby="month-${month.month}">
       <header class="media-month-heading"><label class="share-select"><input type="checkbox" data-select-month="${month.month}" aria-label="Select all in ${escape(month.label)}"></label>
         <h2 id="month-${month.month}">${escape(month.label)}</h2><span class="quiet">${plural(month.count, 'item')}</span></header>
@@ -147,6 +151,8 @@ function mountMediaTimeline(container, path, kind, result, reload) {
       </div>`).join('')}</div></nav></div>`;
 
   mountMediaDragSelection(container, signal);
+  const mobileTimeline = container.querySelector('.media-month-jump');
+  const monthSelect = mobileTimeline.querySelector('select');
   const timeline = container.querySelector('.media-timeline');
   const timelineEntries = timeline.querySelector('.media-timeline-entries');
   const monthNodes = container.querySelectorAll('.media-month');
@@ -386,12 +392,17 @@ function mountMediaTimeline(container, path, kind, result, reload) {
     return -1;
   }
 
+  function monthLine() {
+    return Math.max(MEDIA_MONTH_LINE, mobileTimeline.getBoundingClientRect().bottom + 18);
+  }
+
   function monthAtTop() {
+    const line = monthLine();
     let low = 0;
     let high = months.length;
     while (low < high) {
       const middle = (low + high) >> 1;
-      if (months[middle].node.getBoundingClientRect().top <= MEDIA_MONTH_LINE) low = middle + 1;
+      if (months[middle].node.getBoundingClientRect().top <= line) low = middle + 1;
       else high = middle;
     }
     return months[Math.max(0, low - 1)];
@@ -401,6 +412,7 @@ function mountMediaTimeline(container, path, kind, result, reload) {
     if (activeMonth === month) return;
     activeMonth?.jump.removeAttribute('aria-current');
     activeMonth = month;
+    monthSelect.value = month.month;
     month.jump.setAttribute('aria-current', 'date');
     activeYear?.classList.remove('active-year');
     activeYear = timelineYears.get(month.month.slice(0, 4));
@@ -420,13 +432,18 @@ function mountMediaTimeline(container, path, kind, result, reload) {
     });
   }
 
+  function jumpTo(month) {
+    if (!month) return;
+    month.node.scrollIntoView({block: 'start', inline: 'nearest', behavior: 'instant'});
+    setActive(month);
+  }
+
   timeline.addEventListener('click', (event) => {
     const jump = event.target.closest('.media-timeline-jump');
     if (!jump) return;
-    const month = jump.dataset.month ? months[byMonth.get(jump.dataset.month)] : years.get(jump.dataset.year)[0];
-    month.node.scrollIntoView({block: 'start', inline: 'nearest', behavior: 'instant'});
-    setActive(month);
-  });
+    jumpTo(jump.dataset.month ? months[byMonth.get(jump.dataset.month)] : years.get(jump.dataset.year)[0]);
+  }, {signal});
+  monthSelect.addEventListener('change', () => jumpTo(months[byMonth.get(monthSelect.value)]), {signal});
   window.addEventListener('scroll', trackScroll, {signal, passive: true});
   window.addEventListener('resize', trackScroll, {signal});
 
@@ -451,13 +468,13 @@ function mountMediaTimeline(container, path, kind, result, reload) {
     anchor() {
       const month = monthAtTop();
       const top = month.node.getBoundingClientRect().top;
-      return top <= MEDIA_MONTH_LINE ? {month: month.month, top} : undefined;
+      return top <= monthLine() ? {month: month.month, top} : undefined;
     },
     restore(anchor) {
       const month = months[byMonth.get(anchor?.month)];
       if (month) {
         const {top, height} = month.node.getBoundingClientRect();
-        window.scrollBy({top: top - Math.max(anchor.top, -height + MEDIA_MONTH_LINE), behavior: 'instant'});
+        window.scrollBy({top: top - Math.max(anchor.top, -height + monthLine()), behavior: 'instant'});
       }
       setActive(monthAtTop());
     },

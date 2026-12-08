@@ -86,18 +86,20 @@ function breadcrumbs(name, path) {
 }
 
 function fileRow(item, writable, selectable) {
+  const folder = item.kind === 'folder';
   const checkbox = selectable ? `<label class="share-select"><input type="checkbox" data-select-shared-path
     value="${escape(item.path).replaceAll('\r', '&#13;')}" aria-label="Select ${escape(item.name)}"${selectedPaths.has(item.path) ? ' checked' : ''}></label>` : '';
-  const name = item.kind === 'folder'
+  const name = folder
     ? `<a class="item break" data-share-folder-link href="${escape(address(item.path))}">${escape(item.name)}</a><span class="path-label">Folder</span>`
     : `<strong class="break">${escape(item.name)}</strong>`;
-  const nameCell = `<td><div class="file-select-name">${checkbox}<div>${name}</div></div></td>`;
-  if (item.kind === 'folder') return `<tr>${nameCell}<td class="secondary-cell">—</td><td></td></tr>`;
-  return `<tr>${nameCell}<td class="secondary-cell nowrap">${size(item.size)}</td>
-    <td class="actions"><div class="row">
-      <a class="button secondary small" href="${escape(endpoint(item.path, true))}" download>Download</a>
+  return `<tr role="row"${folder ? ' class="guest-folder-row"' : ''}>
+    <td role="cell" class="guest-file-name"><div class="file-select-name">${checkbox}<div>${name}</div></div></td>
+    <td role="cell" class="guest-file-size secondary-cell nowrap">${folder ? '—' : size(item.size)}</td>
+    <td role="cell" class="actions">${folder ? '' : `<div class="row">
+      <a class="button secondary small" href="${escape(endpoint(item.path, true))}" aria-label="Download ${escape(item.name)}" download>Download</a>
       ${writable ? `<button type="button" class="button plain small" data-replace-path="${escape(item.path)}" aria-label="Replace ${escape(item.name)}">Replace</button>` : ''}
-    </div></td></tr>`;
+    </div>`}</td>
+  </tr>`;
 }
 
 function selectionBar() {
@@ -151,11 +153,11 @@ function listing(share) {
     ${breadcrumbs(share.name, share.path)}
     <p class="share-feedback" id="upload-feedback" role="status" hidden></p>
     <div class="share-list">
-      ${files.length ? `<div class="surface table-panel"><table class="data-table" aria-label="Shared files">
-        <thead><tr><th scope="col">${selectable ? `<div class="file-select-name"><label class="share-select" title="Select all in this folder">
+      ${files.length ? `<div class="surface table-panel"><table class="data-table guest-file-table" role="table" aria-label="Shared files">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">${selectable ? `<div class="file-select-name"><label class="share-select" title="Select all in this folder">
           <input type="checkbox" id="select-shared-folder" aria-label="Select all in this folder"></label>Name</div>` : 'Name'}</th>
-          <th scope="col" class="secondary-cell">Size</th><th scope="col" class="actions">Actions</th></tr></thead>
-        <tbody>${files.map((item) => fileRow(item, writable && !collection, selectable)).join('')}</tbody>
+          <th scope="col" role="columnheader" class="secondary-cell">Size</th><th scope="col" role="columnheader" class="actions">Actions</th></tr></thead>
+        <tbody role="rowgroup">${files.map((item) => fileRow(item, writable && !collection, selectable)).join('')}</tbody>
       </table></div>` : '<div class="surface empty"><h2>This folder is empty</h2></div>'}
     </div>
     ${writable && share.kind === 'folder' ? `<form id="upload-form" class="surface panel share-upload">

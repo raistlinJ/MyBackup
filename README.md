@@ -193,7 +193,7 @@ Both listeners default to loopback. For network access, expose the SFTP listener
 | `MYBACKUP_SECURE_COOKIES` | Set to `1` behind an HTTPS reverse proxy. Built-in HTTPS enables secure cookies automatically. |
 | `MYBACKUP_TRUST_PROXY_HEADERS` | Set to `1` when the HTTP listener is accessible only through a reverse proxy that sets `X-Real-IP`. This preserves per-client sign-in rate limits. The Nginx override sets it automatically. |
 
-The web client works in iPhone Safari. It plays formats supported by the device and offers original downloads for other formats. File transfers and any recurring backup schedule run through your SFTP client or backup software.
+The web client adapts to phones and tablets. On narrow screens, use **Menu** to switch sections or open the SFTP connection details. File listings and guest shares stack names, details, and actions so they fit on screen. In **Media**, use **Jump to month** to navigate the gallery. The browser plays formats supported by your device and offers original downloads for other formats. File transfers and any recurring backup schedule run through your SFTP client or backup software.
 
 Use one MyBackup process per data directory and vault base. Store the vault base on a filesystem with enough capacity for active files and Trash. Disabling or removing an account revokes access and keeps its vault under the configured base directory. To recover the data into another account, copy it from the preserved vault as the server operator. For a recoverable copy of the server, back up `MYBACKUP_DATA`, including `accounts.json` and `ssh_host_ed25519_key`, as well as any separately configured vault directory.
 

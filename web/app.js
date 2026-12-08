@@ -21,6 +21,7 @@ const paths = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   play: '<path d="m9 5 11 7-11 7Z" fill="currentColor" stroke="none"/>',
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
+  menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   'sort-up': '<path d="M12 19V5m-5 5 5-5 5 5"/>',
   'sort-down': '<path d="M12 5v14m-5-5 5 5 5-5"/>',
   sort: '<path d="m8 9 4-4 4 4m-8 6 4 4 4-4"/>',
@@ -33,6 +34,8 @@ const el = (selector) => document.querySelector(selector);
 const main = el('#main');
 const dialog = el('#dialog');
 const toast = el('#toast');
+const workspace = el('#workspace');
+const workspaceMenu = el('#workspace-menu');
 const sections = {media: 'Media', files: 'Files', duplicates: 'Duplicates', shares: 'Shares', trash: 'Trash', users: 'Users', account: 'Account'};
 const PAGE_SIZE = 60;
 const CHANGE_POLL_MS = 2500;
@@ -159,6 +162,7 @@ function showSignin(message) {
   session = undefined;
   viewRequest?.abort();
   fileSelectionScope = undefined;
+  setWorkspaceMenu(false);
   if (dialog.open) dialog.close();
   duplicateResults = undefined;
   lastScan = undefined;
@@ -174,7 +178,7 @@ function showSignin(message) {
   trashItems.clear();
   toast.hidden = true;
   main.replaceChildren();
-  el('#workspace').hidden = true;
+  workspace.hidden = true;
   el('#startup').hidden = true;
   el('#signin').hidden = false;
   const form = el('#signin-form');
@@ -188,11 +192,16 @@ function showWorkspace(account) {
   session = account;
   el('#signin').hidden = true;
   el('#startup').hidden = true;
-  el('#workspace').hidden = false;
+  workspace.hidden = false;
   el('#users-nav').hidden = !session.admin;
   el('#account-name').textContent = session.username;
   el('#avatar').textContent = session.username.slice(0, 2).toUpperCase();
   navigate();
+}
+
+function setWorkspaceMenu(open) {
+  workspaceMenu.setAttribute('aria-expanded', String(open));
+  workspace.classList.toggle('menu-open', open);
 }
 
 function readRoute() {
@@ -471,7 +480,7 @@ async function filesView(signal) {
   const scan = path ? linkButton('Find duplicates', withQuery('#duplicates', {folder: path}), 'secondary', 'layers') : '';
   const share = path ? button('Share folder', 'create-share', {value: path, glyph: 'link'}) : '';
   main.innerHTML = `${header('Files', 'Upload, browse, and download files in your vault.', `${upload}${uploadFolder}${newFolder}${refresh}${galleryLink}${scan}${share}`)}
-    <div class="toolbar">${breadcrumbs(path)}${shareSelectionControls('files-count')}</div>
+    <div class="toolbar files-toolbar">${breadcrumbs(path)}${shareSelectionControls('files-count')}</div>
     ${fileFilterControls(filter, sort, order)}<div id="items">${loading()}</div>${shareSelectionToolbar()}`;
   await liveFileListing(scope, sort, order);
 }
@@ -504,7 +513,7 @@ function fileSortHeader(field, label, sort, order, {className = '', prefix = ''}
   const direction = order === 'desc' ? 'descending' : 'ascending';
   const glyph = active ? (order === 'desc' ? 'sort-down' : 'sort-up') : 'sort';
   const control = `<button type="button" class="file-sort-button" data-action="sort-files" data-value="${field}">${label}${icon(glyph)}</button>`;
-  return `<th scope="col" class="${className}"${active ? ` aria-sort="${direction}"` : ''}>${prefix ? `<div class="file-select-name">${prefix}${control}</div>` : control}</th>`;
+  return `<th role="columnheader" scope="col" class="${className}"${active ? ` aria-sort="${direction}"` : ''}>${prefix ? `<div class="file-select-name">${prefix}${control}</div>` : control}</th>`;
 }
 
 function fileListing(items, result, sort, order, filtered) {
@@ -512,14 +521,14 @@ function fileListing(items, result, sort, order, filtered) {
   if (!items.length) return empty('folder', 'This folder is empty', 'Create a folder or upload files to get started.');
   const selectionLabel = filtered ? 'Select all matching items' : 'Select all items in this folder';
   const prefix = `<label class="share-select" title="${selectionLabel}"><input type="checkbox" data-file-folder-select data-total="${result.total}" aria-label="${selectionLabel}"></label>`;
-  return `<div class="surface table-panel"><table class="data-table" aria-label="Files">
-    <thead><tr>
+  return `<div class="surface table-panel"><table class="data-table file-table" role="table" aria-label="Files">
+    <thead role="rowgroup"><tr role="row">
       ${fileSortHeader('name', 'Name', sort, order, {prefix})}
       ${fileSortHeader('modified', 'Modified', sort, order, {className: 'optional-cell'})}
       ${fileSortHeader('size', 'Size', sort, order, {className: 'secondary-cell'})}
-      <th scope="col" class="actions">Actions</th>
+      <th role="columnheader" scope="col" class="actions">Actions</th>
     </tr></thead>
-    <tbody>${items.map(fileRow).join('')}</tbody>
+    <tbody role="rowgroup">${items.map(fileRow).join('')}</tbody>
     </table></div>${pager(result)}`;
 }
 
@@ -560,11 +569,11 @@ function fileRow(item) {
   const path = escape(item.path);
   const name = escape(item.name);
   const folder = item.kind === 'folder';
-  return `<tr>
-    <td><div class="file-select-name">${shareCheckbox(item, '')}${fileItem(item)}</div></td>
-    <td class="optional-cell nowrap">${escape(date(item.modified))}</td>
-    <td class="secondary-cell nowrap">${folder ? '—' : size(item.size)}</td>
-    <td class="actions"><div class="row">
+  return `<tr role="row">
+    <td role="cell"><div class="file-select-name">${shareCheckbox(item, '')}${fileItem(item)}</div></td>
+    <td role="cell" class="optional-cell file-modified nowrap">${escape(date(item.modified))}</td>
+    <td role="cell" class="secondary-cell file-size nowrap">${folder ? '—' : size(item.size)}</td>
+    <td role="cell" class="actions"><div class="row">
       ${folder ? '' : download(item, true)}
       <button type="button" class="button plain small icon-only" data-action="create-share" data-value="${path}" aria-label="Share ${name}" title="Share ${name}">${icon('link')}</button>
       <button type="button" class="button danger-text small icon-only" data-action="trash-file" data-value="${path}" aria-label="Move ${name} to Trash" title="Move to Trash">${icon('trash')}</button>
@@ -1202,16 +1211,20 @@ function shareLabel(share) {
   return share.folderId ? sharedFolders.get(share.folderId)?.name || 'Shared folder' : share.path || 'All files';
 }
 
+function recordField(label, value, className = '') {
+  return `<td role="cell" class="record-field ${className}"><span class="record-field-label" aria-hidden="true">${label}</span>${value}</td>`;
+}
+
 function shareLinkTable(records) {
-  return `<div class="surface table-panel"><table class="data-table" aria-label="One-time share links">
-    <thead><tr><th scope="col">Shared item</th><th scope="col">Status</th><th scope="col" class="optional-cell">Link expires</th><th scope="col" class="actions">Actions</th></tr></thead>
-    <tbody>${records.map((share) => {
+  return `<div class="surface table-panel"><table class="data-table record-table" role="table" aria-label="One-time share links">
+    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Shared item</th><th role="columnheader" scope="col">Status</th><th role="columnheader" scope="col" class="optional-cell">Link expires</th><th role="columnheader" scope="col" class="actions">Actions</th></tr></thead>
+    <tbody role="rowgroup">${records.map((share) => {
       const status = shareStatus(share);
       const finished = status === 'Expired' || status === 'Session ended';
-      return `<tr><td><strong class="break">${escape(shareLabel(share))}</strong><span class="path-label">${share.mode === 'write' ? 'Read &amp; write' : 'Read-only'}</span></td>
-        <td><span class="pill${finished ? ' disabled' : ''}">${status}</span></td>
-        <td class="optional-cell nowrap">${escape(shareDateFormat.format(new Date(share.expiresAt)))}</td>
-        <td class="actions">${button('Revoke', 'revoke-share', {value: share.id, appearance: 'danger-text small'})}</td></tr>`;
+      return `<tr role="row"><td role="cell"><strong class="break">${escape(shareLabel(share))}</strong><span class="path-label">${share.mode === 'write' ? 'Read &amp; write' : 'Read-only'}</span></td>
+        ${recordField('Status', `<span class="pill${finished ? ' disabled' : ''}">${status}</span>`)}
+        ${recordField('Link expires', escape(shareDateFormat.format(new Date(share.expiresAt))), 'optional-cell nowrap')}
+        <td role="cell" class="actions">${button('Revoke', 'revoke-share', {value: share.id, appearance: 'danger-text small'})}</td></tr>`;
     }).join('')}</tbody>
     </table></div>`;
 }
@@ -1465,9 +1478,13 @@ async function trashView(signal) {
   }
   const totalSize = items.some((item) => item.kind === 'folder') ? '' : ` · ${size(result.totalBytes)}`;
   el('#items').innerHTML = `<div class="toolbar"><p class="muted-text">${plural(items.length, 'item')}${totalSize} in Trash</p></div>
-    <div class="surface table-panel"><table class="data-table" aria-label="Trashed items"><thead><tr><th scope="col">Original item</th><th scope="col" class="optional-cell">Moved to Trash</th><th scope="col" class="secondary-cell">Size</th><th scope="col" class="actions">Actions</th></tr></thead><tbody>
-    ${items.map((item) => `<tr><td><strong class="break">${escape(item.name)}</strong><span class="path-label">${escape(item.path)}</span></td><td class="optional-cell nowrap">${escape(date(item.trashed))}</td><td class="secondary-cell nowrap">${item.kind === 'folder' ? '—' : size(item.size)}</td>
-    <td class="actions"><div class="row">${button('Restore', 'restore', {value: item.id, appearance: 'secondary small'})}${button('Delete', 'purge', {value: item.id, appearance: 'danger-text small'})}</div></td></tr>`).join('')}
+    <div class="surface table-panel"><table class="data-table record-table" role="table" aria-label="Trashed items">
+    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Original item</th><th role="columnheader" scope="col" class="optional-cell">Moved to Trash</th><th role="columnheader" scope="col" class="secondary-cell">Size</th><th role="columnheader" scope="col" class="actions">Actions</th></tr></thead>
+    <tbody role="rowgroup">${items.map((item) => `<tr role="row">
+      <td role="cell"><strong class="break">${escape(item.name)}</strong><span class="path-label">${escape(item.path)}</span></td>
+      ${recordField('Moved to Trash', escape(date(item.trashed)), 'optional-cell nowrap')}
+      ${recordField('Size', item.kind === 'folder' ? '—' : size(item.size), 'secondary-cell nowrap')}
+      <td role="cell" class="actions"><div class="row">${button('Restore', 'restore', {value: item.id, appearance: 'secondary small'})}${button('Delete', 'purge', {value: item.id, appearance: 'danger-text small'})}</div></td></tr>`).join('')}
     </tbody></table></div>`;
 }
 
@@ -1509,10 +1526,14 @@ async function usersView(signal) {
   if (signal.aborted) return;
   const records = result.users || [];
   users = new Map(records.map((user) => [user.username, user]));
-  el('#items').innerHTML = `<div class="surface table-panel"><table class="data-table" aria-label="Users"><thead><tr><th scope="col">Username</th><th scope="col">Status</th><th scope="col" class="optional-cell">Role</th><th scope="col" class="optional-cell">Created</th><th scope="col" class="actions">Actions</th></tr></thead>
-    <tbody>${records.map((user) => `<tr><td><strong class="break">${escape(user.username)}</strong>${user.username === session.username ? '<span class="path-label">Your account</span>' : ''}</td>
-      <td><span class="pill${user.disabled ? ' disabled' : ''}">${user.disabled ? 'Disabled' : 'Active'}</span></td><td class="optional-cell">${user.admin ? 'Admin' : 'Member'}</td><td class="optional-cell nowrap">${escape(date(user.createdAt))}</td>
-      <td class="actions"><div class="row">${user.username === session.username ? linkButton('Account', '#account', 'secondary small') : `${button('Manage', 'manage-user', {value: user.username, appearance: 'secondary small'})}${button('Remove', 'remove-user', {value: user.username, appearance: 'danger-text small'})}`}</div></td></tr>`).join('')}
+  el('#items').innerHTML = `<div class="surface table-panel"><table class="data-table record-table" role="table" aria-label="Users">
+    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Username</th><th role="columnheader" scope="col">Status</th><th role="columnheader" scope="col" class="optional-cell">Role</th><th role="columnheader" scope="col" class="optional-cell">Created</th><th role="columnheader" scope="col" class="actions">Actions</th></tr></thead>
+    <tbody role="rowgroup">${records.map((user) => `<tr role="row">
+      <td role="cell"><strong class="break">${escape(user.username)}</strong>${user.username === session.username ? '<span class="path-label">Your account</span>' : ''}</td>
+      ${recordField('Status', `<span class="pill${user.disabled ? ' disabled' : ''}">${user.disabled ? 'Disabled' : 'Active'}</span>`)}
+      ${recordField('Role', user.admin ? 'Admin' : 'Member', 'optional-cell')}
+      ${recordField('Created', escape(date(user.createdAt)), 'optional-cell nowrap')}
+      <td role="cell" class="actions"><div class="row">${user.username === session.username ? linkButton('Account', '#account', 'secondary small') : `${button('Manage', 'manage-user', {value: user.username, appearance: 'secondary small'})}${button('Remove', 'remove-user', {value: user.username, appearance: 'danger-text small'})}`}</div></td></tr>`).join('')}
     </tbody></table></div>`;
 }
 
@@ -1690,6 +1711,11 @@ const forms = {
 };
 
 document.addEventListener('click', async (event) => {
+  if (workspace.classList.contains('menu-open') &&
+      (!event.target.closest('#workspace-menu, #workspace-navigation') ||
+       event.target.closest('#workspace-navigation a, .sidebar-connection'))) {
+    setWorkspaceMenu(false);
+  }
   const target = event.target.closest('[data-action]');
   if (!target || !Object.hasOwn(actions, target.dataset.action)) return;
   try {
@@ -1754,10 +1780,21 @@ dialog.addEventListener('close', () => {
   dialog.replaceChildren();
 });
 window.addEventListener('hashchange', () => {
+  setWorkspaceMenu(false);
   if (dialog.open) dialog.close();
   window.scrollTo(0, 0);
   navigate();
   if (session) main.focus({preventScroll: true});
+});
+
+workspaceMenu.addEventListener('click', () => setWorkspaceMenu(workspaceMenu.getAttribute('aria-expanded') === 'false'));
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || !workspace.classList.contains('menu-open')) return;
+  setWorkspaceMenu(false);
+  workspaceMenu.focus();
+});
+window.matchMedia('(max-width: 680px), (pointer: coarse) and (max-height: 500px)').addEventListener('change', ({matches}) => {
+  if (!matches) setWorkspaceMenu(false);
 });
 
 for (const node of document.querySelectorAll('[data-icon]')) node.innerHTML = svg(node.dataset.icon);

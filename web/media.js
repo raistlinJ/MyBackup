@@ -35,8 +35,9 @@ async function mediaView(signal) {
   }).join('');
   const upload = button('Upload media', 'upload-media', {appearance: 'primary', glyph: 'upload'});
   const refresh = button('Refresh', 'refresh', {glyph: 'refresh'});
+  const mediaType = filters.find(([value]) => value === kind)[1];
   main.innerHTML = `${header('Media', 'Browse photos, videos, and audio from your backups.', `${upload}${refresh}`)}
-    <div class="toolbar media-toolbar"><nav class="filter-group" aria-label="Media type">${buttons}</nav>${shareSelectionControls()}</div>
+    <div class="toolbar media-toolbar"><nav id="media-type-filters" class="filter-group" aria-label="Media type">${buttons}</nav>${sheetButton(mediaType, 'media-type-filters', 'Media type')}${shareSelectionControls()}</div>
     ${path ? `<p class="breadcrumbs">${linkButton('All folders', '#media', 'plain small')}<span aria-current="location">${escape(path)}</span></p>` : ''}
     <div id="items"><div class="surface load-state" role="status">Loading media timeline…</div></div>${shareSelectionToolbar()}`;
 

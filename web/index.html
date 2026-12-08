@@ -29,17 +29,21 @@
 
   <div id="workspace" class="workspace" hidden>
     <header class="topbar">
+      <button type="button" id="workspace-menu" class="button plain icon-only workspace-menu" aria-controls="workspace-drawer" aria-haspopup="dialog" aria-expanded="false" aria-label="Navigation menu">
+        <span data-icon="menu" aria-hidden="true"></span>
+      </button>
       <a href="#media" class="brand mobile-brand"><span class="brand-icon" data-icon="archive" aria-hidden="true"></span><span>MyBackup</span></a>
       <span id="current-section" class="current-section"></span>
       <div class="topbar-controls">
         <a id="account-link" href="#account" class="account-link" aria-label="Account settings"><span id="avatar" class="avatar" aria-hidden="true"></span><span id="account-name"></span><span class="account-chevron" data-icon="chevron" aria-hidden="true"></span></a>
-        <button type="button" id="workspace-menu" class="button secondary workspace-menu" aria-controls="workspace-navigation" aria-expanded="false">
-          <span data-icon="menu" aria-hidden="true"></span>Menu
-        </button>
       </div>
     </header>
     <aside id="workspace-navigation" class="sidebar">
       <a href="#media" class="brand"><span class="brand-icon" data-icon="archive" aria-hidden="true"></span><span>MyBackup</span></a>
+      <div class="drawer-heading row spread">
+        <h2 id="drawer-title">Navigation</h2>
+        <button type="button" id="close-drawer" class="button plain icon-only" aria-label="Close navigation" autofocus><span data-icon="close" aria-hidden="true"></span></button>
+      </div>
       <nav class="navigation" aria-label="Workspace">
         <a href="#media" data-route="media"><span data-icon="image" aria-hidden="true"></span>Media</a>
         <a href="#files" data-route="files"><span data-icon="folder" aria-hidden="true"></span>Files</a>
@@ -53,6 +57,11 @@
     <main id="main" class="content" tabindex="-1" aria-busy="false"></main>
   </div>
 
+  <dialog id="workspace-drawer" class="workspace-drawer" aria-labelledby="drawer-title"></dialog>
+  <dialog id="action-sheet" class="dialog action-sheet" aria-labelledby="sheet-title">
+    <header class="dialog-header"><h2 id="sheet-title"></h2><button type="button" id="close-sheet" class="button plain icon-only" aria-label="Close actions" autofocus><span data-icon="close" aria-hidden="true"></span></button></header>
+    <div class="dialog-body sheet-body"></div>
+  </dialog>
   <dialog id="dialog" class="dialog" aria-labelledby="dialog-title"></dialog>
   <div id="toast" class="toast" role="status" hidden></div>
 </body>

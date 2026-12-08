@@ -1,0 +1,255 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"log"
+	"net/http"
+	"time"
+
+	"mybackup/internal/library"
+	"mybackup/internal/shares"
+	"mybackup/internal/storage"
+)
+
+const shareCookie = "mybackup_share"
+
+func (app *webApp) registerShares(root, api *http.ServeMux, webRoot fs.FS) {
+	api.HandleFunc("POST /api/shares", app.createShare)
+	api.HandleFunc("GET /api/shares", app.listShares)
+	api.HandleFunc("DELETE /api/shares/{id}", app.revokeShare)
+	app.registerSharedFolders(api)
+
+	root.HandleFunc("GET /share", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+		http.ServeFileFS(w, r, webRoot, "share.html")
+	})
+	root.HandleFunc("POST /api/public/shares/claim", app.claimShare)
+	root.HandleFunc("GET /api/public/shares/{id}", app.browseShare)
+	root.HandleFunc("GET /api/public/shares/{id}/file", app.downloadShare)
+	root.HandleFunc("POST /api/public/shares/{id}/archive", app.downloadShareArchive)
+	root.HandleFunc("PUT /api/public/shares/{id}/file", app.uploadShare)
+}
+
+func (app *webApp) createShare(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Path           string `json:"path"`
+		FolderID       string `json:"folderId"`
+		Mode           string `json:"mode"`
+		ExpiresInHours int    `json:"expiresInHours"`
+	}
+	if !readJSON(w, r, &input) {
+		return
+	}
+	if input.ExpiresInHours == 0 {
+		input.ExpiresInHours = 24
+	}
+	if input.ExpiresInHours < 1 || input.ExpiresInHours > 168 {
+		writeError(w, http.StatusBadRequest, "choose a link lifetime between one hour and seven days")
+		return
+	}
+	if input.Mode != "read" && input.Mode != "write" {
+		writeError(w, http.StatusBadRequest, "choose read-only or read and write")
+		return
+	}
+	user := currentUser(r)
+	ttl := time.Duration(input.ExpiresInHours) * time.Hour
+	if input.FolderID != "" {
+		if input.Path != "" {
+			writeError(w, http.StatusBadRequest, "choose a shared folder or an individual vault path")
+			return
+		}
+		share, token, err := app.shares.CreateFolderLink(user.Username, user.ID, input.FolderID, input.Mode, ttl)
+		if err != nil {
+			sharedFolderError(w, err)
+			return
+		}
+		writeShareLink(w, share, token)
+		return
+	}
+	workspace, err := app.users.Workspace(user.Username, user.ID)
+	if err != nil {
+		accountError(w, err)
+		return
+	}
+	kind, err := library.ShareKind(workspace, input.Path)
+	if err != nil {
+		shareError(w, err)
+		return
+	}
+	share, token, err := app.shares.Create(user.Username, user.ID, input.Path, kind, input.Mode, ttl)
+	if err != nil {
+		shareError(w, err)
+		return
+	}
+	writeShareLink(w, share, token)
+}
+
+func writeShareLink(w http.ResponseWriter, share shares.Share, token string) {
+	writeJSON(w, http.StatusCreated, struct {
+		shares.Share
+		URL string `json:"url"`
+	}{share, "/share#" + token})
+}
+
+func (app *webApp) listShares(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, struct {
+		Shares []shares.Share `json:"shares"`
+	}{app.shares.List(currentUser(r).ID)})
+}
+
+func (app *webApp) revokeShare(w http.ResponseWriter, r *http.Request) {
+	if err := app.shares.Revoke(currentUser(r).ID, r.PathValue("id")); err != nil {
+		shareError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (app *webApp) claimShare(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Token string `json:"token"`
+	}
+	if !readJSON(w, r, &input) {
+		return
+	}
+	share, secret, expiresAt, err := app.shares.Claim(input.Token, app.shareOwnerAvailable)
+	if err != nil {
+		shareError(w, err)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: shareCookie, Value: secret, Path: "/api/public/shares/" + share.ID,
+		Expires: expiresAt, HttpOnly: true, Secure: app.secure, SameSite: http.SameSiteStrictMode,
+	})
+	writeJSON(w, http.StatusOK, struct {
+		ID string `json:"id"`
+	}{share.ID})
+}
+
+func (app *webApp) shareOwnerAvailable(share shares.Share) bool {
+	owner, exists := app.users.Lookup(share.Username)
+	return exists && !owner.Disabled && owner.ID == share.UserID
+}
+
+func (app *webApp) guestShare(w http.ResponseWriter, r *http.Request) (shares.Share, *storage.Workspace, bool) {
+	cookie, err := r.Cookie(shareCookie)
+	if err != nil {
+		shareError(w, shares.ErrUnavailable)
+		return shares.Share{}, nil, false
+	}
+	share, err := app.shares.Session(r.PathValue("id"), cookie.Value)
+	if err != nil {
+		shareError(w, err)
+		return shares.Share{}, nil, false
+	}
+	workspace, err := app.users.Workspace(share.Username, share.UserID)
+	if err != nil {
+		shareError(w, shares.ErrUnavailable)
+		return shares.Share{}, nil, false
+	}
+	return share, workspace, true
+}
+
+func (app *webApp) browseShare(w http.ResponseWriter, r *http.Request) {
+	if share, workspace, ok := app.guestShare(w, r); ok {
+		if share.Kind != "collection" {
+			library.ListShare(w, r, workspace, share.Path, share.Kind, share.Mode, share.SessionExpiresAt)
+			return
+		}
+		folder, err := app.shares.Folder(share.UserID, share.FolderID)
+		if err != nil {
+			shareError(w, err)
+			return
+		}
+		library.ListSharedFolder(w, r, workspace, folder, share.Mode, share.SessionExpiresAt)
+	}
+}
+
+func (app *webApp) downloadShare(w http.ResponseWriter, r *http.Request) {
+	if share, workspace, ok := app.guestShare(w, r); ok {
+		if share.Kind != "collection" {
+			library.DownloadShare(w, r, workspace, share.Path, share.Kind)
+			return
+		}
+		folder, err := app.shares.Folder(share.UserID, share.FolderID)
+		if err != nil {
+			shareError(w, err)
+			return
+		}
+		library.DownloadSharedFolder(w, r, workspace, folder)
+	}
+}
+
+func (app *webApp) downloadShareArchive(w http.ResponseWriter, r *http.Request) {
+	share, workspace, ok := app.guestShare(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
+	if err := r.ParseForm(); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, "select fewer items for each ZIP download")
+		} else {
+			writeError(w, http.StatusBadRequest, "invalid ZIP download selection")
+		}
+		return
+	}
+	var paths []string
+	if err := json.Unmarshal([]byte(r.PostForm.Get("paths")), &paths); err != nil || len(paths) == 0 {
+		writeError(w, http.StatusBadRequest, "select valid files or folders to download")
+		return
+	}
+	var folder shares.Folder
+	if share.Kind == "collection" {
+		var err error
+		folder, err = app.shares.Folder(share.UserID, share.FolderID)
+		if err != nil {
+			shareError(w, err)
+			return
+		}
+	}
+	library.DownloadShareArchive(w, r, workspace, share, folder, paths)
+}
+
+func (app *webApp) uploadShare(w http.ResponseWriter, r *http.Request) {
+	share, workspace, ok := app.guestShare(w, r)
+	if !ok {
+		return
+	}
+	if share.Mode != "write" {
+		writeError(w, http.StatusForbidden, "this share is read-only")
+		return
+	}
+	cookie, _ := r.Cookie(shareCookie)
+	stillAllowed := func() bool {
+		activeShare, err := app.shares.Session(share.ID, cookie.Value)
+		return err == nil && activeShare.Mode == "write" && app.shareOwnerAvailable(activeShare)
+	}
+	if share.Kind == "collection" {
+		app.uploadToSharedFolder(w, r, workspace, share.UserID, share.FolderID, stillAllowed, func(items []shares.Reference) (shares.Folder, error) {
+			return app.shares.AddFolderItemsFromLink(share.ID, cookie.Value, items)
+		})
+		return
+	}
+	library.UploadShare(w, r, workspace, share.Path, share.Kind, stillAllowed)
+}
+
+func shareError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, shares.ErrUnavailable):
+		writeError(w, http.StatusNotFound, "this share is unavailable, expired, or has already been opened")
+	case errors.Is(err, shares.ErrInvalid), errors.Is(err, library.ErrInvalidSharePath), errors.Is(err, fs.ErrInvalid):
+		writeError(w, http.StatusBadRequest, "select a valid file or folder to share")
+	case errors.Is(err, fs.ErrNotExist):
+		writeError(w, http.StatusNotFound, "the file or folder is unavailable")
+	case errors.Is(err, fs.ErrPermission):
+		writeError(w, http.StatusForbidden, "the file or folder is unavailable")
+	default:
+		log.Printf("Share operation failed: %v", err)
+		writeError(w, http.StatusInternalServerError, "the share operation failed")
+	}
+}

@@ -1,0 +1,359 @@
+package library
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"mybackup/internal/storage"
+)
+
+const maxFileUpload = 2 << 30
+
+type uploadTarget struct {
+	scope          string
+	name           string
+	kind           string
+	parentToCreate string
+	replace        bool
+	shared         bool
+	afterPublish   func() error
+}
+
+type uploadDestination struct {
+	scope  fs.FileInfo
+	parent fs.FileInfo
+	file   fs.FileInfo
+}
+
+func UploadFile(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, stillAllowed func() bool) {
+	query := r.URL.Query()
+	name, valid := relativePath(query.Get("path"), false)
+	if !valid || query.Has("replace") {
+		errorJSON(w, http.StatusBadRequest, "Choose a path for a new file.")
+		return
+	}
+	if stageUpload(w, r, workspace, uploadTarget{scope: "files", name: path.Join("files", name), kind: "folder"}, stillAllowed) {
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func UploadMedia(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, stillAllowed func() bool) {
+	query := r.URL.Query()
+	name, valid := relativePath(query.Get("name"), false)
+	if !valid || path.Base(name) != name || query.Has("replace") {
+		errorJSON(w, http.StatusBadRequest, "Choose a valid media filename.")
+		return
+	}
+	if mediaFor(name).kind == "" {
+		errorJSON(w, http.StatusUnsupportedMediaType, "Choose a supported photo, video, or audio file.")
+		return
+	}
+	folder := mediaUploadFolder(time.Now())
+	savedPath := path.Join(folder, name)
+	target := uploadTarget{scope: "files", name: path.Join("files", savedPath), kind: "folder", parentToCreate: folder}
+	if stageUpload(w, r, workspace, target, stillAllowed) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]string{"path": savedPath})
+	}
+}
+
+func mediaUploadFolder(uploadedAt time.Time) string {
+	return path.Join("Photos", uploadedAt.UTC().Format("January-2006"))
+}
+
+func CreateFolder(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, stillAllowed func() bool) {
+	query := r.URL.Query()
+	name, valid := relativePath(query.Get("path"), false)
+	if !valid {
+		errorJSON(w, http.StatusBadRequest, "Choose a valid folder path.")
+		return
+	}
+	if createFolder(w, r, workspace, name, query.Get("exclusive") == "1", stillAllowed) {
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func createFolder(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, name string, exclusive bool, stillAllowed func() bool) bool {
+	workspace.Mu.Lock()
+	defer workspace.Mu.Unlock()
+	if r.Context().Err() != nil {
+		return false
+	}
+	if !stillAllowed() {
+		errorJSON(w, http.StatusUnauthorized, "Sign in to continue.")
+		return false
+	}
+	var created bool
+	var err error
+	if exclusive {
+		err = mkdirInExistingFolder(workspace.Root, name)
+		created = err == nil
+	} else {
+		created, err = ensureFolder(r.Context(), workspace.Root, name)
+	}
+	if created {
+		workspace.MarkChanged()
+	}
+	if r.Context().Err() != nil {
+		return false
+	}
+	if errors.Is(err, fs.ErrExist) {
+		errorJSON(w, http.StatusConflict, "That path is already in use.")
+		return false
+	}
+	if err != nil {
+		fileError(w, err)
+		return false
+	}
+	return true
+}
+
+func mkdirInExistingFolder(vault *os.Root, name string) error {
+	parent := path.Join("files", path.Dir(name))
+	info, err := shareInfo(vault, parent, "folder")
+	if err != nil {
+		return err
+	}
+	root, err := openVerifiedFolder(vault, parent, info)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return root.Mkdir(path.Base(name), 0700)
+}
+
+// ensureFolder creates missing parents under the files directory without following links.
+// The caller holds the workspace mutation lock.
+func ensureFolder(ctx context.Context, vault *os.Root, name string) (bool, error) {
+	info, err := shareInfo(vault, "files", "folder")
+	if err != nil {
+		return false, err
+	}
+	if name == "." {
+		return false, nil
+	}
+	root, err := openVerifiedFolder(vault, "files", info)
+	if err != nil {
+		return false, err
+	}
+	defer root.Close()
+	var created bool
+	var current string
+	for _, part := range strings.Split(name, "/") {
+		if err := ctx.Err(); err != nil {
+			return created, err
+		}
+		current = path.Join(current, part)
+		info, err := root.Lstat(current)
+		if errors.Is(err, fs.ErrNotExist) {
+			if err := root.Mkdir(current, 0700); err != nil {
+				return created, err
+			}
+			created = true
+			continue
+		}
+		if err != nil {
+			return created, err
+		}
+		if !info.IsDir() {
+			return created, fs.ErrExist
+		}
+	}
+	return created, nil
+}
+
+func (target uploadTarget) destination(vault *os.Root) (uploadDestination, error) {
+	scope, err := shareInfo(vault, target.scope, target.kind)
+	if err != nil {
+		return uploadDestination{}, err
+	}
+	parent, err := statPath(vault, path.Dir(target.name))
+	if err != nil {
+		return uploadDestination{}, err
+	}
+	if !parent.IsDir() {
+		return uploadDestination{}, fs.ErrNotExist
+	}
+	file, err := statPath(vault, target.name)
+	if err != nil && (target.replace || !errors.Is(err, fs.ErrNotExist)) {
+		return uploadDestination{}, err
+	}
+	if file != nil && (!target.replace || !file.Mode().IsRegular()) {
+		return uploadDestination{}, fs.ErrExist
+	}
+	return uploadDestination{scope: scope, parent: parent, file: file}, nil
+}
+
+func stageUpload(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, target uploadTarget, stillAllowed func() bool) bool {
+	if r.ContentLength > maxFileUpload {
+		errorJSON(w, http.StatusRequestEntityTooLarge, "Uploads can be up to 2 GiB per file.")
+		return false
+	}
+	if target.parentToCreate != "" && !createFolder(w, r, workspace, target.parentToCreate, false, stillAllowed) {
+		return false
+	}
+	vault, err := workspace.Root.OpenRoot(".")
+	if err != nil {
+		fileError(w, err)
+		return false
+	}
+	defer vault.Close()
+	workspace.Mu.Lock()
+	before, err := target.destination(vault)
+	workspace.Mu.Unlock()
+	if errors.Is(err, fs.ErrExist) {
+		errorJSON(w, http.StatusConflict, "That destination is already in use.")
+		return false
+	}
+	if err != nil {
+		fileError(w, err)
+		return false
+	}
+	stage := ".upload-" + rand.Text()
+	temp, err := vault.OpenFile(stage, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		fileError(w, err)
+		return false
+	}
+	defer vault.Remove(stage)
+	if !receiveUpload(w, r, temp, before.file) {
+		return false
+	}
+	workspace.Mu.Lock()
+	defer workspace.Mu.Unlock()
+	if r.Context().Err() != nil {
+		return false
+	}
+	if !stillAllowed() {
+		if target.shared {
+			errorJSON(w, http.StatusNotFound, "This share is no longer available.")
+		} else {
+			errorJSON(w, http.StatusUnauthorized, "Sign in to continue.")
+		}
+		return false
+	}
+	if workspace.Writers != 0 {
+		errorJSON(w, http.StatusConflict, "A file transfer is writing to this vault. Try uploading again when it finishes.")
+		return false
+	}
+	current, err := target.destination(vault)
+	if err != nil || !os.SameFile(before.scope, current.scope) || !os.SameFile(before.parent, current.parent) || (target.replace && !sameVersion(before.file, current.file)) {
+		uploadConflict(w, target.shared)
+		return false
+	}
+	if err := publishUpload(vault, stage, target.name, current.parent, target.replace, target.afterPublish); err != nil {
+		if errors.Is(err, fs.ErrExist) || errors.Is(err, errFileChanged) {
+			uploadConflict(w, target.shared)
+		} else {
+			fileError(w, err)
+		}
+		return false
+	}
+	_ = vault.Remove(stage)
+	workspace.MarkChanged()
+	return true
+}
+
+func uploadConflict(w http.ResponseWriter, shared bool) {
+	if shared {
+		errorJSON(w, http.StatusConflict, "The destination changed during the upload. Refresh the share and try again.")
+		return
+	}
+	errorJSON(w, http.StatusConflict, "The destination changed during the upload. Refresh the folder and try again.")
+}
+
+func receiveUpload(w http.ResponseWriter, r *http.Request, temp *os.File, existing fs.FileInfo) bool {
+	defer temp.Close()
+	// Give a large upload enough time while limiting the lifetime of a slow request.
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Minute))
+	body := http.MaxBytesReader(w, r.Body, maxFileUpload)
+	defer body.Close()
+	_, err := io.Copy(temp, contextReader{ctx: r.Context(), input: body})
+	if r.Context().Err() != nil {
+		return false
+	}
+	var sizeError *http.MaxBytesError
+	switch {
+	case errors.As(err, &sizeError):
+		errorJSON(w, http.StatusRequestEntityTooLarge, "Uploads can be up to 2 GiB per file.")
+		return false
+	case os.IsTimeout(err):
+		errorJSON(w, http.StatusRequestTimeout, "The upload took too long. Try again.")
+		return false
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		errorJSON(w, http.StatusBadRequest, "The upload was incomplete. Try again.")
+		return false
+	case err != nil:
+		fileError(w, err)
+		return false
+	}
+	if existing != nil {
+		err = temp.Chmod(existing.Mode().Perm())
+	}
+	if err == nil {
+		err = temp.Sync()
+	}
+	if err = errors.Join(err, temp.Close()); err != nil {
+		fileError(w, err)
+		return false
+	}
+	return true
+}
+
+func publishUpload(vault *os.Root, stage, name string, expectedParent fs.FileInfo, replace bool, afterPublish func() error) error {
+	// Keep the verified parent open so a concurrently changed path cannot redirect publication.
+	destination, err := vault.Open(path.Dir(name))
+	if err != nil {
+		return err
+	}
+	defer destination.Close()
+	parent, err := destination.Stat()
+	if err != nil || !os.SameFile(expectedParent, parent) {
+		return errFileChanged
+	}
+	source, err := vault.Open(".")
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	sourceFD, destinationFD := int(source.Fd()), int(destination.Fd())
+	basename := path.Base(name)
+	if replace {
+		return unix.Renameat(sourceFD, stage, destinationFD, basename)
+	}
+	if err := unix.Linkat(sourceFD, stage, destinationFD, basename, 0); err != nil {
+		return err
+	}
+	if afterPublish != nil {
+		if err := afterPublish(); err != nil {
+			return errors.Join(err, unlinkPublishedUpload(sourceFD, stage, destinationFD, basename))
+		}
+	}
+	return nil
+}
+
+func unlinkPublishedUpload(sourceFD int, stage string, destinationFD int, basename string) error {
+	var source, published unix.Stat_t
+	if err := unix.Fstatat(sourceFD, stage, &source, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return err
+	}
+	if err := unix.Fstatat(destinationFD, basename, &published, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return err
+	}
+	if source.Dev != published.Dev || source.Ino != published.Ino {
+		return errFileChanged
+	}
+	return unix.Unlinkat(destinationFD, basename, 0)
+}

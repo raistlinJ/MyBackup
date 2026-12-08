@@ -1,0 +1,467 @@
+package library
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"net/http"
+	"os"
+	"path"
+	"sort"
+	"strings"
+	"time"
+
+	"mybackup/internal/storage"
+)
+
+type trashEntry struct {
+	ID      string    `json:"id"`
+	Path    string    `json:"path"`
+	Name    string    `json:"name"`
+	Kind    string    `json:"kind"`
+	Size    int64     `json:"size"`
+	Trashed time.Time `json:"trashed"`
+}
+
+type trashResult struct {
+	Moved []trashEntry `json:"moved"`
+	Error string       `json:"error,omitempty"`
+}
+
+func (h *handler) trashFiles(w http.ResponseWriter, r *http.Request) {
+	workspace := h.workspace(r)
+	if workspace == nil {
+		errorJSON(w, http.StatusUnauthorized, "Sign in to access your files.")
+		return
+	}
+	var request struct {
+		Path  string   `json:"path"`
+		Paths []string `json:"paths"`
+	}
+	if !decodeJSONLimit(w, r, &request, 8<<20) {
+		return
+	}
+	if len(request.Paths) > 10000 {
+		errorJSON(w, http.StatusBadRequest, "Move up to 10,000 items at a time.")
+		return
+	}
+	folder, valid := relativePath(request.Path, true)
+	if !valid || !validFolderSelection(folder, request.Paths) {
+		errorJSON(w, http.StatusBadRequest, "Select files or folders from the current folder.")
+		return
+	}
+	workspace.Mu.Lock()
+	defer workspace.Mu.Unlock()
+	if workspace.Writers != 0 {
+		errorJSON(w, http.StatusConflict, "A file transfer is writing to your backup. Try again when it finishes.")
+		return
+	}
+	entries := make([]trashEntry, 0, len(request.Paths))
+	now := time.Now().UTC()
+	for _, name := range request.Paths {
+		if r.Context().Err() != nil {
+			return
+		}
+		info, err := statPath(workspace.Root, "files/"+name)
+		if err != nil {
+			fileError(w, err)
+			return
+		}
+		item, err := newTrashEntry(name, info, now)
+		if err != nil {
+			fileError(w, err)
+			return
+		}
+		entries = append(entries, item)
+	}
+	moved, err := moveToTrash(r.Context(), workspace, entries)
+	if r.Context().Err() != nil {
+		return
+	}
+	result := trashResult{Moved: entries[:moved]}
+	if err != nil {
+		if moved == 0 {
+			fileError(w, err)
+			return
+		}
+		result.Error = "Some items could not be moved. Refresh the folder before trying again."
+	}
+	jsonResponse(w, result)
+}
+
+func newTrashEntry(name string, info fs.FileInfo, at time.Time) (trashEntry, error) {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return trashEntry{}, err
+	}
+	item := trashEntry{ID: hex.EncodeToString(id[:]), Path: name, Name: path.Base(name), Kind: "file", Size: info.Size(), Trashed: at}
+	if info.IsDir() {
+		item.Kind = "folder"
+		item.Size = 0
+	}
+	return item, nil
+}
+
+type removalGroup struct {
+	Hash   string   `json:"hash"`
+	Keep   string   `json:"keep"`
+	Remove []string `json:"remove"`
+}
+
+func validRemovals(groups []removalGroup) bool {
+	if len(groups) == 0 {
+		return false
+	}
+	paths := make(map[string]bool)
+	for _, group := range groups {
+		if len(group.Hash) != 64 || !isHex(group.Hash) || len(group.Remove) == 0 {
+			return false
+		}
+		for _, name := range append([]string{group.Keep}, group.Remove...) {
+			if _, valid := relativePath(name, false); !valid || paths[name] || len(paths) >= 2000 {
+				return false
+			}
+			paths[name] = true
+		}
+	}
+	return true
+}
+
+func isHex(value string) bool {
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
+func (h *handler) trashDuplicates(w http.ResponseWriter, r *http.Request) {
+	workspace := h.workspace(r)
+	if workspace == nil {
+		errorJSON(w, http.StatusUnauthorized, "Sign in to access your files.")
+		return
+	}
+	var request struct {
+		Groups []removalGroup `json:"groups"`
+	}
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+	if !validRemovals(request.Groups) {
+		errorJSON(w, http.StatusBadRequest, "Select one file to keep and at least one unique copy to move.")
+		return
+	}
+	workspace.Mu.Lock()
+	defer workspace.Mu.Unlock()
+	if workspace.Writers != 0 {
+		errorJSON(w, http.StatusConflict, "A file transfer is writing to your backup. Try again when it finishes.")
+		return
+	}
+	files, err := workspace.Root.OpenRoot("files")
+	if err != nil {
+		fileError(w, err)
+		return
+	}
+	defer files.Close()
+	entries, err := verifyRemovals(r.Context(), files, request.Groups)
+	if r.Context().Err() != nil {
+		return
+	}
+	if err != nil {
+		errorJSON(w, http.StatusConflict, "A selected file no longer matches the scan. Scan again before removing copies.")
+		return
+	}
+	if _, err := moveToTrash(r.Context(), workspace, entries); err != nil {
+		errorJSON(w, http.StatusInternalServerError, "The move could not finish. Check Trash for any copies already moved.")
+		return
+	}
+	jsonResponse(w, trashResult{Moved: entries})
+}
+
+func verifyRemovals(ctx context.Context, root *os.Root, groups []removalGroup) ([]trashEntry, error) {
+	var verified []fs.FileInfo
+	var entries []trashEntry
+	buffer := make([]byte, 256<<10)
+	now := time.Now().UTC()
+	for _, group := range groups {
+		for index, name := range append([]string{group.Keep}, group.Remove...) {
+			digest, info, err := digestFile(ctx, root, name, buffer)
+			if err != nil {
+				return nil, err
+			}
+			if !strings.EqualFold(digest, group.Hash) {
+				return nil, errFileChanged
+			}
+			for _, other := range verified {
+				if os.SameFile(info, other) {
+					return nil, errFileChanged
+				}
+			}
+			verified = append(verified, info)
+			if index != 0 {
+				item, err := newTrashEntry(name, info, now)
+				if err != nil {
+					return nil, err
+				}
+				entries = append(entries, item)
+			}
+		}
+	}
+	return entries, nil
+}
+
+func trashDirectory(id string) string { return "trash/" + id }
+
+func moveToTrash(ctx context.Context, workspace *storage.Workspace, entries []trashEntry) (int, error) {
+	root := workspace.Root
+	if err := checkFolder(root, "trash"); err != nil {
+		return 0, err
+	}
+	staged, moved := 0, 0
+	// Each record is written before the rename. An interrupted batch still leaves recoverable records.
+	defer func() {
+		for _, item := range entries[moved:staged] {
+			_ = root.RemoveAll(trashDirectory(item.ID))
+		}
+		if moved != 0 {
+			workspace.MarkChanged()
+		}
+	}()
+	for _, item := range entries {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		directory := trashDirectory(item.ID)
+		if err := root.Mkdir(directory, 0700); err != nil {
+			return 0, err
+		}
+		staged++
+		if err := writeTrashRecord(root, directory, item); err != nil {
+			return 0, err
+		}
+	}
+	for _, item := range entries {
+		if err := ctx.Err(); err != nil {
+			return moved, err
+		}
+		original := "files/" + item.Path
+		if _, err := shareInfo(root, original, item.Kind); err != nil {
+			return moved, err
+		}
+		if err := root.Rename(original, trashDirectory(item.ID)+"/file"); err != nil {
+			return moved, err
+		}
+		moved++
+	}
+	return moved, nil
+}
+
+func writeTrashRecord(root *os.Root, directory string, item trashEntry) error {
+	file, err := root.OpenFile(directory+"/info.json", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	err = json.NewEncoder(file).Encode(item)
+	if err == nil {
+		err = file.Sync()
+	}
+	return errors.Join(err, file.Close())
+}
+
+func readTrashRecord(root *os.Root, id string) (trashEntry, error) {
+	directory := trashDirectory(id)
+	info, err := statPath(root, directory+"/file")
+	if err != nil {
+		return trashEntry{}, err
+	}
+	metadata, _, err := openRegular(root, directory+"/info.json")
+	if err != nil {
+		return trashEntry{}, err
+	}
+	defer metadata.Close()
+	var item trashEntry
+	if err := json.NewDecoder(metadata).Decode(&item); err != nil {
+		return trashEntry{}, err
+	}
+	if _, valid := relativePath(item.Path, false); !valid || item.ID != id {
+		return trashEntry{}, errors.New("invalid trash record")
+	}
+	if item.Kind == "" {
+		item.Kind = "file"
+	}
+	switch {
+	case item.Kind == "file" && info.Mode().IsRegular():
+		item.Size = info.Size()
+	case item.Kind == "folder" && info.IsDir():
+		item.Size = 0
+	default:
+		return trashEntry{}, errors.New("invalid trash record type")
+	}
+	return item, nil
+}
+
+func (h *handler) trash(w http.ResponseWriter, r *http.Request) {
+	workspace := h.workspace(r)
+	if workspace == nil {
+		errorJSON(w, http.StatusUnauthorized, "Sign in to access your files.")
+		return
+	}
+	workspace.Mu.Lock()
+	defer workspace.Mu.Unlock()
+	revision := workspaceRevision(workspace)
+	if err := checkFolder(workspace.Root, "trash"); err != nil {
+		fileError(w, err)
+		return
+	}
+	directories, err := fs.ReadDir(workspace.Root.FS(), "trash")
+	if err != nil {
+		fileError(w, err)
+		return
+	}
+	items := make([]trashEntry, 0)
+	var total int64
+	for _, directory := range directories {
+		if r.Context().Err() != nil {
+			return
+		}
+		id := directory.Name()
+		if !directory.IsDir() || len(id) != 32 || !isHex(id) {
+			continue
+		}
+		item, err := readTrashRecord(workspace.Root, id)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			fileError(w, err)
+			return
+		}
+		items = append(items, item)
+		total += item.Size
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].Trashed.Equal(items[j].Trashed) {
+			return items[i].Path < items[j].Path
+		}
+		return items[i].Trashed.After(items[j].Trashed)
+	})
+	jsonResponse(w, struct {
+		Items      []trashEntry `json:"items"`
+		TotalBytes int64        `json:"totalBytes"`
+		Revision   string       `json:"revision"`
+	}{items, total, revision})
+}
+
+func decodeTrashID(w http.ResponseWriter, r *http.Request) (string, bool) {
+	var request struct {
+		ID string `json:"id"`
+	}
+	if !decodeJSON(w, r, &request) {
+		return "", false
+	}
+	if len(request.ID) != 32 || !isHex(request.ID) {
+		errorJSON(w, http.StatusBadRequest, "Select a valid trash entry.")
+		return "", false
+	}
+	return request.ID, true
+}
+
+func (h *handler) restore(w http.ResponseWriter, r *http.Request) {
+	workspace := h.workspace(r)
+	if workspace == nil {
+		errorJSON(w, http.StatusUnauthorized, "Sign in to access your files.")
+		return
+	}
+	id, ok := decodeTrashID(w, r)
+	if !ok {
+		return
+	}
+	workspace.Mu.Lock()
+	defer workspace.Mu.Unlock()
+	item, err := readTrashRecord(workspace.Root, id)
+	if err != nil {
+		fileError(w, err)
+		return
+	}
+	destination := "files/" + item.Path
+	if _, err := ensureFolder(r.Context(), workspace.Root, path.Dir(item.Path)); err != nil {
+		errorJSON(w, http.StatusConflict, "The original folder is unavailable. Make it accessible and try again.")
+		return
+	}
+	directory := trashDirectory(item.ID)
+	if err := restoreTrashItem(workspace.Root, directory, destination, item.Kind); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			errorJSON(w, http.StatusConflict, "A file or folder already exists at the original path.")
+			return
+		}
+		fileError(w, err)
+		return
+	}
+	_ = workspace.Root.RemoveAll(directory)
+	workspace.MarkChanged()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func restoreTrashItem(root *os.Root, directory, destination, kind string) error {
+	source := directory + "/file"
+	if kind == "folder" {
+		from, err := openTrashFolder(root, directory)
+		if err != nil {
+			return err
+		}
+		defer from.Close()
+		to, err := openTrashFolder(root, path.Dir(destination))
+		if err != nil {
+			return err
+		}
+		defer to.Close()
+		return renameTrashFolder(from, "file", to, path.Base(destination))
+	}
+	if err := root.Link(source, destination); err != nil {
+		return err
+	}
+	if err := root.Remove(source); err != nil {
+		_ = root.Remove(destination)
+		return err
+	}
+	return nil
+}
+
+func openTrashFolder(root *os.Root, name string) (*os.File, error) {
+	info, err := shareInfo(root, name, "folder")
+	if err != nil {
+		return nil, err
+	}
+	folder, err := openVerifiedFolder(root, name, info)
+	if err != nil {
+		return nil, err
+	}
+	defer folder.Close()
+	return folder.Open(".")
+}
+
+func (h *handler) purge(w http.ResponseWriter, r *http.Request) {
+	workspace := h.workspace(r)
+	if workspace == nil {
+		errorJSON(w, http.StatusUnauthorized, "Sign in to access your files.")
+		return
+	}
+	id, ok := decodeTrashID(w, r)
+	if !ok {
+		return
+	}
+	workspace.Mu.Lock()
+	defer workspace.Mu.Unlock()
+	if _, err := readTrashRecord(workspace.Root, id); err != nil {
+		fileError(w, err)
+		return
+	}
+	directory := trashDirectory(id)
+	if err := workspace.Root.RemoveAll(directory + "/file"); err != nil {
+		fileError(w, err)
+		return
+	}
+	_ = workspace.Root.RemoveAll(directory)
+	workspace.MarkChanged()
+	w.WriteHeader(http.StatusNoContent)
+}

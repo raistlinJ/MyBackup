@@ -1,0 +1,1778 @@
+'use strict';
+
+const paths = {
+  archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 16-5-5L6 21"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
+  layers: '<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>',
+  link: '<path d="M10 13a4 4 0 0 0 6 .5l4-4a4 4 0 0 0-5.7-5.7l-2.3 2.3m2 5a4 4 0 0 0-6-.5l-4 4a4 4 0 0 0 5.7 5.7l2.3-2.3"/>',
+  trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7"/>',
+  users: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2M16 5a3 3 0 0 1 0 6m2 3a4 4 0 0 1 3 4v2"/>',
+  terminal: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 8 4 4-4 4m6 0h4"/>',
+  file: '<path d="M6 3h8l5 5v13H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm8 0v6h5M8 14h7m-7 3h5"/>',
+  video: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3Z"/>',
+  audio: '<path d="M9 18V5l10-2v13M9 18c0 1.1-1.3 2-3 2s-3-.9-3-2 1.3-2 3-2 3 .9 3 2Zm10-2c0 1.1-1.3 2-3 2s-3-.9-3-2 1.3-2 3-2 3 .9 3 2Z"/>',
+  chevron: '<path d="m9 6 6 6-6 6"/>',
+  back: '<path d="m15 6-6 6 6 6"/>',
+  close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  download: '<path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/>',
+  upload: '<path d="M12 15V3m-5 5 5-5 5 5M4 16v4h16v-4"/>',
+  refresh: '<path d="M20 7v5h-5M4 17v-5h5M6 7a7 7 0 0 1 12-1l2 6m-2 5a7 7 0 0 1-12 1l-2-6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  play: '<path d="m9 5 11 7-11 7Z" fill="currentColor" stroke="none"/>',
+  search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
+  'sort-up': '<path d="M12 19V5m-5 5 5-5 5 5"/>',
+  'sort-down': '<path d="M12 5v14m-5-5 5 5 5-5"/>',
+  sort: '<path d="m8 9 4-4 4 4m-8 6 4 4 4-4"/>',
+  check: '<path d="m5 12 4 4L19 6"/>',
+};
+
+const svg = (name) => `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" focusable="false">${paths[name]}</svg>`;
+const icon = (name, className = '') => `<span class="${className}" data-icon="${name}" aria-hidden="true">${svg(name)}</span>`;
+const el = (selector) => document.querySelector(selector);
+const main = el('#main');
+const dialog = el('#dialog');
+const toast = el('#toast');
+const sections = {media: 'Media', files: 'Files', duplicates: 'Duplicates', shares: 'Shares', trash: 'Trash', users: 'Users', account: 'Account'};
+const PAGE_SIZE = 60;
+const CHANGE_POLL_MS = 2500;
+const FILESYSTEM_REFRESH_MS = 30000;
+const dateFormat = new Intl.DateTimeFormat(undefined, {year: 'numeric', month: 'short', day: 'numeric'});
+const shareDateFormat = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle: 'short'});
+const numberFormat = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1});
+const htmlEscapes = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'};
+
+let session;
+let route = {name: 'media', params: new URLSearchParams()};
+let viewRequest;
+let toastTimer;
+let entries = new Map();
+let imageListing;
+let imageViewer;
+let mediaImageSource;
+let refreshMedia;
+let users = new Map();
+let shares = new Map();
+let sharedFolders = new Map();
+let removedFolders = new Map();
+let trashItems = new Map();
+let duplicateResults;
+let lastScan;
+let scanLocation;
+const selections = new Set();
+const keepers = new Map();
+const shareSelection = new Set();
+let shareSelectionEpoch = 0;
+let fileSelectionScope;
+
+function escape(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (character) => htmlEscapes[character]);
+}
+
+function date(value) {
+  const timestamp = new Date(value);
+  return Number.isFinite(timestamp.getTime()) ? dateFormat.format(timestamp) : '—';
+}
+
+function size(bytes) {
+  let value = Number(bytes) || 0;
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  let index = 0;
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024;
+    index++;
+  }
+  return `${numberFormat.format(value)} ${units[index]}`;
+}
+
+function plural(count, word, pluralWord = `${word}s`) {
+  return `${numberFormat.format(count)} ${count === 1 ? word : pluralWord}`;
+}
+
+function withQuery(path, params) {
+  const query = new URLSearchParams(params).toString();
+  return query ? `${path}?${query}` : path;
+}
+
+function endpoint(operation, path, params = {}) {
+  return withQuery(`/api/${operation}`, {path, ...params});
+}
+
+function linkButton(text, href, appearance = 'secondary', glyph = '') {
+  return `<a class="button ${appearance}" href="${escape(href)}">${glyph ? icon(glyph) : ''}${text}</a>`;
+}
+
+function button(text, action, {value, appearance = 'secondary', glyph, disabled = false} = {}) {
+  return `<button type="button" class="button ${appearance}" data-action="${action}"${value === undefined ? '' : ` data-value="${escape(value)}"`}${disabled ? ' disabled' : ''}>${glyph ? icon(glyph) : ''}${text}</button>`;
+}
+
+function download(item, compact = false) {
+  const url = escape(endpoint('file', item.path, {download: '1'}));
+  const label = compact ? ` aria-label="Download ${escape(item.name)}" title="Download ${escape(item.name)}"` : '';
+  return `<a class="button ${compact ? 'plain small icon-only' : 'primary'}" href="${url}"${label}>${icon('download')}${compact ? '' : 'Download original'}</a>`;
+}
+
+async function api(path, {method = 'GET', body, signal} = {}) {
+  const raw = body instanceof Blob;
+  const response = await fetch(path, {
+    method, signal, cache: 'no-store', headers: body === undefined ? {} : {'Content-Type': raw ? 'application/octet-stream' : 'application/json'},
+    body: raw ? body : JSON.stringify(body),
+  });
+  if (response.ok) return response.status === 204 ? null : response.json();
+  const problem = await response.json().catch(() => ({}));
+  if (response.status === 401 && session && !signal?.aborted) showSignin('Your session ended. Sign in to continue.');
+  const error = new Error(problem.error || `Request failed (${response.status}).`);
+  error.status = response.status;
+  throw error;
+}
+
+function showToast(message) {
+  clearTimeout(toastTimer);
+  toast.textContent = message;
+  toast.hidden = false;
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 4500);
+}
+
+function errorIn(form, message) {
+  const output = form.querySelector('.form-error');
+  output.textContent = message || '';
+  output.hidden = !message;
+}
+
+async function submit(form, operation) {
+  const send = form.querySelector('button[type="submit"]');
+  if (send.disabled) return;
+  send.disabled = true;
+  send.setAttribute('aria-busy', 'true');
+  errorIn(form, '');
+  try {
+    await operation(new FormData(form));
+  } catch (error) {
+    errorIn(form, error.message);
+  } finally {
+    send.removeAttribute('aria-busy');
+    send.disabled = false;
+  }
+}
+
+function showSignin(message) {
+  session = undefined;
+  viewRequest?.abort();
+  if (dialog.open) dialog.close();
+  duplicateResults = undefined;
+  lastScan = undefined;
+  scanLocation = undefined;
+  selections.clear();
+  keepers.clear();
+  clearShareSelection();
+  entries.clear();
+  users.clear();
+  shares.clear();
+  sharedFolders.clear();
+  removedFolders.clear();
+  trashItems.clear();
+  toast.hidden = true;
+  main.replaceChildren();
+  el('#workspace').hidden = true;
+  el('#startup').hidden = true;
+  el('#signin').hidden = false;
+  const form = el('#signin-form');
+  form.elements.password.value = '';
+  errorIn(form, message);
+  document.title = 'Sign in · MyBackup';
+  if (message) form.elements.username.focus();
+}
+
+function showWorkspace(account) {
+  session = account;
+  el('#signin').hidden = true;
+  el('#startup').hidden = true;
+  el('#workspace').hidden = false;
+  el('#users-nav').hidden = !session.admin;
+  el('#account-name').textContent = session.username;
+  el('#avatar').textContent = session.username.slice(0, 2).toUpperCase();
+  navigate();
+}
+
+function readRoute() {
+  const [requested, query] = location.hash.slice(1).split('?', 2);
+  const allowed = Object.hasOwn(sections, requested) && (requested !== 'users' || session?.admin);
+  return {name: allowed ? requested : 'media', params: new URLSearchParams(query)};
+}
+
+function header(title, description, actions = '') {
+  return `<header class="page-header"><div><h1>${title}</h1><p class="subtle">${description}</p></div>${actions ? `<div class="page-actions">${actions}</div>` : ''}</header>`;
+}
+
+function empty(glyph, title, description, action = '') {
+  return `<section class="surface empty">${icon(glyph, 'empty-icon')}<h2>${title}</h2><p class="subtle">${description}</p>${action}</section>`;
+}
+
+function loading() {
+  return '<div class="surface load-state" role="status">Loading…</div>';
+}
+
+function failed(error) {
+  return `<div class="surface load-state error" role="alert"><p>${escape(error.message)}</p>${button('Try again', 'refresh')}</div>`;
+}
+
+function pageOffset() {
+  const offset = Number(route.params.get('offset'));
+  return Number.isSafeInteger(offset) && offset > 0 ? offset : 0;
+}
+
+function pageLink(offset) {
+  const params = new URLSearchParams(route.params);
+  if (offset) params.set('offset', String(offset));
+  else params.delete('offset');
+  return withQuery(`#${route.name}`, params);
+}
+
+function pager({total, offset, limit}) {
+  if (total <= limit) return '';
+  const previous = offset > 0 ? linkButton('Previous', pageLink(Math.max(0, offset - limit)), 'secondary small', 'back') : '';
+  const next = offset + limit < total ? linkButton('Next', pageLink(offset + limit), 'secondary small', 'chevron') : '';
+  return `<nav class="pager" aria-label="Pagination">${previous}<span class="quiet">${offset + 1}–${Math.min(offset + limit, total)} of ${total}</span>${next}</nav>`;
+}
+
+function watchChanges(signal, update, active = () => true) {
+  if (signal.aborted) return;
+  let timer;
+  let busy = false;
+  let recheck = false;
+  const canPoll = () => !signal.aborted && !document.hidden && navigator.onLine;
+
+  function schedule() {
+    clearTimeout(timer);
+    if (canPoll() && !busy) timer = setTimeout(poll, recheck ? 0 : CHANGE_POLL_MS);
+  }
+
+  async function poll() {
+    if (!canPoll()) return;
+    busy = true;
+    const resumed = recheck;
+    recheck = false;
+    try {
+      if (active()) {
+        const {revision} = await api('/api/changes', {signal});
+        if (canPoll()) await update(revision, resumed);
+      }
+    } catch {
+      // Leave the current view visible while the connection recovers.
+    } finally {
+      busy = false;
+      schedule();
+    }
+  }
+
+  function wake() {
+    recheck = !document.hidden;
+    schedule();
+  }
+
+  document.addEventListener('visibilitychange', wake, {signal});
+  window.addEventListener('focus', wake, {signal});
+  window.addEventListener('online', wake, {signal});
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) wake();
+  }, {signal});
+  signal.addEventListener('abort', () => clearTimeout(timer), {once: true});
+  schedule();
+}
+
+function replaceItems(markup) {
+  const container = el('#items');
+  const next = document.createElement('template');
+  next.innerHTML = markup;
+  const thumbnails = new Map([...container.querySelectorAll('img[data-thumb]')].map((image) => [image.getAttribute('src'), image]));
+  for (const image of next.content.querySelectorAll('img[data-thumb]')) {
+    const previous = thumbnails.get(image.getAttribute('src'));
+    if (previous) image.replaceWith(previous);
+  }
+  container.replaceChildren(next.content);
+}
+
+async function liveFileListing(scope, sort, order) {
+  const {signal, path, filter} = scope;
+  const name = 'files';
+  const params = {...filter, sort, order};
+  const count = el('#files-count');
+  let revision;
+  let signature;
+  let lastRead = -Infinity;
+
+  async function read(observedRevision) {
+    const offset = pageOffset();
+    let result;
+    try {
+      result = await api(endpoint(name, path, {...params, limit: PAGE_SIZE, offset, clamp: '1'}), {signal});
+    } catch (error) {
+      if (signal.aborted) return;
+      if (!path || error.status !== 404) throw error;
+      lastRead = performance.now();
+      revision = observedRevision;
+      if (signature !== 'missing') {
+        signature = 'missing';
+        imageListing = undefined;
+        entries.clear();
+        count.textContent = '';
+        const parent = path.split('/').slice(0, -1).join('/');
+        const href = parent ? withQuery(`#${name}`, {...params, path: parent}) : `#${name}`;
+        replaceItems(empty('folder', 'Folder unavailable', 'This folder may have been moved or deleted.', linkButton(parent ? 'Open parent folder' : 'Open all folders', href)));
+        updateFileSelection();
+      }
+      return;
+    }
+    if (signal.aborted) return;
+    lastRead = performance.now();
+    revision = result.revision;
+    if (result.offset !== offset) {
+      history.replaceState(history.state, '', pageLink(result.offset));
+      route = readRoute();
+    }
+    const items = result.items || [];
+    imageListing = {name, path, params, offset: result.offset, limit: result.limit, total: result.total};
+    const nextSignature = JSON.stringify([result.total, result.offset, result.limit, items]);
+    if (nextSignature !== signature) {
+      signature = nextSignature;
+      entries.clear();
+      remember(items);
+      count.textContent = plural(result.total, filter.q ? 'match' : 'item', filter.q ? 'matches' : 'items');
+      replaceItems(fileListing(items, result, sort, order, Boolean(filter.q)));
+      updateFileSelection();
+    }
+    if (filter.q && result.total && selectedFilePaths(path).length) fileSelectionPaths(scope).catch(() => {});
+  }
+
+  try {
+    await read();
+  } catch (error) {
+    if (signal.aborted) return;
+    if (error.status !== 400 || !filter.q) throw error;
+    const form = el('#file-filter-form');
+    errorIn(form, error.message);
+    form.elements.q.setAttribute('aria-invalid', 'true');
+    replaceItems('');
+    updateFileSelection();
+    return;
+  }
+  watchChanges(signal, (current, resumed) => {
+    if (resumed || current !== revision || performance.now() - lastRead >= FILESYSTEM_REFRESH_MS) return read(current);
+  });
+}
+
+function remember(items) {
+  for (const item of items) entries.set(item.path, item);
+}
+
+function thumb(item, compact = false) {
+  const image = ['image', 'video'].includes(item.kind)
+    ? `<img src="${escape(endpoint('thumb', item.path, {v: item.version || item.modified}))}" alt="" loading="lazy" decoding="async" data-thumb>` : '';
+  const play = !compact && item.kind === 'video' ? icon('play', 'play-icon') : '';
+  return `<span class="${compact ? 'mini-art' : 'media-art'}" aria-hidden="true">${icon(item.kind)}${image}${play}</span>`;
+}
+
+function fileItem(item) {
+  if (item.kind === 'folder') {
+    return `<a class="item" href="${escape(withQuery('#files', {path: item.path}))}">${icon('folder')}${escape(item.name)}</a>`;
+  }
+  if (item.kind !== 'file') {
+    return `<button type="button" class="item" data-action="preview" data-value="${escape(item.path)}">${icon(item.kind)}${escape(item.name)}</button>`;
+  }
+  return `<a class="item" href="${escape(endpoint('file', item.path, {download: '1'}))}">${icon('file')}${escape(item.name)}</a>`;
+}
+
+function shareCheckbox(item, purpose = ' for sharing') {
+  return `<label class="share-select" title="Select ${escape(item.name)}${purpose}">
+    <input type="checkbox" data-share-select value="${escape(item.path)}" aria-label="Select ${escape(item.path)}${purpose}"${shareSelection.has(item.path) ? ' checked' : ''}>
+  </label>`;
+}
+
+function shareSelectionToolbar() {
+  const status = route.name === 'media' ? '' : ' role="status"';
+  const trash = route.name === 'files' ? button('Move to Trash', 'trash-selected-files', {appearance: 'danger-text small', glyph: 'trash', disabled: true}) : '';
+  return `<div id="share-selection-bar" class="row spread share-selection-bar"${shareSelection.size ? '' : ' hidden'}>
+    <strong data-share-selection-count${status}>${plural(shareSelection.size, 'item')} selected</strong>
+    <div class="row">${trash}${button('Clear', 'clear-share-selection', {appearance: 'plain small'})}${button('Share selected', 'share-selected', {appearance: 'primary small', glyph: 'link'})}</div>
+  </div>`;
+}
+
+function shareSelectionControls(countId) {
+  const count = countId
+    ? `<span id="${countId}" class="muted-text"></span>`
+    : `<span class="muted-text" data-share-selection-tally role="status">${numberFormat.format(shareSelection.size)} selected</span>`;
+  const clear = button('Clear selection', 'clear-share-selection', {appearance: 'secondary small', disabled: !shareSelection.size});
+  return `<div class="row">${count}${clear}</div>`;
+}
+
+function updateShareSelectionBar(change) {
+  const clear = main.querySelector('.toolbar [data-action="clear-share-selection"]');
+  if (clear) clear.disabled = shareSelection.size === 0;
+  const tally = main.querySelector('[data-share-selection-tally]');
+  if (tally) tally.textContent = `${numberFormat.format(shareSelection.size)} selected`;
+  const bar = el('#share-selection-bar');
+  if (bar) {
+    bar.hidden = shareSelection.size === 0;
+    bar.querySelector('[data-share-selection-count]').textContent = `${plural(shareSelection.size, 'item')} selected`;
+  }
+  updateFileSelection();
+  main.dispatchEvent(new CustomEvent('share-selection-change', {detail: change}));
+}
+
+function setShareSelections(paths, checked) {
+  const changed = [];
+  for (const path of paths) {
+    if (shareSelection.has(path) === checked) continue;
+    if (checked) shareSelection.add(path);
+    else shareSelection.delete(path);
+    changed.push(path);
+  }
+  for (const input of main.querySelectorAll('[data-share-select]')) {
+    const selected = shareSelection.has(input.value);
+    if (input.checked !== selected) input.checked = selected;
+  }
+  updateShareSelectionBar(checked ? {added: changed} : {removed: changed});
+}
+
+function clearShareSelection() {
+  shareSelectionEpoch++;
+  shareSelection.clear();
+  for (const input of main.querySelectorAll('[data-share-select]:checked')) input.checked = false;
+  updateShareSelectionBar({cleared: true});
+}
+
+function breadcrumbs(path) {
+  if (!path) return '<nav class="breadcrumbs" aria-label="Folder"><span aria-current="location">All files</span></nav>';
+  const parts = path.split('/');
+  const crumbs = parts.map((part, index) => {
+    const name = escape(part);
+    if (index === parts.length - 1) return `<span aria-current="location">${name}</span>`;
+    return `<a href="${escape(withQuery('#files', {path: parts.slice(0, index + 1).join('/')}))}">${name}</a>`;
+  });
+  return `<nav class="breadcrumbs" aria-label="Folder">${['<a href="#files">All files</a>', ...crumbs].join(icon('chevron'))}</nav>`;
+}
+
+async function filesView(signal) {
+  const path = route.params.get('path') || '';
+  const filter = {q: route.params.get('q') || '', regex: route.params.get('regex') === '1' ? '1' : ''};
+  const sort = route.params.get('sort') || 'name';
+  const order = route.params.get('order') || 'asc';
+  const scope = {signal, path, filter};
+  fileSelectionScope = scope;
+  const upload = button('Upload files', 'upload-files', {value: path, appearance: 'primary', glyph: 'upload'});
+  const uploadFolder = button('Upload folder', 'upload-folder', {value: path, glyph: 'folder'});
+  const newFolder = button('New folder', 'new-folder', {value: path, glyph: 'plus'});
+  const refresh = button('Refresh', 'refresh', {glyph: 'refresh'});
+  const galleryLink = path ? linkButton('View media', withQuery('#media', {path}), 'secondary', 'image') : '';
+  const scan = path ? linkButton('Find duplicates', withQuery('#duplicates', {folder: path}), 'secondary', 'layers') : '';
+  const share = path ? button('Share folder', 'create-share', {value: path, glyph: 'link'}) : '';
+  const options = `<select id="file-options" class="button secondary" aria-label="Options" title="Options for selected files and folders" disabled>
+    <option value="" selected disabled>Options</option>
+    <option value="share">Share</option>
+    <option value="download">Download</option>
+    <option value="delete">Delete</option>
+  </select>`;
+  main.innerHTML = `${header('Files', 'Upload, browse, and download files in your vault.', `${upload}${uploadFolder}${newFolder}${refresh}${galleryLink}${scan}${share}${options}`)}
+    <div class="toolbar">${breadcrumbs(path)}${shareSelectionControls('files-count')}</div>
+    ${fileFilterControls(filter, sort, order)}<div id="items">${loading()}</div>${shareSelectionToolbar()}`;
+  await liveFileListing(scope, sort, order);
+}
+
+function fileFilterControls({q, regex}, sort, order) {
+  const options = [
+    ['name:asc', 'Name A–Z'], ['name:desc', 'Name Z–A'],
+    ['modified:desc', 'Newest first'], ['modified:asc', 'Oldest first'],
+    ['size:desc', 'Largest first'], ['size:asc', 'Smallest first'],
+  ];
+  return `<div class="file-controls">
+    <form id="file-filter-form" class="file-filter">
+      <div class="row">
+        <input type="search" name="q" value="${escape(q)}" placeholder="Filter by name" aria-label="Filter by name" maxlength="1024"
+          aria-describedby="file-filter-error" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <label class="choose-label" title="Use a regular expression"><input type="checkbox" name="regex" value="1"${regex ? ' checked' : ''}>Regex</label>
+        <button type="submit" class="button secondary small">Filter</button>
+        ${q || regex ? button('Clear filter', 'clear-file-filter', {appearance: 'plain small'}) : ''}
+      </div>
+      <p id="file-filter-error" class="form-error" role="alert" hidden></p>
+    </form>
+    <label class="file-sort-choice">Sort by<select id="file-sort">
+      ${options.map(([value, label]) => `<option value="${value}"${value === `${sort}:${order}` ? ' selected' : ''}>${label}</option>`).join('')}
+    </select></label>
+  </div>`;
+}
+
+function fileSortHeader(field, label, sort, order, {className = '', prefix = ''} = {}) {
+  const active = field === sort;
+  const direction = order === 'desc' ? 'descending' : 'ascending';
+  const glyph = active ? (order === 'desc' ? 'sort-down' : 'sort-up') : 'sort';
+  const control = `<button type="button" class="file-sort-button" data-action="sort-files" data-value="${field}">${label}${icon(glyph)}</button>`;
+  return `<th scope="col" class="${className}"${active ? ` aria-sort="${direction}"` : ''}>${prefix ? `<div class="file-select-name">${prefix}${control}</div>` : control}</th>`;
+}
+
+function fileListing(items, result, sort, order, filtered) {
+  if (!items.length && filtered) return empty('search', 'No matching items', 'Try a different filename filter.');
+  if (!items.length) return empty('folder', 'This folder is empty', 'Create a folder or upload files to get started.');
+  const selectionLabel = filtered ? 'Select all matching items' : 'Select all items in this folder';
+  const prefix = `<label class="share-select" title="${selectionLabel}"><input type="checkbox" data-file-folder-select data-total="${result.total}" aria-label="${selectionLabel}"></label>`;
+  return `<div class="surface table-panel"><table class="data-table" aria-label="Files">
+    <thead><tr>
+      ${fileSortHeader('name', 'Name', sort, order, {prefix})}
+      ${fileSortHeader('modified', 'Modified', sort, order, {className: 'optional-cell'})}
+      ${fileSortHeader('size', 'Size', sort, order, {className: 'secondary-cell'})}
+      <th scope="col" class="actions">Actions</th>
+    </tr></thead>
+    <tbody>${items.map(fileRow).join('')}</tbody>
+    </table></div>${pager(result)}`;
+}
+
+async function changeFileView(params, focusTarget) {
+  params.delete('offset');
+  const href = withQuery('#files', params);
+  if (location.hash !== href) history.pushState(null, '', href);
+  await navigate();
+  if (location.hash === href) el(focusTarget)?.focus({preventScroll: true});
+}
+
+function filterFiles(fields) {
+  const params = new URLSearchParams(route.params);
+  params.delete('q');
+  params.delete('regex');
+  for (const name of ['q', 'regex']) {
+    const value = fields?.get(name);
+    if (value) params.set(name, value);
+  }
+  return changeFileView(params, '#file-filter-form [name="q"]');
+}
+
+function setFileSort(field, order, focusTarget) {
+  const params = new URLSearchParams(route.params);
+  params.set('sort', field);
+  params.set('order', order);
+  return changeFileView(params, focusTarget);
+}
+
+function sortFiles(field) {
+  const current = route.params.get('sort') || 'name';
+  const order = route.params.get('order') || 'asc';
+  const next = field === current ? (order === 'asc' ? 'desc' : 'asc') : (field === 'name' ? 'asc' : 'desc');
+  return setFileSort(field, next, `[data-action="sort-files"][data-value="${field}"]`);
+}
+
+function fileRow(item) {
+  const path = escape(item.path);
+  const name = escape(item.name);
+  const folder = item.kind === 'folder';
+  return `<tr>
+    <td><div class="file-select-name">${shareCheckbox(item, '')}${fileItem(item)}</div></td>
+    <td class="optional-cell nowrap">${escape(date(item.modified))}</td>
+    <td class="secondary-cell nowrap">${folder ? '—' : size(item.size)}</td>
+    <td class="actions"><div class="row">
+      ${folder ? '' : download(item, true)}
+      <button type="button" class="button plain small icon-only" data-action="create-share" data-value="${path}" aria-label="Share ${name}" title="Share ${name}">${icon('link')}</button>
+      <button type="button" class="button danger-text small icon-only" data-action="trash-file" data-value="${path}" aria-label="Move ${name} to Trash" title="Move to Trash">${icon('trash')}</button>
+    </div></td>
+  </tr>`;
+}
+
+function fileParent(path) {
+  const slash = path.lastIndexOf('/');
+  return slash < 0 ? '' : path.slice(0, slash);
+}
+
+function selectedFilePaths(folder) {
+  return [...shareSelection].filter((path) => fileParent(path) === folder);
+}
+
+function selectedListedFiles(scope) {
+  const selected = selectedFilePaths(scope.path);
+  if (!scope.filter.q) return selected;
+  return selected.filter((path) => entries.has(path) || scope.matches?.has(path));
+}
+
+function fileSelectionPaths(scope) {
+  if (!scope.pathsRequest) {
+    const {path, filter, signal} = scope;
+    scope.pathsRequest = api(endpoint('files/selection', path, filter), {signal}).then(({paths}) => {
+      if (filter.q) scope.matches = new Set(paths);
+      return paths;
+    }).finally(() => {
+      scope.pathsRequest = undefined;
+      if (!signal.aborted) updateFileSelection();
+    });
+  }
+  return scope.pathsRequest;
+}
+
+async function selectedFileActionPaths(scope) {
+  if (!scope.filter.q) return selectedListedFiles(scope);
+  const selectionEpoch = shareSelectionEpoch;
+  try {
+    const matches = await fileSelectionPaths(scope);
+    if (scope.signal.aborted || selectionEpoch !== shareSelectionEpoch) return [];
+    return matches.filter((item) => shareSelection.has(item));
+  } catch (error) {
+    if (scope.signal.aborted) return [];
+    throw error;
+  }
+}
+
+function updateFileSelection() {
+  const bulkTrash = el('[data-action="trash-selected-files"]');
+  const options = el('#file-options');
+  const scope = fileSelectionScope;
+  if (!options || !scope) return;
+  const control = el('[data-file-folder-select]');
+  const selected = control ? selectedListedFiles(scope).length : 0;
+  options.disabled = selected === 0 || Boolean(scope.choosingOption);
+  bulkTrash.hidden = selected === 0;
+  bulkTrash.disabled = selected === 0;
+  if (!control) return;
+  const busy = Boolean(scope.selecting);
+  const pageSelected = [...entries.keys()].every((path) => shareSelection.has(path));
+  control.checked = selected === Number(control.dataset.total) && pageSelected;
+  control.indeterminate = selected > 0 && !control.checked;
+  control.disabled = busy;
+  if (busy) control.setAttribute('aria-busy', 'true');
+  else control.removeAttribute('aria-busy');
+}
+
+async function selectFolderItems(checked) {
+  const scope = fileSelectionScope;
+  if (!scope || scope.selecting) return;
+  const {signal} = scope;
+  const selectionEpoch = shareSelectionEpoch;
+  if (!checked) {
+    setShareSelections(selectedListedFiles(scope), false);
+    return;
+  }
+  const selected = selectedListedFiles(scope);
+  scope.selecting = true;
+  updateFileSelection();
+  try {
+    const paths = await fileSelectionPaths(scope);
+    if (signal.aborted || selectionEpoch !== shareSelectionEpoch) return;
+    const currentPaths = new Set(paths);
+    const unavailable = selected.filter((item) => !currentPaths.has(item));
+    if (unavailable.length) setShareSelections(unavailable, false);
+    setShareSelections(paths, true);
+  } catch (error) {
+    if (!signal.aborted) throw error;
+  } finally {
+    scope.selecting = false;
+    if (!signal.aborted) updateFileSelection();
+  }
+}
+
+async function chooseFileOption(control) {
+  const action = control.value;
+  control.value = '';
+  const scope = fileSelectionScope;
+  if (!action || !scope || scope.choosingOption) return;
+  scope.choosingOption = true;
+  updateFileSelection();
+  try {
+    if (action === 'delete') {
+      await confirmTrashFiles();
+      return;
+    }
+    const paths = await selectedFileActionPaths(scope);
+    if (scope.signal.aborted || !paths.length) return;
+    if (action === 'share') {
+      if (paths.length === 1) createShareForm(paths[0]);
+      else await shareSelected(paths);
+    } else if (action === 'download') {
+      downloadFileSelection(scope.path, paths);
+    }
+  } finally {
+    scope.choosingOption = false;
+    if (!scope.signal.aborted) updateFileSelection();
+  }
+}
+
+function downloadFileSelection(folder, paths) {
+  const form = document.createElement('form');
+  form.hidden = true;
+  form.method = 'post';
+  form.action = '/api/files/download';
+  for (const [name, value] of Object.entries({path: folder, paths: JSON.stringify(paths)})) {
+    const field = document.createElement('input');
+    field.type = 'hidden';
+    field.name = name;
+    field.value = value;
+    form.append(field);
+  }
+  document.body.append(form);
+  form.submit();
+  form.remove();
+}
+
+async function confirmTrashFiles(path) {
+  const scope = fileSelectionScope;
+  if (!scope) return;
+  const {path: folder, filter, signal} = scope;
+  const paths = path ? [path] : await selectedFileActionPaths(scope);
+  if (signal.aborted || !paths.length) return;
+  const name = path && entries.get(path)?.name;
+  const target = name ? `<strong>${escape(name)}</strong>` : plural(paths.length, filter.q ? 'matching item' : 'item from this folder', filter.q ? 'matching items' : 'items from this folder');
+  confirm('Move to Trash', `Move ${target} to Trash? You can restore items from Trash.`, 'files-trash', folder, true);
+  el('#confirm-form').filePaths = paths;
+}
+
+async function moveFilesToTrash(folder, form) {
+  const account = session;
+  const {signal} = viewRequest;
+  const {moved, error} = await api('/api/files/trash', {method: 'POST', body: {path: folder, paths: form.filePaths}});
+  if (session !== account) return;
+  const removed = new Set(moved.map((item) => item.path));
+  const folders = new Set(moved.filter((item) => item.kind === 'folder').map((item) => item.path));
+  if (folders.size) {
+    for (const path of shareSelection) {
+      for (let parent = fileParent(path); parent; parent = fileParent(parent)) {
+        if (!folders.has(parent)) continue;
+        removed.add(path);
+        break;
+      }
+    }
+  }
+  setShareSelections(removed, false);
+  if (form.isConnected && dialog.open) dialog.close();
+  const summary = `${plural(moved.length, 'item')} moved to Trash.`;
+  showToast(error ? `${summary} ${error}` : summary);
+  if (!signal.aborted) await navigate();
+}
+
+function newFolderForm(path) {
+  showDialog('New folder', `<form id="folder-form" class="stack" data-path="${escape(path)}">
+    <p class="subtle break">Create in <strong>${escape(path || 'All files')}</strong>.</p>
+    <label>Folder name<input name="name" type="text" autocomplete="off" required></label>
+    <p class="form-error" role="alert" hidden></p>
+    <div class="row end">${button('Cancel', 'close', {appearance: 'plain'})}<button type="submit" class="button primary">Create folder</button></div>
+  </form>`);
+  el('#folder-form input').focus();
+}
+
+async function createFolder(fields, form) {
+  const name = String(fields.get('name') ?? '').trim();
+  if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\0')) {
+    throw new Error('Enter a valid folder name without slashes.');
+  }
+  const path = [form.dataset.path, name].filter(Boolean).join('/');
+  const {signal} = viewRequest;
+  await api(endpoint('folder', path, {exclusive: '1'}), {method: 'PUT', signal});
+  if (signal.aborted || !form.isConnected || !dialog.open) return;
+  dialog.close();
+  showToast('Folder created.');
+  await navigate();
+}
+
+function uploadForm(path, mode, folder) {
+  const directory = mode === 'folder';
+  const media = mode === 'media';
+  const title = media ? 'Upload media' : directory ? 'Upload folder' : 'Upload files';
+  let destination = `Upload to <strong>${escape(path || 'All files')}</strong>.`;
+  if (folder) {
+    destination = `Add to <strong>${escape(folder.name)}</strong>. Files and folders are kept together in its directory under <strong>Shared uploads</strong>.`;
+  } else if (media) {
+    destination = 'Uploads go into a month-year folder under <strong>Photos</strong> based on the upload date (UTC).';
+  }
+  const pickerOptions = media ? 'accept="image/*,video/*,audio/*"' : directory ? 'webkitdirectory' : '';
+  showDialog(title, `<form id="upload-form" class="stack" data-path="${escape(path)}" data-mode="${mode}"${folder ? ` data-folder-id="${escape(folder.id)}"` : ''}>
+    <p class="subtle break">${destination}</p>
+    <label>${directory ? 'Choose a folder' : 'Choose files'}<input name="files" type="file" multiple ${pickerOptions} required></label>
+    <progress class="upload-progress" aria-label="Files processed" hidden></progress>
+    <p class="subtle" role="status" hidden></p>
+    <div class="row upload-destinations" hidden></div>
+    <details class="upload-details" hidden><summary>Upload details</summary><ul></ul></details>
+    <p class="form-error" role="alert" hidden></p>
+    <div class="row end">${button('Cancel', 'close', {appearance: 'plain'})}<button type="submit" class="button primary">Upload</button></div>
+  </form>`);
+}
+
+async function uploadFiles(_, form) {
+  const picker = form.elements.files;
+  const directory = form.dataset.mode === 'folder';
+  const media = form.dataset.mode === 'media';
+  const sharedFolder = form.dataset.folderId;
+  const files = Array.from(picker.files);
+  if (!files.length) throw new Error('Select files to upload.');
+  if (directory && files.some(file => !file.webkitRelativePath?.includes('/'))) {
+    throw new Error('This browser did not return the folder structure. Use Upload files to select individual files.');
+  }
+
+  const viewSignal = viewRequest.signal;
+  const controller = new AbortController();
+  const {signal} = controller;
+  const cancel = () => controller.abort();
+  viewSignal.addEventListener('abort', cancel, {once: true});
+  dialog.addEventListener('close', cancel, {once: true});
+
+  const progress = form.querySelector('progress');
+  const status = form.querySelector('[role="status"]');
+  const destinations = form.querySelector('.upload-destinations');
+  const details = form.querySelector('details');
+  const close = form.querySelector('[data-action="close"]');
+  const parents = new Map();
+  const uploadedFolders = new Set();
+  const issues = [];
+  let processed = 0;
+  let uploaded = 0;
+  let skipped = 0;
+  let rejected = 0;
+  picker.disabled = true;
+  close.textContent = 'Cancel upload';
+  progress.max = files.length;
+  progress.value = 0;
+  progress.hidden = false;
+  status.hidden = false;
+  destinations.hidden = true;
+  details.hidden = true;
+
+  try {
+    for (const file of files) {
+      if (!dialog.open || !form.isConnected || signal.aborted) break;
+      status.textContent = `Uploading file ${processed + 1} of ${files.length}…`;
+      const relative = directory ? file.webkitRelativePath : file.name;
+      const path = [form.dataset.path, relative].filter(Boolean).join('/');
+      try {
+        if (directory && !sharedFolder) {
+          const parent = path.slice(0, path.lastIndexOf('/'));
+          if (!parents.has(parent)) parents.set(parent, api(endpoint('folder', parent), {method: 'PUT', signal}));
+          await parents.get(parent);
+          if (!dialog.open || !form.isConnected || signal.aborted) break;
+        }
+        let url = endpoint('file', path);
+        if (sharedFolder) url = withQuery(`/api/shared-folders/${encodeURIComponent(sharedFolder)}/file`, {path});
+        else if (media) url = withQuery('/api/media', {name: file.name});
+        const result = await api(url, {method: 'PUT', body: file, signal});
+        if (media) uploadedFolders.add(result.path.slice(0, result.path.lastIndexOf('/')));
+        uploaded++;
+      } catch (error) {
+        if (signal.aborted) break;
+        if (error.status === 409) skipped++;
+        else rejected++;
+        if (issues.length < 10) issues.push([relative, error.message]);
+      }
+      progress.value = ++processed;
+    }
+  } finally {
+    viewSignal.removeEventListener('abort', cancel);
+    dialog.removeEventListener('close', cancel);
+    picker.disabled = false;
+    close.textContent = 'Close';
+  }
+
+  const summary = [`${plural(uploaded, 'file')} uploaded`, skipped ? `${skipped} skipped` : '', rejected ? `${rejected} failed` : ''].filter(Boolean).join(' · ');
+  if (viewSignal.aborted || !session) return;
+  if (signal.aborted || !dialog.open || !form.isConnected) {
+    showToast(`Upload cancelled. ${summary}.`);
+    return;
+  }
+  if (!issues.length && uploadedFolders.size <= 1) {
+    dialog.close();
+    showToast(`${summary}.`);
+    const [folder] = uploadedFolders;
+    const destination = folder ? withQuery('#media', {path: folder}) : location.hash;
+    if (destination !== location.hash) location.hash = destination;
+    else await navigate();
+    return;
+  }
+  status.textContent = `${summary}.`;
+  destinations.innerHTML = [...uploadedFolders].map((path) => linkButton(`View uploads in ${escape(path)}`, withQuery('#media', {path}))).join('');
+  destinations.hidden = !uploadedFolders.size;
+  details.hidden = !issues.length;
+  details.querySelector('ul').innerHTML = issues.map(([file, reason]) => `<li>${escape(file)} — ${escape(reason)}</li>`).join('');
+  details.querySelector('summary').textContent = skipped + rejected > issues.length ? `First ${issues.length} upload issues` : 'Upload details';
+}
+
+function showDialog(title, body, wide = false) {
+  stopImageViewer();
+  dialog.classList.toggle('wide', wide);
+  dialog.innerHTML = `<header class="dialog-header"><h2 id="dialog-title">${escape(title)}</h2><button type="button" class="button plain icon-only dialog-close" data-action="close" aria-label="Close">${icon('close')}</button></header><div class="dialog-body">${body}</div>`;
+  if (!dialog.open) dialog.showModal();
+}
+
+function preview(path) {
+  const item = entries.get(path);
+  if (!item) return;
+  const controls = item.kind === 'image' ? `<nav class="image-navigation row spread" aria-label="Image navigation">
+    ${imageButton('previous-image', 'Previous image', 'back')}${imageButton('next-image', 'Next image', 'chevron')}
+    <span class="image-announcement" role="status"></span>
+  </nav><p class="form-error" data-image-error role="alert" hidden></p>` : '';
+  showDialog(item.name, `<div class="preview">${previewPlayer(item)}</div>${controls}<div class="row spread preview-details">${previewDetails(item)}</div>`, true);
+  if (item.kind === 'image') startImageViewer(item);
+}
+
+function previewPlayer(item) {
+  const path = item.path;
+  const src = escape(endpoint('preview', path, {v: item.version || item.modified}));
+  const types = {
+    image: `<img alt="${escape(item.name)}" src="${src}" data-preview>`,
+    video: `<video controls playsinline preload="metadata" src="${src}" data-preview></video>`,
+    audio: `<audio controls preload="metadata" src="${src}" data-preview></audio>`,
+  };
+  const unavailable = '<div class="empty">Preview unavailable. Download the original to open it on your device.</div>';
+  return item.previewable && types[item.kind] ? types[item.kind] : unavailable;
+}
+
+function previewDetails(item) {
+  const displayDate = item.date ? mediaDay(item.date) : date(item.modified);
+  return `<p class="subtle break">${escape(item.path)}<span class="path-label">${size(item.size)} · ${escape(displayDate)}</span></p><div class="row">${button('Share', 'create-share', {value: item.path, glyph: 'link'})}${download(item)}</div>`;
+}
+
+function imageButton(action, label, glyph) {
+  const previous = action === 'previous-image';
+  const contents = previous ? `${icon(glyph)}${label}` : `${label}${icon(glyph)}`;
+  return `<button type="button" class="button secondary" data-action="${action}" aria-label="${label}" aria-keyshortcuts="${previous ? 'ArrowLeft' : 'ArrowRight'}" disabled>${contents}</button>`;
+}
+
+function startImageViewer(item) {
+  const position = mediaImageSource?.position(item.path);
+  if (position) {
+    imageViewer = {mediaSource: mediaImageSource, position, controller: new AbortController(), loading: false};
+    updateImageControls(imageViewer);
+    return;
+  }
+  const images = [...main.querySelectorAll('[data-action="preview"]')]
+    .map((control) => entries.get(control.dataset.value))
+    .filter((entry) => entry?.kind === 'image');
+  const index = images.findIndex((entry) => entry.path === item.path);
+  const listing = imageListing;
+  imageViewer = {
+    images: index === -1 ? [item] : images,
+    index: Math.max(0, index),
+    listing,
+    before: listing?.offset ?? 0,
+    after: listing ? listing.offset + listing.limit : 0,
+    total: listing?.total ?? 0,
+    controller: new AbortController(),
+    loading: false,
+  };
+  updateImageControls(imageViewer);
+}
+
+function stopImageViewer() {
+  imageViewer?.controller.abort();
+  imageViewer = undefined;
+}
+
+function updateImageControls(viewer) {
+  const previous = dialog.querySelector('[data-action="previous-image"]');
+  const next = dialog.querySelector('[data-action="next-image"]');
+  const focused = document.activeElement;
+  previous.disabled = viewer.mediaSource
+    ? !viewer.mediaSource.hasAdjacent(viewer.position, -1)
+    : viewer.index === 0 && viewer.before === 0;
+  next.disabled = viewer.mediaSource
+    ? !viewer.mediaSource.hasAdjacent(viewer.position, 1)
+    : viewer.index === viewer.images.length - 1 && viewer.after >= viewer.total;
+  if ((focused === previous || focused === next) && focused.disabled) {
+    const other = focused === previous ? next : previous;
+    (other.disabled ? dialog.querySelector('.dialog-close') : other).focus({preventScroll: true});
+  }
+}
+
+async function loadAdjacentImages(viewer, direction) {
+  const listing = viewer.listing;
+  if (!listing) return;
+  const seen = new Set(viewer.images.map((item) => item.path));
+  while (direction < 0 ? viewer.before > 0 : viewer.after < viewer.total) {
+    const offset = direction < 0 ? Math.max(0, viewer.before - listing.limit) : viewer.after;
+    const limit = direction < 0 ? viewer.before - offset : listing.limit;
+    const page = await api(endpoint(listing.name, listing.path, {...listing.params, offset, limit}), {signal: viewer.controller.signal});
+    if (imageViewer !== viewer || !dialog.open) return;
+    const images = page.items.filter((item) => item.kind === 'image' && !seen.has(item.path));
+    viewer.total = Math.min(viewer.total, page.total);
+    if (direction < 0) {
+      viewer.before = offset;
+      viewer.images.unshift(...images);
+      viewer.index += images.length;
+    } else {
+      viewer.after = offset + limit;
+      viewer.images.push(...images);
+    }
+    if (images.length) return;
+  }
+}
+
+async function moveImage(direction) {
+  const viewer = imageViewer;
+  if (!viewer || !dialog.open || viewer.loading) return;
+  const notice = dialog.querySelector('[data-image-error]');
+  notice.hidden = true;
+  try {
+    if (viewer.mediaSource || !viewer.images[viewer.index + direction]) {
+      viewer.loading = true;
+      dialog.querySelector('.image-navigation').setAttribute('aria-busy', 'true');
+    }
+    let item;
+    if (viewer.mediaSource) {
+      const signal = viewer.controller.signal;
+      let position;
+      try {
+        position = await viewer.mediaSource.adjacent(viewer.position, direction, signal);
+      } catch (error) {
+        const current = mediaImageSource;
+        const updated = current?.position(viewer.position.item.path);
+        if (signal.aborted || error.status !== 409 || current === viewer.mediaSource || !updated) throw error;
+        viewer.mediaSource = current;
+        viewer.position = updated;
+        position = await current.adjacent(updated, direction, signal);
+      }
+      if (!position) return;
+      viewer.position = position;
+      item = position.item;
+    } else {
+      if (viewer.loading) await loadAdjacentImages(viewer, direction);
+      item = viewer.images[viewer.index + direction];
+      if (item) viewer.index += direction;
+    }
+    if (imageViewer !== viewer || !dialog.open) return;
+    if (!item) return;
+    const details = dialog.querySelector('.preview-details');
+    const focused = details.contains(document.activeElement) && (document.activeElement.tagName === 'A' ? 'a' : 'button');
+    dialog.querySelector('#dialog-title').textContent = item.name;
+    dialog.querySelector('.preview').innerHTML = previewPlayer(item);
+    details.innerHTML = previewDetails(item);
+    if (focused) details.querySelector(focused).focus({preventScroll: true});
+    dialog.querySelector('.image-announcement').textContent = item.name;
+  } catch (error) {
+    if (imageViewer !== viewer || !dialog.open) return;
+    notice.textContent = error.message;
+    notice.hidden = false;
+  } finally {
+    if (imageViewer === viewer && dialog.open) {
+      viewer.loading = false;
+      dialog.querySelector('.image-navigation').removeAttribute('aria-busy');
+      updateImageControls(viewer);
+    }
+  }
+}
+
+async function shareSelected(paths = [...shareSelection]) {
+  if (!paths.length) return;
+  const {signal} = viewRequest;
+  showDialog('Share selected', loading());
+  const panel = dialog.querySelector('.dialog-body');
+  try {
+    const {folders} = await api('/api/shared-folders', {signal});
+    if (!signal.aborted && panel.isConnected && dialog.open) sharedFolderForm(folders, paths);
+  } catch (error) {
+    if (signal.aborted || !panel.isConnected || !dialog.open) return;
+    dialog.close();
+    throw error;
+  }
+}
+
+function sharedFolderForm(folders = [], paths = []) {
+  showDialog(paths.length ? 'Share selected' : 'New shared folder', `<form id="shared-folder-form" class="stack"${paths.length ? ' data-selection' : ''}>
+    ${folders.length ? `<label>Shared folder<select name="folderId"><option value="">New shared folder</option>${folders.map((folder) =>
+      `<option value="${escape(folder.id)}">${escape(folder.name)}</option>`).join('')}</select></label>` : ''}
+    <label>Folder name<input name="name" type="text" autocomplete="off" required></label>
+    ${paths.length ? `<details class="shared-folder-selection"><summary>Review ${plural(paths.length, 'selected item')}</summary><ul>${paths.map((path) =>
+      `<li><label class="choose-label"><input name="paths" type="checkbox" value="${escape(path)}" checked><span>${escape(path)}</span></label></li>`).join('')}</ul></details>` : ''}
+    <p class="form-error" role="alert" hidden></p>
+    <div class="row end">${button('Cancel', 'close', {appearance: 'plain'})}<button type="submit" class="button primary">${paths.length ? 'Save and continue' : 'Create folder'}</button></div>
+  </form>`);
+  const {elements} = el('#shared-folder-form');
+  (elements.folderId || elements.name).focus();
+}
+
+function selectSharedFolder(input) {
+  const {name} = input.form.elements;
+  name.disabled = input.value !== '';
+  name.closest('label').hidden = name.disabled;
+}
+
+async function saveSharedFolder(fields, form) {
+  const paths = fields.getAll('paths');
+  const fromSelection = form.hasAttribute('data-selection');
+  if (fromSelection && !paths.length) throw new Error('Select at least one item to share.');
+  const id = fields.get('folderId');
+  const {signal} = viewRequest;
+  const base = '/api/shared-folders';
+  const folder = await (id
+    ? api(`${base}/${encodeURIComponent(id)}/items`, {method: 'POST', body: {paths}, signal})
+    : api(base, {method: 'POST', body: {name: fields.get('name').trim(), paths}, signal}));
+  if (signal.aborted || !form.isConnected || !dialog.open) return;
+  if (fromSelection) clearShareSelection();
+  if (route.name === 'shares') await navigate();
+  if (form.isConnected && dialog.open) createShareForm('', folder);
+}
+
+function createShareForm(path, folder) {
+  const target = folder ? `data-folder-id="${escape(folder.id)}"` : `data-path="${escape(path)}"`;
+  const permission = folder ? 'uploads to this shared folder' : 'uploads and file replacement';
+  showDialog('Create one-time share', `<form id="share-form" class="stack" ${target}>
+    <p class="subtle break">Share <strong>${escape(folder?.name ?? (path || 'All files'))}</strong>. The first person to open the link can use it for up to one hour.</p>
+    <label>Access<select name="mode"><option value="read">Read-only</option><option value="write">Read &amp; write</option></select></label>
+    <p class="quiet">Read-only allows downloads. Read &amp; write also allows ${permission}.</p>
+    <label>Link expires after<select name="expiresInHours"><option value="1">1 hour</option><option value="24" selected>24 hours</option><option value="168">7 days</option></select></label>
+    <p class="form-error" role="alert" hidden></p>
+    <div class="row end">${button('Cancel', 'close', {appearance: 'plain'})}<button type="submit" class="button primary">Create link</button></div>
+  </form>`);
+}
+
+async function createShare(fields, form) {
+  const {folderId, path} = form.dataset;
+  const record = await api('/api/shares', {method: 'POST', body: {
+    ...(folderId ? {folderId} : {path}),
+    mode: fields.get('mode'),
+    expiresInHours: Number(fields.get('expiresInHours')),
+  }});
+  if (!form.isConnected || !dialog.open) return;
+  if (route.name === 'shares') await navigate();
+  if (!form.isConnected || !dialog.open) return;
+  const url = new URL(record.url, location.origin);
+  showDialog('Share link ready', `<div class="stack"><p class="subtle">Copy this link before closing. It expires ${escape(shareDateFormat.format(new Date(record.expiresAt)))}.</p>
+    <label>One-time link<input id="share-url" type="text" value="${escape(url.href)}" readonly spellcheck="false"></label>
+    <p id="share-copy-status" class="quiet" role="status"></p>
+    <div class="row end">${button('Done', 'close', {appearance: 'plain'})}${button('Copy link', 'copy-share', {appearance: 'primary', glyph: 'link'})}</div>
+  </div>`);
+}
+
+async function copyShare() {
+  const input = el('#share-url');
+  const status = el('#share-copy-status');
+  try {
+    await navigator.clipboard.writeText(input.value);
+    status.textContent = 'Link copied.';
+  } catch {
+    input.focus();
+    input.select();
+    input.setSelectionRange(0, input.value.length);
+    status.textContent = 'Link selected. Use your browser’s copy command.';
+  }
+}
+
+function shareStatus(share) {
+  const now = Date.now();
+  if (new Date(share.expiresAt).getTime() <= now) return 'Expired';
+  if (!share.claimedAt) return 'Unopened';
+  return new Date(share.claimedAt).getTime() + 3600000 <= now ? 'Session ended' : 'Redeemed';
+}
+
+async function sharesView(signal) {
+  const create = button('New shared folder', 'new-shared-folder', {appearance: 'primary', glyph: 'plus'});
+  const browse = linkButton('Browse files', '#files', 'secondary', 'folder');
+  const refresh = button('Refresh', 'refresh', {glyph: 'refresh'});
+  const removedOpen = el('#removed-shared-folders')?.open;
+  main.innerHTML = `${header('Shares', 'Manage shared folders and one-time links.', `${create}${browse}${refresh}`)}<div id="items">${loading()}</div>`;
+  const [linkResult, folderResult] = await Promise.all([api('/api/shares', {signal}), api('/api/shared-folders', {signal})]);
+  if (signal.aborted) return;
+  const folders = folderResult.folders || [];
+  sharedFolders = new Map(folders.map((folder) => [folder.id, folder]));
+  const removed = folderResult.removedFolders || [];
+  removedFolders = new Map(removed.map((folder) => [folder.id, folder]));
+  const records = (linkResult.shares || []).filter((share) => !share.folderId || sharedFolders.has(share.folderId));
+  shares = new Map(records.map((share) => [share.id, share]));
+  el('#items').innerHTML = `<div class="stack">
+    <section class="stack" aria-labelledby="shared-folders-title"><h2 id="shared-folders-title" tabindex="-1">Shared folders</h2>
+      ${folders.length ? folders.map(sharedFolderCard).join('') : '<p class="subtle">Select items in Files or Media to share them together.</p>'}
+      ${removed.length ? removedSharedFolders(removed, removedOpen) : ''}
+    </section>
+    <section class="stack" aria-labelledby="share-links-title"><h2 id="share-links-title">One-time links</h2>
+      ${records.length ? shareLinkTable(records) : '<p class="subtle">No share links yet.</p>'}
+    </section>
+  </div>`;
+}
+
+function sharedFolderCard(folder) {
+  const {id, name} = folder;
+  const items = folder.items || [];
+  const link = button('Create link', 'share-folder-link', {value: id, glyph: 'link', appearance: 'primary small'});
+  const files = button('Upload files', 'upload-shared-files', {value: id, glyph: 'upload', appearance: 'secondary small'});
+  const directory = button('Upload folder', 'upload-shared-folder', {value: id, glyph: 'folder', appearance: 'secondary small'});
+  const remove = removeSharedFolderButton(id, name);
+  return `<article class="surface panel shared-folder">
+    <div class="row spread"><div><h3 class="break">${escape(name)}</h3><p class="quiet">${plural(items.length, 'item')}</p></div>
+      <div class="row">${link}${files}${directory}${remove}</div></div>
+    ${items.length ? `<details><summary>View items</summary><ul>${items.map((item) => {
+      const path = item.kind === 'folder' ? item.path : item.path.split('/').slice(0, -1).join('/');
+      return `<li><a href="${escape(withQuery('#files', {path}))}">${escape(item.alias)}</a><span class="path-label">${escape(item.path)}</span></li>`;
+    }).join('')}</ul></details>` : ''}
+  </article>`;
+}
+
+function removeSharedFolderButton(id, name, archived = false) {
+  const text = archived ? 'Delete permanently' : 'Remove';
+  const label = archived ? 'Permanently delete shared folder' : 'Remove shared folder';
+  return `<button type="button" class="button danger-text small" data-action="remove-shared-folder" data-value="${escape(id)}" aria-label="${label} ${escape(name)}">${text}</button>`;
+}
+
+function removedSharedFolders(folders, open) {
+  return `<details id="removed-shared-folders" class="surface panel removed-shared-folders"${open ? ' open' : ''}>
+    <summary>Removed shared folders <span class="quiet">(${numberFormat.format(folders.length)})</span></summary>
+    <ul class="stack">${folders.map(({id, name, removedAt}) => `<li class="row spread">
+      <div><strong class="break">${escape(name)}</strong><p class="quiet">Removed ${escape(date(removedAt))}</p></div>
+      <div class="row">
+        <button type="button" class="button secondary small" data-action="restore-shared-folder" data-value="${escape(id)}" aria-label="Restore shared folder ${escape(name)}">Restore</button>
+        ${removeSharedFolderButton(id, name, true)}
+      </div>
+    </li>`).join('')}</ul>
+  </details>`;
+}
+
+function shareLabel(share) {
+  return share.folderId ? sharedFolders.get(share.folderId)?.name || 'Shared folder' : share.path || 'All files';
+}
+
+function shareLinkTable(records) {
+  return `<div class="surface table-panel"><table class="data-table" aria-label="One-time share links">
+    <thead><tr><th scope="col">Shared item</th><th scope="col">Status</th><th scope="col" class="optional-cell">Link expires</th><th scope="col" class="actions">Actions</th></tr></thead>
+    <tbody>${records.map((share) => {
+      const status = shareStatus(share);
+      const finished = status === 'Expired' || status === 'Session ended';
+      return `<tr><td><strong class="break">${escape(shareLabel(share))}</strong><span class="path-label">${share.mode === 'write' ? 'Read &amp; write' : 'Read-only'}</span></td>
+        <td><span class="pill${finished ? ' disabled' : ''}">${status}</span></td>
+        <td class="optional-cell nowrap">${escape(shareDateFormat.format(new Date(share.expiresAt)))}</td>
+        <td class="actions">${button('Revoke', 'revoke-share', {value: share.id, appearance: 'danger-text small'})}</td></tr>`;
+    }).join('')}</tbody>
+    </table></div>`;
+}
+
+function confirmRevokeShare(id) {
+  const share = shares.get(id);
+  if (share) confirm('Revoke share', `End access to <strong>${escape(shareLabel(share))}</strong> through this link?`, 'revoke-share', id, true);
+}
+
+function confirmRemoveSharedFolder(id) {
+  const folder = sharedFolders.get(id) || removedFolders.get(id);
+  if (folder) confirm('Delete shared folder permanently',
+    `Permanently delete the collection <strong>${escape(folder.name)}</strong> and revoke all its links? The files are stored separately in your vault.`,
+    'remove-shared-folder', id, true);
+}
+
+async function removeSharedFolder(id) {
+  const form = el('#confirm-form');
+  const wasArchived = removedFolders.has(id);
+  const {signal} = viewRequest;
+  await api(`/api/shared-folders/${encodeURIComponent(id)}`, {method: 'DELETE', signal});
+  if (signal.aborted) return;
+  if (form?.isConnected && dialog.open) dialog.close();
+  showToast('Shared folder permanently removed.');
+  await navigate();
+  const next = (wasArchived && el('#removed-shared-folders summary')) || el('#shared-folders-title');
+  next?.focus();
+}
+
+async function restoreSharedFolder(id) {
+  const control = el(`#removed-shared-folders [data-action="restore-shared-folder"][data-value="${CSS.escape(id)}"]`);
+  if (!control || control.disabled) return;
+  const {signal} = viewRequest;
+  control.disabled = true;
+  control.setAttribute('aria-busy', 'true');
+  try {
+    await api(`/api/shared-folders/${encodeURIComponent(id)}/restore`, {method: 'POST', signal});
+    if (signal.aborted) return;
+    showToast('Shared folder restored. Create a new link to share it.');
+    await navigate();
+    const next = el('#removed-shared-folders summary') || el(`[data-action="share-folder-link"][data-value="${CSS.escape(id)}"]`);
+    next?.focus();
+  } catch (error) {
+    if (!signal.aborted) throw error;
+  } finally {
+    control.removeAttribute('aria-busy');
+    control.disabled = false;
+  }
+}
+
+function shareFolderLink(id) {
+  const folder = sharedFolders.get(id);
+  if (folder) createShareForm('', folder);
+}
+
+function uploadToSharedFolder(id, mode) {
+  const folder = sharedFolders.get(id);
+  if (folder) uploadForm('', mode, folder);
+}
+
+async function revokeShare(id) {
+  await api(`/api/shares/${encodeURIComponent(id)}`, {method: 'DELETE'});
+  dialog.close();
+  showToast('Share revoked.');
+  await navigate();
+}
+
+function connectionDetails() {
+  const {host, port, fingerprint} = session.sftp;
+  const hostname = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+  const command = `sftp -P ${port} ${session.username}@${hostname}`;
+  return `<div class="stack"><dl class="connection-details"><dt>Host</dt><dd>${escape(host)}</dd><dt>Port</dt><dd>${escape(port)}</dd><dt>Username</dt><dd>${escape(session.username)}</dd><dt>Host key</dt><dd><code>${escape(fingerprint)}</code></dd></dl><code class="command">${escape(command)}</code></div>`;
+}
+
+function connection() {
+  showDialog('SFTP connection', `<p class="subtle">Use these details in your SFTP client to upload or download backups.</p>${connectionDetails()}`);
+}
+
+function duplicateView(signal) {
+  const selectedFolder = route.params.get('folder');
+  if (scanLocation !== undefined && location.hash !== scanLocation && selectedFolder !== null) {
+    lastScan = undefined;
+    duplicateResults = undefined;
+    selections.clear();
+    keepers.clear();
+  }
+  scanLocation = location.hash;
+  const scope = lastScan?.scope || (selectedFolder === null ? 'all' : 'folder');
+  main.innerHTML = `${header('Duplicates', 'Find exact matches and move extra copies to Trash.')}
+    <section class="surface panel" aria-label="Scan scope">
+      <form id="scan-form" class="scope-form">
+        <label>Scan scope<select name="scope"><option value="all">All files</option><option value="folder">Folder</option><option value="date">Date range</option></select></label>
+        <label id="folder-scope" hidden>Folder path<input name="folder" placeholder="For example, Photos/2025" value="${escape(lastScan?.folder ?? selectedFolder)}" spellcheck="false" autocapitalize="none"></label>
+        <div id="date-scope" hidden><label>From<input type="date" name="from" value="${escape(lastScan?.from)}"></label><label>Through<input type="date" name="to" value="${escape(lastScan?.to)}"></label></div>
+        <button type="submit" class="button primary">${icon('search')}Scan files</button>
+        <p class="form-error" role="alert" hidden></p>
+      </form>
+      <p id="scope-note" class="quiet scope-note"></p>
+    </section>
+    <p id="duplicate-stale" class="subtle" role="status" hidden>Files changed after this scan. Scan again for the latest results.</p>
+    <div id="duplicate-results" class="duplicate-results"></div>`;
+  el('#scan-form').elements.scope.value = scope;
+  updateScope();
+  renderDuplicateResults();
+  watchChanges(signal, (revision) => {
+    el('#duplicate-stale').hidden = revision === duplicateResults?.revision;
+  }, () => duplicateResults?.revision !== undefined);
+}
+
+function updateScope() {
+  const form = el('#scan-form');
+  const scope = form.elements.scope.value;
+  const folder = scope === 'folder';
+  const dates = scope === 'date';
+  el('#folder-scope').hidden = !folder;
+  el('#date-scope').hidden = !dates;
+  form.elements.from.required = dates;
+  form.elements.to.required = dates;
+  el('#scope-note').textContent = {
+    all: 'Search your entire backup library.',
+    folder: 'Subfolders are included. Leave the path blank to scan from the root.',
+    date: 'Uses file modification dates. Both dates are included in UTC.',
+  }[scope];
+}
+
+async function scanDuplicates(fields, signal) {
+  const output = el('#duplicate-results');
+  if (!output) return;
+  const {scope, folder, from, to} = fields;
+  if (scope === 'date' && from > to) throw new Error('The start date must come before or match the end date.');
+  output.innerHTML = '<div class="surface load-state" role="status">Scanning file contents…</div>';
+  try {
+    const result = await api(withQuery('/api/duplicates', {
+      scope, folder: scope === 'folder' ? folder : '', from: scope === 'date' ? from : '', to: scope === 'date' ? to : '',
+    }), {signal});
+    if (signal.aborted) return;
+    duplicateResults = result;
+    lastScan = fields;
+    selections.clear();
+    keepers.clear();
+    for (const group of result.groups || []) {
+      keepers.set(group.hash, group.files[0].path);
+      remember(group.files);
+    }
+    renderDuplicateResults();
+  } catch (error) {
+    if (signal.aborted) return;
+    renderDuplicateResults();
+    throw error;
+  }
+}
+
+function dupeCopy(group, item) {
+  const keep = keepers.get(group.hash) === item.path;
+  const selected = selections.has(item.path);
+  const preview = item.kind === 'file' ? fileItem(item) : `<button type="button" class="item" data-action="preview" data-value="${escape(item.path)}">${escape(item.name)}</button>`;
+  return `<div class="dupe-copy" data-copy="${escape(item.path)}">
+    <div class="dupe-file">${item.kind === 'file' ? '' : thumb(item, true)}<div>${preview}<span class="path-label">${escape(item.path)} · ${escape(date(item.modified))}</span></div></div>
+    <div class="row">
+      <label class="choose-label"><input type="radio" name="keep-${escape(group.hash)}" value="${escape(item.path)}" data-keep="${escape(group.hash)}" aria-label="Keep ${escape(item.path)}"${keep ? ' checked' : ''}>Keep</label>
+      <label class="choose-label"><input type="checkbox" value="${escape(item.path)}" data-remove aria-label="Move ${escape(item.path)} to Trash"${keep ? ' disabled' : ''}${selected ? ' checked' : ''}>Move to Trash</label>
+    </div>
+  </div>`;
+}
+
+function renderDuplicateResults() {
+  const container = el('#duplicate-results');
+  el('#duplicate-stale').hidden = true;
+  if (!duplicateResults) {
+    container.innerHTML = '';
+    return;
+  }
+  const {groups, filesScanned, reclaimableBytes, skippedFiles} = duplicateResults;
+  const matches = groups || [];
+  const skipped = skippedFiles ? ` · ${plural(skippedFiles, 'file')} skipped` : '';
+  if (!matches.length) {
+    container.innerHTML = empty('check', 'No exact duplicates found', `${plural(filesScanned, 'file')} scanned${skipped}.`);
+    return;
+  }
+  for (const group of matches) remember(group.files);
+  container.innerHTML = `<div class="row spread review-toolbar"><div><h2>${plural(matches.length, 'duplicate group')}</h2>
+    <div class="quiet">${plural(filesScanned, 'file')} scanned · ${size(reclaimableBytes)} in extra copies${skipped}</div>
+    <p class="quiet dupe-selection-hint">Select the copies you want to move, or use <strong>Select extra copies</strong>.</p></div>
+    <div class="row">${button('Select extra copies', 'select-extras', {appearance: 'secondary small'})}${button('Move to Trash', 'trash-duplicates', {appearance: 'primary small', disabled: true})}</div></div>
+    ${matches.map((group) => `<section class="surface dupe-group"><header class="row spread"><h3>${escape(group.files[0].name)}</h3><span class="quiet">${plural(group.files.length, 'copy', 'copies')} · ${size(group.size)} each</span></header>${group.files.map((item) => dupeCopy(group, item)).join('')}</section>`).join('')}`;
+  refreshSelections();
+}
+
+function refreshSelections() {
+  const remove = el('[data-action="trash-duplicates"]');
+  if (!remove) return;
+  remove.disabled = selections.size === 0;
+  remove.textContent = selections.size ? `Move ${plural(selections.size, 'copy', 'copies')} to Trash` : 'Move to Trash';
+}
+
+function selectExtras() {
+  for (const input of main.querySelectorAll('[data-remove]:enabled')) {
+    input.checked = true;
+    selections.add(input.value);
+  }
+  refreshSelections();
+}
+
+function selectKeeper(input) {
+  keepers.set(input.dataset.keep, input.value);
+  selections.delete(input.value);
+  for (const checkbox of input.closest('.dupe-group').querySelectorAll('[data-remove]')) {
+    checkbox.disabled = checkbox.value === input.value;
+    checkbox.checked = selections.has(checkbox.value);
+  }
+  refreshSelections();
+}
+
+function confirm(title, message, action, value, danger = false) {
+  showDialog(title, `<p class="subtle">${message}</p><form id="confirm-form" data-operation="${action}" data-value="${escape(value)}" class="stack">
+    <p class="form-error" role="alert" hidden></p>
+    <div class="row end">${button('Cancel', 'close', {appearance: 'plain'})}<button type="submit" class="button ${danger ? 'danger' : 'primary'}">${title}</button></div>
+  </form>`);
+}
+
+function confirmCopies() {
+  confirm('Move to Trash', `Move ${plural(selections.size, 'file')} to Trash? You can restore them until you delete them from Trash.`, 'copies', '');
+}
+
+async function removeCopies() {
+  const groups = duplicateResults.groups.map(({hash, files}) => ({
+    hash,
+    keep: keepers.get(hash),
+    remove: files.filter((file) => selections.has(file.path)).map((file) => file.path),
+  })).filter((group) => group.remove.length);
+  const result = await api('/api/duplicates/trash', {method: 'POST', body: {groups}});
+  dialog.close();
+  duplicateResults = undefined;
+  selections.clear();
+  renderDuplicateResults();
+  showToast(`${plural((result.moved || []).length, 'file')} moved to Trash.`);
+  const form = el('#scan-form');
+  await submit(form, () => scanDuplicates(lastScan, viewRequest.signal));
+}
+
+async function trashView(signal) {
+  const refresh = button('Refresh', 'refresh', {glyph: 'refresh'});
+  main.innerHTML = `${header('Trash', 'Restore files and folders or delete them permanently to free space.', refresh)}<div id="items">${loading()}</div>`;
+  const result = await api('/api/trash', {signal});
+  if (signal.aborted) return;
+  const items = result.items || [];
+  trashItems = new Map(items.map((item) => [item.id, item]));
+  if (!items.length) {
+    el('#items').innerHTML = empty('trash', 'Trash is empty', 'Files and folders moved to Trash appear here.');
+    return;
+  }
+  const totalSize = items.some((item) => item.kind === 'folder') ? '' : ` · ${size(result.totalBytes)}`;
+  el('#items').innerHTML = `<div class="toolbar"><p class="muted-text">${plural(items.length, 'item')}${totalSize} in Trash</p></div>
+    <div class="surface table-panel"><table class="data-table" aria-label="Trashed items"><thead><tr><th scope="col">Original item</th><th scope="col" class="optional-cell">Moved to Trash</th><th scope="col" class="secondary-cell">Size</th><th scope="col" class="actions">Actions</th></tr></thead><tbody>
+    ${items.map((item) => `<tr><td><strong class="break">${escape(item.name)}</strong><span class="path-label">${escape(item.path)}</span></td><td class="optional-cell nowrap">${escape(date(item.trashed))}</td><td class="secondary-cell nowrap">${item.kind === 'folder' ? '—' : size(item.size)}</td>
+    <td class="actions"><div class="row">${button('Restore', 'restore', {value: item.id, appearance: 'secondary small'})}${button('Delete', 'purge', {value: item.id, appearance: 'danger-text small'})}</div></td></tr>`).join('')}
+    </tbody></table></div>`;
+}
+
+function restore(id) {
+  const item = trashItems.get(id);
+  if (item) confirm('Restore', `Return <strong>${escape(item.name)}</strong> to ${escape(item.path)}?`, 'restore', id);
+}
+
+function purge(id) {
+  const item = trashItems.get(id);
+  if (!item) return;
+  const name = `<strong>${escape(item.name)}</strong>`;
+  const message = item.kind === 'folder'
+    ? `Delete ${name} and its contents from Trash?`
+    : `Delete ${name} from Trash and reclaim ${size(item.size)}?`;
+  confirm('Delete permanently', message, 'purge', id, true);
+}
+
+async function modifyTrash(id, action) {
+  const kind = trashItems.get(id)?.kind === 'folder' ? 'Folder' : 'File';
+  if (action === 'restore') await api('/api/trash/restore', {method: 'POST', body: {id}});
+  else await api('/api/trash', {method: 'DELETE', body: {id}});
+  dialog.close();
+  showToast(action === 'restore' ? `${kind} restored.` : `${kind} deleted permanently.`);
+  await navigate();
+}
+
+function publicKeysLabel(keys = []) {
+  return `<label>SSH public keys<textarea name="sshKeys" rows="4" placeholder="ssh-ed25519 …" spellcheck="false" autocapitalize="none" autocomplete="off">${escape(keys.join('\n'))}</textarea></label><p class="quiet">Enter one OpenSSH public key per line.</p>`;
+}
+
+function publicKeys(fields) {
+  return String(fields.get('sshKeys') || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+}
+
+async function usersView(signal) {
+  main.innerHTML = `${header('Users', 'Manage who can sign in and connect over SFTP.', button('Add user', 'add-user', {appearance: 'primary', glyph: 'plus'}))}<div id="items">${loading()}</div>`;
+  const result = await api('/api/users', {signal});
+  if (signal.aborted) return;
+  const records = result.users || [];
+  users = new Map(records.map((user) => [user.username, user]));
+  el('#items').innerHTML = `<div class="surface table-panel"><table class="data-table" aria-label="Users"><thead><tr><th scope="col">Username</th><th scope="col">Status</th><th scope="col" class="optional-cell">Role</th><th scope="col" class="optional-cell">Created</th><th scope="col" class="actions">Actions</th></tr></thead>
+    <tbody>${records.map((user) => `<tr><td><strong class="break">${escape(user.username)}</strong>${user.username === session.username ? '<span class="path-label">Your account</span>' : ''}</td>
+      <td><span class="pill${user.disabled ? ' disabled' : ''}">${user.disabled ? 'Disabled' : 'Active'}</span></td><td class="optional-cell">${user.admin ? 'Admin' : 'Member'}</td><td class="optional-cell nowrap">${escape(date(user.createdAt))}</td>
+      <td class="actions"><div class="row">${user.username === session.username ? linkButton('Account', '#account', 'secondary small') : `${button('Manage', 'manage-user', {value: user.username, appearance: 'secondary small'})}${button('Remove', 'remove-user', {value: user.username, appearance: 'danger-text small'})}`}</div></td></tr>`).join('')}
+    </tbody></table></div>`;
+}
+
+function userForm(user) {
+  const edit = Boolean(user);
+  showDialog(edit ? `Manage ${user.username}` : 'Add user', `<form id="user-form" class="stack" data-username="${escape(user?.username)}">
+    ${edit ? '' : '<label>Username<input name="username" autocomplete="off" spellcheck="false" autocapitalize="none" required></label>'}
+    <label>${edit ? 'New password' : 'Password'}<input type="password" name="password" autocomplete="new-password" ${edit ? 'placeholder="Leave blank to keep the current password"' : 'required'}></label>
+    ${publicKeysLabel(user?.sshKeys || [])}
+    <div class="row"><label class="choose-label"><input type="checkbox" name="admin"${user?.admin ? ' checked' : ''}>Admin access</label>${edit ? `<label class="choose-label"><input type="checkbox" name="disabled"${user.disabled ? ' checked' : ''}>Disable account</label>` : ''}</div>
+    <p class="form-error" role="alert" hidden></p>
+    <div class="row end">${button('Cancel', 'close', {appearance: 'plain'})}<button type="submit" class="button primary">${edit ? 'Save changes' : 'Add user'}</button></div>
+  </form>`);
+}
+
+async function saveUser(fields, username) {
+  const password = fields.get('password');
+  const body = {admin: fields.has('admin'), sshKeys: publicKeys(fields)};
+  if (password) body.password = password;
+  if (username) {
+    body.disabled = fields.has('disabled');
+    await api(`/api/users/${encodeURIComponent(username)}`, {method: 'PATCH', body});
+  } else {
+    body.username = fields.get('username');
+    await api('/api/users', {method: 'POST', body});
+  }
+  dialog.close();
+  showToast(username ? 'User updated.' : 'User added.');
+  await navigate();
+}
+
+function removeUser(username) {
+  if (!users.has(username)) return;
+  confirm('Remove user', `Remove access for <strong>${escape(username)}</strong>? Their backup files will remain on the server.`, 'remove-user', username, true);
+}
+
+async function deleteUser(username) {
+  await api(`/api/users/${encodeURIComponent(username)}`, {method: 'DELETE'});
+  dialog.close();
+  showToast('User removed.');
+  await navigate();
+}
+
+function accountView() {
+  main.innerHTML = `${header('Account', `Signed in as ${escape(session.username)}.`, button('Sign out', 'signout'))}
+    <div class="account-grid"><section class="surface panel preferences"><h2>Password</h2><p class="subtle">Update the password for web and SFTP access.</p>
+      <form id="password-form" class="stack"><label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required></label>
+        <label>New password<input name="password" type="password" autocomplete="new-password" required></label>
+        <label>Confirm new password<input name="confirm" type="password" autocomplete="new-password" required></label>
+        <p class="form-error" role="alert" hidden></p><button type="submit" class="button primary">Change password</button></form>
+    </section><section class="surface panel preferences"><h2>SSH keys</h2><p class="subtle">Use a public key to sign in through your SFTP client.</p>
+      <form id="keys-form" class="stack">${publicKeysLabel(session.sshKeys || [])}
+        <label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required></label>
+        <p class="form-error" role="alert" hidden></p><button type="submit" class="button primary">Save SSH keys</button></form>
+    </section></div>
+    <section class="surface panel stack"><h2>SFTP connection</h2>${connectionDetails()}</section>`;
+}
+
+async function savePassword(form, fields) {
+  const password = fields.get('password');
+  if (password !== fields.get('confirm')) throw new Error('The new passwords do not match.');
+  await api('/api/account', {method: 'PATCH', body: {currentPassword: fields.get('currentPassword'), password}});
+  form.reset();
+  showToast('Password changed.');
+}
+
+async function saveKeys(form, fields) {
+  const sshKeys = publicKeys(fields);
+  await api('/api/account', {method: 'PATCH', body: {currentPassword: fields.get('currentPassword'), sshKeys}});
+  session.sshKeys = sshKeys;
+  form.elements.currentPassword.value = '';
+  showToast('SSH keys saved.');
+}
+
+async function signout() {
+  await api('/api/logout', {method: 'POST'});
+  history.replaceState(null, '', `${location.pathname}${location.search}`);
+  showSignin();
+}
+
+const views = {media: mediaView, files: filesView, duplicates: duplicateView, shares: sharesView, trash: trashView, users: usersView, account: accountView};
+
+async function navigate() {
+  if (!session) return;
+  viewRequest?.abort();
+  stopImageViewer();
+  viewRequest = new AbortController();
+  const {signal} = viewRequest;
+  route = readRoute();
+  imageListing = undefined;
+  mediaImageSource = undefined;
+  refreshMedia = undefined;
+  fileSelectionScope = undefined;
+  entries = new Map();
+  el('#current-section').textContent = sections[route.name];
+  document.title = `${sections[route.name]} · MyBackup`;
+  for (const link of document.querySelectorAll('[data-route], #account-link')) {
+    if ((link.dataset.route || 'account') === route.name) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+  main.setAttribute('aria-busy', 'true');
+  try {
+    await views[route.name](signal);
+  } catch (error) {
+    if (signal.aborted) return;
+    (el('#items') || main).innerHTML = failed(error);
+  } finally {
+    if (!signal.aborted) main.setAttribute('aria-busy', 'false');
+  }
+}
+
+const actions = {
+  refresh: () => refreshMedia ? refreshMedia() : navigate(),
+  connection,
+  preview,
+  'previous-image': () => moveImage(-1),
+  'next-image': () => moveImage(1),
+  'upload-files': (path) => uploadForm(path, 'files'),
+  'upload-folder': (path) => uploadForm(path, 'folder'),
+  'upload-media': () => uploadForm('', 'media'),
+  'new-folder': newFolderForm,
+  'create-share': createShareForm,
+  'sort-files': sortFiles,
+  'clear-file-filter': () => filterFiles(),
+  'trash-file': confirmTrashFiles,
+  'trash-selected-files': confirmTrashFiles,
+  'clear-share-selection': clearShareSelection,
+  'share-selected': shareSelected,
+  'new-shared-folder': () => sharedFolderForm(),
+  'share-folder-link': shareFolderLink,
+  'upload-shared-files': (id) => uploadToSharedFolder(id, 'files'),
+  'upload-shared-folder': (id) => uploadToSharedFolder(id, 'folder'),
+  'copy-share': copyShare,
+  'revoke-share': confirmRevokeShare,
+  'remove-shared-folder': confirmRemoveSharedFolder,
+  'restore-shared-folder': restoreSharedFolder,
+  close: () => dialog.close(),
+  'select-extras': selectExtras,
+  'trash-duplicates': confirmCopies,
+  restore,
+  purge,
+  'add-user': () => userForm(),
+  'manage-user': (username) => { if (users.has(username)) userForm(users.get(username)); },
+  'remove-user': removeUser,
+  signout,
+};
+
+const confirmations = {
+  copies: removeCopies,
+  'files-trash': moveFilesToTrash,
+  'revoke-share': revokeShare,
+  'remove-shared-folder': removeSharedFolder,
+  restore: (id) => modifyTrash(id, 'restore'),
+  purge: (id) => modifyTrash(id, 'purge'),
+  'remove-user': deleteUser,
+};
+
+const forms = {
+  'signin-form': async (fields) => {
+    const account = await api('/api/login', {method: 'POST', body: {username: fields.get('username'), password: fields.get('password')}});
+    el('#signin-form').reset();
+    showWorkspace(account);
+  },
+  'scan-form': (fields) => scanDuplicates(Object.fromEntries(fields), viewRequest.signal),
+  'upload-form': uploadFiles,
+  'folder-form': createFolder,
+  'file-filter-form': filterFiles,
+  'share-form': createShare,
+  'shared-folder-form': saveSharedFolder,
+  'confirm-form': (_, form) => confirmations[form.dataset.operation](form.dataset.value, form),
+  'user-form': (fields, form) => saveUser(fields, form.dataset.username),
+  'password-form': (fields, form) => savePassword(form, fields),
+  'keys-form': (fields, form) => saveKeys(form, fields),
+};
+
+document.addEventListener('click', async (event) => {
+  const target = event.target.closest('[data-action]');
+  if (!target || !Object.hasOwn(actions, target.dataset.action)) return;
+  try {
+    await actions[target.dataset.action](target.dataset.value);
+  } catch (error) {
+    showToast(error.message);
+  }
+});
+
+document.addEventListener('submit', (event) => {
+  const form = event.target;
+  if (!Object.hasOwn(forms, form.id)) return;
+  event.preventDefault();
+  submit(form, (fields) => forms[form.id](fields, form));
+});
+
+document.addEventListener('change', (event) => {
+  const input = event.target;
+  if (input.matches('#scan-form select[name="scope"]')) updateScope();
+  if (input.matches('#shared-folder-form select[name="folderId"]')) selectSharedFolder(input);
+  if (input.matches('#file-options')) chooseFileOption(input).catch((error) => showToast(error.message));
+  if (input.matches('#file-sort')) {
+    const [field, order] = input.value.split(':');
+    setFileSort(field, order, '#file-sort').catch((error) => showToast(error.message));
+  }
+  if (input.matches('[data-file-folder-select]')) selectFolderItems(input.checked).catch((error) => showToast(error.message));
+  if (input.matches('[data-share-select]')) {
+    if (input.checked) shareSelection.add(input.value);
+    else shareSelection.delete(input.value);
+    updateShareSelectionBar(input.checked ? {added: [input.value]} : {removed: [input.value]});
+  }
+  if (input.matches('[data-keep]')) selectKeeper(input);
+  if (input.matches('[data-remove]')) {
+    if (input.checked) selections.add(input.value);
+    else selections.delete(input.value);
+    refreshSelections();
+  }
+});
+
+document.addEventListener('load', (event) => {
+  if (event.target.matches?.('[data-thumb]')) event.target.classList.add('loaded');
+}, true);
+
+document.addEventListener('error', (event) => {
+  if (event.target.matches?.('[data-thumb]')) event.target.classList.add('failed');
+  if (event.target.matches?.('[data-preview]')) {
+    const message = document.createElement('div');
+    message.className = 'empty';
+    message.textContent = 'Preview unavailable. Download the original to open it on your device.';
+    event.target.replaceWith(message);
+  }
+}, true);
+
+dialog.addEventListener('keydown', (event) => {
+  if (!imageViewer || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+  event.preventDefault();
+  moveImage(event.key === 'ArrowLeft' ? -1 : 1);
+});
+dialog.addEventListener('close', () => {
+  if (dialog.open) return;
+  stopImageViewer();
+  dialog.replaceChildren();
+});
+window.addEventListener('hashchange', () => {
+  if (dialog.open) dialog.close();
+  window.scrollTo(0, 0);
+  navigate();
+  if (session) main.focus({preventScroll: true});
+});
+
+for (const node of document.querySelectorAll('[data-icon]')) node.innerHTML = svg(node.dataset.icon);
+api('/api/session').then(showWorkspace).catch(() => showSignin());

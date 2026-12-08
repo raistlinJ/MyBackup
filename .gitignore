@@ -1,0 +1,6 @@
+/data/
+/dist/
+/tls/
+/mybackup
+/.env
+/.DS_Store

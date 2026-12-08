@@ -1,0 +1,215 @@
+package library
+
+import (
+	"errors"
+	"io/fs"
+	"mime"
+	"net/http"
+	"os"
+	"path"
+	"time"
+
+	"mybackup/internal/storage"
+)
+
+var ErrInvalidSharePath = errors.New("choose a valid file or folder")
+
+type sharedItem struct {
+	Path     string    `json:"path"`
+	Name     string    `json:"name"`
+	Kind     string    `json:"kind"`
+	Size     int64     `json:"size"`
+	Modified time.Time `json:"modified"`
+}
+
+type shareListing struct {
+	Name      string       `json:"name"`
+	Kind      string       `json:"kind"`
+	Mode      string       `json:"mode"`
+	ExpiresAt time.Time    `json:"expiresAt"`
+	Path      string       `json:"path"`
+	Items     []sharedItem `json:"items"`
+}
+
+func writeShareListing(w http.ResponseWriter, listing shareListing) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	jsonResponse(w, listing)
+}
+
+func sharedItemFrom(relative string, info fs.FileInfo) sharedItem {
+	item := sharedItem{Path: relative, Name: info.Name(), Kind: "file", Size: info.Size(), Modified: info.ModTime().UTC()}
+	if info.IsDir() {
+		item.Kind, item.Size = "folder", 0
+	}
+	return item
+}
+
+func shareVaultPath(ownerPath string) (string, error) {
+	name, ok := relativePath(ownerPath, true)
+	if !ok {
+		return "", ErrInvalidSharePath
+	}
+	return path.Join("files", name), nil
+}
+
+func ShareKind(workspace *storage.Workspace, ownerPath string) (string, error) {
+	name, err := shareVaultPath(ownerPath)
+	if err != nil {
+		return "", err
+	}
+	info, err := statPath(workspace.Root, name)
+	if err != nil {
+		return "", err
+	}
+	return sharedItemFrom("", info).Kind, nil
+}
+
+func shareInfo(root *os.Root, vaultPath, kind string) (fs.FileInfo, error) {
+	info, err := statPath(root, vaultPath)
+	if err != nil {
+		return nil, err
+	}
+	if (kind == "file" && info.Mode().IsRegular()) || (kind == "folder" && info.IsDir()) {
+		return info, nil
+	}
+	return nil, fs.ErrNotExist
+}
+
+func openVerifiedFolder(vault *os.Root, name string, before fs.FileInfo) (*os.Root, error) {
+	root, err := vault.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	info, err := root.Stat(".")
+	if err != nil || !os.SameFile(before, info) {
+		root.Close()
+		return nil, fs.ErrNotExist
+	}
+	return root, nil
+}
+
+func ListShare(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, ownerPath, kind, mode string, expiresAt time.Time) {
+	name, err := shareVaultPath(ownerPath)
+	requested := r.URL.Query().Get("path")
+	relative, valid := relativePath(requested, true)
+	if err != nil || !valid || (kind == "file" && requested != "") {
+		errorJSON(w, http.StatusBadRequest, "Choose a valid folder in this share.")
+		return
+	}
+	info, err := shareInfo(workspace.Root, name, kind)
+	if err != nil {
+		fileError(w, err)
+		return
+	}
+	label := info.Name()
+	if ownerPath == "" {
+		label = "Files"
+	}
+	items := []sharedItem{sharedItemFrom("", info)}
+	if kind == "folder" {
+		root, err := openVerifiedFolder(workspace.Root, name, info)
+		if err != nil {
+			fileError(w, err)
+			return
+		}
+		defer root.Close()
+		items, err = listSharedFolder(r, root, relative)
+		if err != nil {
+			if r.Context().Err() == nil {
+				fileError(w, err)
+			}
+			return
+		}
+	}
+	writeShareListing(w, shareListing{
+		Name: label, Kind: kind, Mode: mode, ExpiresAt: expiresAt, Path: requested, Items: items,
+	})
+}
+
+func listSharedFolder(r *http.Request, root *os.Root, relative string) ([]sharedItem, error) {
+	if err := checkFolder(root, relative); err != nil {
+		return nil, err
+	}
+	children, err := fs.ReadDir(root.FS(), relative)
+	if err != nil {
+		return nil, err
+	}
+	folders, files := make([]sharedItem, 0), make([]sharedItem, 0)
+	for _, child := range children {
+		if err := r.Context().Err(); err != nil {
+			return nil, err
+		}
+		name, valid := relativePath(path.Join(relative, child.Name()), false)
+		if !valid || (!child.IsDir() && !child.Type().IsRegular()) {
+			continue
+		}
+		info, err := child.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if info.IsDir() {
+			folders = append(folders, sharedItemFrom(name, info))
+		} else if info.Mode().IsRegular() {
+			files = append(files, sharedItemFrom(name, info))
+		}
+	}
+	return append(folders, files...), nil
+}
+
+func DownloadShare(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, ownerPath, kind string) {
+	downloadShare(w, r, workspace, ownerPath, kind, r.URL.Query().Get("path"))
+}
+
+func downloadShare(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, ownerPath, kind, requested string) {
+	name, err := shareVaultPath(ownerPath)
+	if _, valid := relativePath(requested, kind == "file"); err != nil || !valid || (kind == "file" && requested != "") {
+		errorJSON(w, http.StatusBadRequest, "Choose a valid file in this share.")
+		return
+	}
+	root := workspace.Root
+	shared, err := shareInfo(root, name, kind)
+	if err != nil {
+		fileError(w, err)
+		return
+	}
+	if kind == "folder" {
+		root, err = openVerifiedFolder(root, name, shared)
+		if err != nil {
+			fileError(w, err)
+			return
+		}
+		defer root.Close()
+		name = requested
+	}
+	file, info, err := openRegular(root, name)
+	if err != nil {
+		fileError(w, err)
+		return
+	}
+	defer file.Close()
+	if kind == "file" && !os.SameFile(shared, info) {
+		fileError(w, fs.ErrNotExist)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": info.Name()}))
+	http.ServeContent(w, r, info.Name(), info.ModTime(), file)
+}
+
+func UploadShare(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, ownerPath, kind string, stillAllowed func() bool) {
+	scope, err := shareVaultPath(ownerPath)
+	requested := r.URL.Query().Get("path")
+	replace := r.URL.Query().Get("replace") == "1"
+	relative, valid := relativePath(requested, kind == "file")
+	if err != nil || !valid || (kind == "file" && (requested != "" || !replace)) {
+		errorJSON(w, http.StatusBadRequest, "Choose a valid upload destination in this share.")
+		return
+	}
+	if stageUpload(w, r, workspace, uploadTarget{scope: scope, name: path.Join(scope, relative), kind: kind, replace: replace, shared: true}, stillAllowed) {
+		w.WriteHeader(http.StatusNoContent)
+	}
+}

@@ -1,0 +1,10 @@
+services:
+  mybackup:
+    environment:
+      MYBACKUP_VAULTS_DIR: /vaults
+    volumes:
+      - type: bind
+        source: ${MYBACKUP_VAULTS_HOST_DIR:?Set MYBACKUP_VAULTS_HOST_DIR to the host storage directory}
+        target: /vaults
+        bind:
+          create_host_path: false

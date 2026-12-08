@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f4f6f3">
+  <title>MyBackup</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/media-drag.js" defer></script>
+  <script src="/media.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div id="startup" class="startup" role="status">Opening MyBackup…</div>
+  <section id="signin" class="signin" hidden>
+    <div class="signin-card">
+      <div class="brand"><span class="brand-icon" data-icon="archive" aria-hidden="true"></span><span>MyBackup</span></div>
+      <h1>Sign in</h1>
+      <p class="subtle">Open your files and media library.</p>
+      <form id="signin-form" class="stack">
+        <label>Username<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+        <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+        <p id="signin-error" class="form-error" role="alert" hidden></p>
+        <button type="submit" class="button primary">Sign in</button>
+      </form>
+    </div>
+  </section>
+
+  <div id="workspace" class="workspace" hidden>
+    <aside class="sidebar">
+      <a href="#media" class="brand"><span class="brand-icon" data-icon="archive" aria-hidden="true"></span><span>MyBackup</span></a>
+      <nav class="navigation" aria-label="Workspace">
+        <a href="#media" data-route="media"><span data-icon="image" aria-hidden="true"></span>Media</a>
+        <a href="#files" data-route="files"><span data-icon="folder" aria-hidden="true"></span>Files</a>
+        <a href="#duplicates" data-route="duplicates"><span data-icon="layers" aria-hidden="true"></span>Duplicates</a>
+        <a href="#shares" data-route="shares"><span data-icon="link" aria-hidden="true"></span>Shares</a>
+        <a href="#trash" data-route="trash"><span data-icon="trash" aria-hidden="true"></span>Trash</a>
+        <a href="#users" data-route="users" id="users-nav" hidden><span data-icon="users" aria-hidden="true"></span>Users</a>
+      </nav>
+      <button type="button" class="sidebar-connection button secondary" data-action="connection"><span data-icon="terminal" aria-hidden="true"></span>SFTP connection</button>
+    </aside>
+    <div class="main-area">
+      <header class="topbar">
+        <span id="current-section" class="current-section"></span>
+        <div class="topbar-controls">
+          <button type="button" class="button plain mobile-connection" data-action="connection" title="SFTP connection" aria-label="SFTP connection"><span data-icon="terminal" aria-hidden="true"></span></button>
+          <a id="account-link" href="#account" class="account-link" aria-label="Account settings"><span id="avatar" class="avatar" aria-hidden="true"></span><span id="account-name"></span><span class="account-chevron" data-icon="chevron" aria-hidden="true"></span></a>
+        </div>
+      </header>
+      <main id="main" class="content" tabindex="-1" aria-busy="false"></main>
+    </div>
+  </div>
+
+  <dialog id="dialog" class="dialog" aria-labelledby="dialog-title"></dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

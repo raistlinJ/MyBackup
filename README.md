@@ -1,0 +1,207 @@
+# MyBackup
+
+MyBackup is a self-hosted file vault with an SFTP server and a responsive web client. A desktop, phone, or scheduled backup job can upload with a standard SFTP client. The web app reads the same vault and picks up changes made over SFTP or directly on the server.
+
+- **Accounts** give each person a private vault. Administrators manage users. Users can sign in over SFTP with a password or SSH key.
+- **Files** supports uploads, folder creation, sorting, filename and regex filters, and multi-select actions for sharing, ZIP downloads, and recoverable deletion.
+- **Media** shows photos and videos by capture month with thumbnails, previews, and a timeline for jumping between months.
+- **Duplicates** finds exact copies by content and lets you choose a keeper before moving extras to Trash.
+- **Shares** offers one-time read-only or read-write links and shared folders that reference items in your vault.
+
+## Get the source
+
+```sh
+git clone https://github.com/raistlinJ/MyBackup.git
+cd MyBackup
+```
+
+## Run with Docker Compose
+
+Run this from the project directory in Bash or Zsh. Enter a password of at least 12 characters for the initial `admin` account.
+
+```sh
+(
+  printf 'Initial admin password: '
+  IFS= read -rs MYBACKUP_ADMIN_PASSWORD || exit 1
+  printf '\n'
+  export MYBACKUP_ADMIN_PASSWORD
+  docker compose up -d --build
+)
+```
+
+Compose builds `mybackup:local` with FFmpeg. By default, it stores accounts, backups, Trash, and the SSH host key in the `mybackup-data` named volume. The web app is at [http://127.0.0.1:8080](http://127.0.0.1:8080). SFTP is available at `127.0.0.1:2022`.
+
+After verifying the first sign-in, run `docker compose up -d --force-recreate` without the bootstrap password in the environment to remove it from the container configuration. Later starts use `docker compose up -d`. `docker compose down` stops the service and keeps the volume.
+
+| Compose setting | Default or purpose |
+| --- | --- |
+| `MYBACKUP_HTTP_BIND`, `MYBACKUP_SFTP_BIND` | Host interfaces for the published ports. Both default to `127.0.0.1`. |
+| `MYBACKUP_HTTP_PORT`, `MYBACKUP_SFTP_PORT` | Host ports, defaulting to `8080` and `2022`. |
+| `MYBACKUP_SFTP_HOST`, `MYBACKUP_SFTP_ADVERTISED_PORT` | Optional public connection details shown in the browser. Useful behind a port forward. |
+| `MYBACKUP_SECURE_COOKIES` | Set to `1` when serving the web app through an HTTPS reverse proxy. |
+
+### Add HTTPS with Nginx
+
+Use the Compose HTTPS override with Docker Compose v2.24.4 or later to publish the web app through Nginx. It enables secure web and guest cookies and keeps the app's HTTP listener inside Docker. SFTP keeps its separate host port and bind address.
+
+Put your PEM certificate chain in `fullchain.pem` and its private key in `privkey.pem` in a directory readable by Nginx. Use a certificate that covers the hostname recipients will use. The default certificate directory is `./tls`. For a fresh install, use the first-run password prompt above with the Compose command below.
+
+```sh
+export MYBACKUP_TLS_DIR=/path/to/certificates
+docker compose -f compose.yaml -f compose.https.yaml up -d --build
+```
+
+Open `https://localhost` for the default loopback binding with a certificate for `localhost`. Set `MYBACKUP_HTTPS_BIND=0.0.0.0` to listen on all IPv4 interfaces and `MYBACKUP_HTTPS_PORT` to change the default port `443`. Include `-f compose.vaults.yaml` as well if you use a host-backed vault, and keep the same Compose flags for subsequent commands. After renewing the PEM files, reload them with `docker compose -f compose.yaml -f compose.https.yaml exec nginx nginx -s reload`.
+
+For a local test, create a self-signed certificate with `localhost` and `127.0.0.1` in its SANs, then use the certificate to verify the HTTPS endpoint.
+
+```sh
+(
+  umask 077
+  mkdir -p tls
+  openssl req -x509 -newkey rsa:2048 -nodes -days 30 \
+    -keyout tls/privkey.pem -out tls/fullchain.pem -subj '/CN=localhost' \
+    -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1'
+)
+MYBACKUP_TLS_DIR=./tls docker compose -f compose.yaml -f compose.https.yaml up -d --build
+curl --cacert tls/fullchain.pem https://localhost/
+```
+
+## Run the standalone executable
+
+Use Go 1.26 or later to build the executable. It embeds the web client and runs on the target machine without Go or Node.js. Install FFmpeg and FFprobe for video thumbnails, additional image previews, and more video capture-date formats. JPEG, PNG, and GIF thumbnails also work with the built-in decoder.
+
+Before the first run, create a text file containing a password of at least 12 characters and keep it accessible only to your user. Set `MYBACKUP_ADMIN_PASSWORD_FILE` to that path or supply the password through `MYBACKUP_ADMIN_PASSWORD`. MyBackup reads the bootstrap password when it creates the account database.
+
+```sh
+CGO_ENABLED=0 go build -trimpath -o mybackup .
+MYBACKUP_ADMIN_PASSWORD_FILE=/path/to/admin-password ./mybackup
+```
+
+To build for a different machine, set `GOOS` and `GOARCH`. This example targets an ARM64 Linux server.
+
+```sh
+mkdir -p dist
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o dist/mybackup-linux-arm64 .
+```
+
+For a local run on a different web port, set `MYBACKUP_HTTP_ADDR=127.0.0.1:8081` when starting the executable. With Compose, set `MYBACKUP_HTTP_PORT=8081`.
+
+## Get started
+
+1. Open [http://127.0.0.1:8080](http://127.0.0.1:8080) and sign in as `admin`.
+2. Open **Users** to create a separate account for each person. Users can change their own password and add SSH public keys under **Account**.
+3. Open **SFTP connection** for the host, port, and server key fingerprint. Verify the fingerprint before trusting the connection in your SFTP client.
+4. Open **Files** and browse to the destination. Choose **New folder** to create an empty folder, or **Upload files** or **Upload folder** to copy items from your device. Browser uploads accept up to 2 GiB per file and skip existing filenames. For a folder backup that includes empty directories, use SFTP.
+
+```sh
+sftp -P 2022 admin@127.0.0.1
+```
+
+At the `sftp>` prompt, run `put -pR /path/to/Photos` to upload a directory and preserve file modification times. Those timestamps drive the date filter in duplicate scans.
+
+SFTP and the web client use the same files on disk. While **Media** or **Files** is visible, the browser checks for SFTP changes every few seconds and looks for edits made directly on the host roughly every 30 seconds.
+
+Opening **Files** or **Media** reads the current contents of your vault, including changes made while MyBackup was stopped. Returning to the browser view rechecks the listing, and **Refresh** checks it on demand. To bring in existing files on a first run, create the account and upload over SFTP or copy the files into that account's `files/` directory with permissions that let MyBackup read them.
+
+In **Files**, click **Name**, **Modified**, or **Size** to sort the current folder. Click the same heading again to reverse the order. The filename filter searches across all pages and ignores case by default. Select **Regex** to match a regular expression. Use `(?i)` to ignore case in a regex, as in `(?i)\.(jpg|heic)$`.
+
+Use the checkbox to the left of **Name** to select every file and folder in the current listing, including items on other pages. Select at least one item to enable **Options**, then choose **Share**, **Download**, or **Delete**. A single file downloads in its original format. A folder or multiple items download as one ZIP streamed by the server. When a filter is active, **Options** applies to selected matches. **Delete** asks for confirmation and moves items to Trash, where you can restore them to their original paths or delete them permanently.
+
+Use **Upload media** in **Media** to file photos, videos, and audio in `Photos/<month-year>`, such as `Photos/December-2026`. The server uses the upload date in UTC and creates the folder as needed. Existing filenames in that folder are skipped.
+
+**Media** groups photos and videos by capture month, newest first. Scroll through the gallery or select a year or month on the right to jump there. Month headings appear while thumbnail tiles load as you approach them.
+
+When a file has a capture date, the gallery uses it even if the file was uploaded later. If the capture date includes a time zone, MyBackup uses that calendar month. Dates without a time zone use UTC. Files without a readable capture date use the date they were added to the vault when the filesystem records it, with file timestamps as a fallback.
+
+While previewing an image, use **Previous image** and **Next image** or the left and right arrow keys to move through the photos in the current view.
+
+## Choose where user files are stored
+
+MyBackup creates a private `<username>--<id>` directory when you create an account. It contains `files/`, which is the root of that user's SFTP session and web library, and `trash/` for items moved to Trash. The default base directory is `vaults/` inside `MYBACKUP_DATA`.
+
+For a standalone deployment, set `MYBACKUP_VAULTS_DIR` to the desired base directory. The process must be able to create or write to that directory.
+
+```sh
+MYBACKUP_VAULTS_DIR=/srv/mybackup-vaults \
+MYBACKUP_ADMIN_PASSWORD_FILE=/path/to/admin-password ./mybackup
+```
+
+For Docker Compose, create the base directory on the host and grant the container's UID and GID `10001` access. On a Linux host with standard Docker user mapping, you can run `sudo install -d -m 0700 -o 10001 -g 10001 /srv/mybackup-vaults`. With Docker Desktop on macOS, use a shared host directory such as `$HOME/MyBackupVaults`. Include both Compose files in your commands and use the first-start password setup above for a fresh deployment.
+
+```sh
+export MYBACKUP_VAULTS_HOST_DIR=/srv/mybackup-vaults
+docker compose -f compose.yaml -f compose.vaults.yaml up -d --build
+```
+
+This mounts the host directory at `/vaults` in the container. Compose keeps the account database and SSH host key in the existing `mybackup-data` volume.
+
+To switch an existing deployment to a new base directory, stop MyBackup and copy the entire contents of the old vault base to the new one, preserving directory names, ownership, and permissions. MyBackup checks for the existing vaults at startup. If moving from the default Compose volume to an empty host directory, set `MYBACKUP_VAULTS_HOST_DIR` as above and run the following before starting with both Compose files.
+
+```sh
+docker compose stop mybackup
+docker compose -f compose.yaml -f compose.vaults.yaml run --rm --no-deps \
+  --entrypoint /bin/sh mybackup \
+  -c 'set -e; test -z "$(ls -A /vaults)"; if [ -d /data/vaults ]; then cp -a /data/vaults/. /vaults/; fi'
+```
+
+## Review duplicates
+
+1. Choose **Duplicates** and scan all files in your account, a folder and its subfolders, or an inclusive date range based on modification time in UTC.
+2. Review each group and pick the copy to keep. MyBackup groups files by size and SHA-256 content, so identical files match across names and folders.
+3. Move the selected copies to **Trash**. The server checks that the files are still duplicates before moving them. Restore an item to its original path or permanently delete it from Trash to free its storage.
+
+If the browser detects SFTP changes while you review results, it prompts you to scan again and keeps your current selections.
+
+## Share a file or folder once
+
+In **Files**, use the Share action on a file or folder. Choose **Read-only** for browsing and downloading, or **Read & write** to also allow uploads to a shared folder and explicit replacement of shared files. Uploads can be up to 2 GiB per file. Set the link lifetime and copy the generated link when you create it.
+
+The recipient opens the link and selects **Open share**. This redeems it once and grants that browser access for up to one hour, bounded by the link's expiry. They can refresh the guest page during that session. Use **Shares** to see which links were opened and revoke access.
+
+On a shared-folder link, select files and folders individually or use **Select all** in the current folder. Choose **Download selected** to save them together as a ZIP with their folder structure.
+
+For recipients outside your machine, create and copy the link while using MyBackup at its reachable HTTPS address. Files uploaded through a share appear in the owner's vault and are available through SFTP.
+
+## Share selected files and folders
+
+Select the items you want to share and choose **Share selected** in **Files** or **Media**. You can also use **Options → Share** in **Files**. A single item selected through **Options** opens the one-time link form. For multiple items, create a named shared folder or add the selection to an existing one. Each shared folder stores references to paths in your vault, so existing files stay in place and use no extra file storage. A folder reference includes its current contents. If you move or rename an item over SFTP, add its new path to share it again.
+
+In **Media**, check the box beside a month to select every item in that month that matches the current filter, or click and drag a box around thumbnails to select a group.
+
+Use **Shares** to find your shared folders, upload files or folders to them, and create additional one-time links for the same collection. A **Read-only** link lets recipients browse and download. A **Read & write** link also lets them add files and folders.
+
+Each shared folder has one upload directory at `Shared uploads/<folder-name>--<folder-id>/` in the owner's vault. Owner and guest uploads go there, preserving any nested folder structure. To find the stored path of an upload, open **Shares** and expand **View items**. Earlier uploads can also be found there at their recorded paths.
+
+In **Shares**, choose **Remove** to permanently delete a shared folder's collection and revoke its links, including redeemed links. The original files and contributed uploads stay in the vault and are available through SFTP. Collections archived by older versions can still be restored or permanently deleted under **Removed shared folders**.
+
+## Configure hosting
+
+Both listeners default to loopback. For network access, expose the SFTP listener on the intended interface and serve the web app over HTTPS. You can configure a certificate in MyBackup or run it behind a TLS reverse proxy pointed at the loopback web listener. Pass the external `Host` header through the proxy and enable secure cookies there.
+
+| Environment variable | Default or purpose |
+| --- | --- |
+| `MYBACKUP_DATA` | `./data`. Holds the account database, SSH host key, and the default vault directory. |
+| `MYBACKUP_VAULTS_DIR` | `vaults/` inside `MYBACKUP_DATA`. Holds users' files and Trash. |
+| `MYBACKUP_ADMIN_USER` | `admin`. Applies during first startup. |
+| `MYBACKUP_ADMIN_PASSWORD`, `MYBACKUP_ADMIN_PASSWORD_FILE` | Bootstrap password or file containing it. |
+| `MYBACKUP_HTTP_ADDR` | `127.0.0.1:8080` |
+| `MYBACKUP_SFTP_ADDR` | `127.0.0.1:2022` |
+| `MYBACKUP_SFTP_HOST` | Public SFTP hostname shown in the web client. Defaults to the web hostname. |
+| `MYBACKUP_SFTP_PORT` | Public SFTP port shown in the web client. Defaults to the listener port. |
+| `MYBACKUP_TLS_CERT`, `MYBACKUP_TLS_KEY` | Paths to a PEM certificate and key for built-in HTTPS. |
+| `MYBACKUP_SECURE_COOKIES` | Set to `1` behind an HTTPS reverse proxy. Built-in HTTPS enables secure cookies automatically. |
+| `MYBACKUP_TRUST_PROXY_HEADERS` | Set to `1` when the HTTP listener is accessible only through a reverse proxy that sets `X-Real-IP`. This preserves per-client sign-in rate limits. The Nginx override sets it automatically. |
+
+The web client works in iPhone Safari. It plays formats supported by the device and offers original downloads for other formats. File transfers and any recurring backup schedule run through your SFTP client or backup software.
+
+Use one MyBackup process per data directory and vault base. Store the vault base on a filesystem with enough capacity for active files and Trash. Disabling or removing an account revokes access and keeps its vault under the configured base directory. To recover the data into another account, copy it from the preserved vault as the server operator. For a recoverable copy of the server, back up `MYBACKUP_DATA`, including `accounts.json` and `ssh_host_ed25519_key`, as well as any separately configured vault directory.
+
+## Development
+
+Run the server from source with `go run .`. It uses the same configuration as the standalone executable. The browser assets live in `web/` and are embedded at build time.
+
+```sh
+go test ./...
+go vet ./...
+```

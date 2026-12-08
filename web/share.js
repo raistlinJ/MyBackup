@@ -1,0 +1,405 @@
+'use strict';
+
+const claim = document.querySelector('#share-claim');
+const claimForm = document.querySelector('#claim-form');
+const content = document.querySelector('#share-content');
+const replaceDialog = document.querySelector('#share-replace');
+const replaceForm = document.querySelector('#replace-form');
+const cancelReplace = document.querySelector('#cancel-replace');
+const dates = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle: 'short'});
+const sizes = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1});
+const escapes = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'};
+let shareId = '';
+let currentPath = '';
+let currentFiles = new Map();
+const selectedPaths = new Set();
+let listingRequest;
+let replacementPath;
+let uploading = false;
+
+function escape(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (character) => escapes[character]);
+}
+
+function date(value) {
+  const timestamp = new Date(value);
+  return Number.isFinite(timestamp.getTime()) ? dates.format(timestamp) : '—';
+}
+
+function size(bytes) {
+  const units = ['B', 'KiB', 'MiB', 'GiB'];
+  const index = Math.max(0, Math.min(units.length - 1, Math.floor(Math.log2(bytes || 1) / 10)));
+  return `${sizes.format(bytes / 1024 ** index)} ${units[index]}`;
+}
+
+function address(path = '') {
+  const parameters = new URLSearchParams({id: shareId});
+  if (path) parameters.set('path', path);
+  return `/share?${parameters}`;
+}
+
+function setShareId(id) {
+  if (id !== shareId) selectedPaths.clear();
+  shareId = id;
+}
+
+function endpoint(path, file = false, replace = false) {
+  const parameters = new URLSearchParams({path});
+  if (replace) parameters.set('replace', '1');
+  return `/api/public/shares/${encodeURIComponent(shareId)}${file ? '/file' : ''}?${parameters}`;
+}
+
+function feedback(output, message) {
+  if (!output) return;
+  output.textContent = message;
+  output.hidden = !message;
+}
+
+async function request(url, options = {}) {
+  const response = await fetch(url, {cache: 'no-store', ...options});
+  if (response.ok) return response.status === 204 ? null : response.json();
+  const problem = await response.json().catch(() => ({}));
+  const error = new Error(problem.error || 'The share request failed. Try again.');
+  error.status = response.status;
+  throw error;
+}
+
+function unavailable(title, message) {
+  content.setAttribute('aria-busy', 'false');
+  content.innerHTML = `<div class="surface panel stack share-claim">
+    <h1>${escape(title)}</h1><p class="subtle" role="status">${escape(message)}</p>
+    ${currentPath ? `<div><a class="button secondary" data-share-folder-link href="${escape(address())}">Back to shared folder</a></div>` : ''}
+  </div>`;
+}
+
+function breadcrumbs(name, path) {
+  if (!path) return '';
+  const parts = path.split('/');
+  const crumbs = [`<a data-share-folder-link href="${escape(address())}">${escape(name)}</a>`];
+  for (const [index, part] of parts.entries()) {
+    const label = escape(part);
+    crumbs.push(index === parts.length - 1
+      ? `<span aria-current="location">${label}</span>`
+      : `<a data-share-folder-link href="${escape(address(parts.slice(0, index + 1).join('/')))}">${label}</a>`);
+  }
+  return `<nav class="breadcrumbs" aria-label="Folder">${crumbs.join('<span aria-hidden="true">/</span>')}</nav>`;
+}
+
+function fileRow(item, writable, selectable) {
+  const checkbox = selectable ? `<label class="share-select"><input type="checkbox" data-select-shared-path
+    value="${escape(item.path).replaceAll('\r', '&#13;')}" aria-label="Select ${escape(item.name)}"${selectedPaths.has(item.path) ? ' checked' : ''}></label>` : '';
+  const name = item.kind === 'folder'
+    ? `<a class="item break" data-share-folder-link href="${escape(address(item.path))}">${escape(item.name)}</a><span class="path-label">Folder</span>`
+    : `<strong class="break">${escape(item.name)}</strong>`;
+  const nameCell = `<td><div class="file-select-name">${checkbox}<div>${name}</div></div></td>`;
+  if (item.kind === 'folder') return `<tr>${nameCell}<td class="secondary-cell">—</td><td></td></tr>`;
+  return `<tr>${nameCell}<td class="secondary-cell nowrap">${size(item.size)}</td>
+    <td class="actions"><div class="row">
+      <a class="button secondary small" href="${escape(endpoint(item.path, true))}" download>Download</a>
+      ${writable ? `<button type="button" class="button plain small" data-replace-path="${escape(item.path)}" aria-label="Replace ${escape(item.name)}">Replace</button>` : ''}
+    </div></td></tr>`;
+}
+
+function selectionBar() {
+  return `<form id="share-archive-form" class="row spread share-selection-bar" method="post"
+      action="/api/public/shares/${encodeURIComponent(shareId)}/archive" hidden>
+    <strong id="share-selection-count" role="status"></strong>
+    <div class="row">
+      <button type="button" class="button plain small" id="clear-share-selection">Clear</button>
+      <button type="submit" class="button primary small" id="download-selected" aria-label="Download selected as ZIP">Download selected</button>
+    </div>
+    <input type="hidden" name="paths">
+  </form>`;
+}
+
+function updateShareSelection() {
+  const selectAll = document.querySelector('#select-shared-folder');
+  if (selectAll) {
+    const rows = Array.from(content.querySelectorAll('[data-select-shared-path]'));
+    const checked = rows.filter((input) => input.checked).length;
+    selectAll.checked = checked === rows.length;
+    selectAll.indeterminate = checked > 0 && checked < rows.length;
+  }
+  const form = document.querySelector('#share-archive-form');
+  if (form) {
+    const count = selectedPaths.size;
+    form.hidden = count === 0;
+    form.querySelector('#share-selection-count').textContent = `${count} ${count === 1 ? 'item' : 'items'} selected`;
+  }
+}
+
+function setVisibleSelection(checked) {
+  for (const input of content.querySelectorAll('[data-select-shared-path]')) {
+    input.checked = checked;
+    if (checked) selectedPaths.add(input.value);
+    else selectedPaths.delete(input.value);
+  }
+  updateShareSelection();
+}
+
+function listing(share) {
+  const writable = share.mode === 'write';
+  const collection = share.kind === 'collection';
+  const selectable = collection || share.kind === 'folder';
+  const files = share.items || [];
+  currentPath = share.path;
+  currentFiles = new Map(files.map((item) => [item.path, item]));
+  content.innerHTML = `<header class="page-header">
+      <div><h1 class="break" tabindex="-1">${escape(share.name)}</h1><p class="subtle">Access ends ${escape(date(share.expiresAt))}.</p></div>
+      <span class="pill">${writable ? 'Read &amp; write' : 'Read-only'}</span>
+    </header>
+    ${breadcrumbs(share.name, share.path)}
+    <p class="share-feedback" id="upload-feedback" role="status" hidden></p>
+    <div class="share-list">
+      ${files.length ? `<div class="surface table-panel"><table class="data-table" aria-label="Shared files">
+        <thead><tr><th scope="col">${selectable ? `<div class="file-select-name"><label class="share-select" title="Select all in this folder">
+          <input type="checkbox" id="select-shared-folder" aria-label="Select all in this folder"></label>Name</div>` : 'Name'}</th>
+          <th scope="col" class="secondary-cell">Size</th><th scope="col" class="actions">Actions</th></tr></thead>
+        <tbody>${files.map((item) => fileRow(item, writable && !collection, selectable)).join('')}</tbody>
+      </table></div>` : '<div class="surface empty"><h2>This folder is empty</h2></div>'}
+    </div>
+    ${writable && share.kind === 'folder' ? `<form id="upload-form" class="surface panel share-upload">
+      <label>File to upload<input name="file" type="file" required></label>
+      <button type="submit" class="button primary">Upload file</button>
+      <p class="form-error" role="alert" hidden></p>
+    </form>` : ''}
+    ${writable && collection && !share.path ? `<section class="surface panel stack" aria-label="Add to shared folder">
+      <div><h2>Add to shared folder</h2><p class="subtle">Files and folders are kept together in this folder’s directory under Shared uploads.</p></div>
+      <form id="collection-upload-files" class="share-upload">
+        <label>Choose files<input name="files" type="file" multiple required></label>
+        <button type="submit" class="button primary">Upload files</button>
+        <p class="form-error" role="alert" hidden></p>
+      </form>
+      <form id="collection-upload-folder" class="share-upload">
+        <label>Choose a folder<input name="files" type="file" webkitdirectory multiple required></label>
+        <button type="submit" class="button secondary">Upload folder</button>
+        <p class="form-error" role="alert" hidden></p>
+      </form>
+    </section>` : ''}
+    ${selectable ? selectionBar() : ''}`;
+  updateShareSelection();
+}
+
+async function load(focusHeading = false) {
+  listingRequest?.abort();
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(shareId)) {
+    unavailable('Open a share link', 'Use the one-time link you received to access shared files.');
+    return;
+  }
+  const controller = new AbortController();
+  listingRequest = controller;
+  const {signal} = controller;
+  const source = location.href;
+  content.setAttribute('aria-busy', 'true');
+  try {
+    const share = await request(endpoint(currentPath), {signal});
+    if (!signal.aborted && location.href === source) {
+      listing(share);
+      if (focusHeading) content.querySelector('h1').focus();
+    }
+  } catch (error) {
+    if (!signal.aborted && location.href === source) unavailable('Share unavailable', error.message);
+  } finally {
+    if (listingRequest === controller) {
+      listingRequest = undefined;
+      if (location.href === source) content.setAttribute('aria-busy', 'false');
+    }
+  }
+}
+
+async function upload(form, target, replace) {
+  if (uploading) return;
+  const file = form.elements.file.files[0];
+  if (!file) return;
+  const output = form.querySelector('.form-error');
+  if (file.size > 2 * 1024 ** 3) {
+    feedback(output, 'Choose a file no larger than 2 GiB.');
+    return;
+  }
+  const send = form.querySelector('button[type="submit"]');
+  const label = send.textContent;
+  uploading = true;
+  send.disabled = true;
+  send.textContent = 'Uploading…';
+  cancelReplace.disabled = true;
+  feedback(output, '');
+  const path = replace ? target : [currentPath, file.name].filter(Boolean).join('/');
+  try {
+    await request(endpoint(path, true, replace), {
+      method: 'PUT',
+      headers: {'Content-Type': 'application/octet-stream'},
+      body: file,
+    });
+    if (replaceDialog.open) replaceDialog.close();
+    await load();
+    const status = document.querySelector('#upload-feedback');
+    if (status) feedback(status, replace ? 'File replaced.' : 'File uploaded.');
+  } catch (error) {
+    feedback(output, error.message);
+  } finally {
+    uploading = false;
+    send.disabled = false;
+    send.textContent = label;
+    cancelReplace.disabled = false;
+  }
+}
+
+async function uploadCollection(form) {
+  if (uploading) return;
+  const directory = form.id === 'collection-upload-folder';
+  const files = Array.from(form.elements.files.files);
+  if (!files.length) return;
+  const output = form.querySelector('.form-error');
+  feedback(output, '');
+  if (directory && files.some((file) => !file.webkitRelativePath?.includes('/'))) {
+    feedback(output, 'Your browser did not provide the folder structure. Use Upload files to add individual files.');
+    return;
+  }
+  const controls = content.querySelectorAll('.share-upload input, .share-upload button');
+  const send = form.querySelector('button[type="submit"]');
+  const status = content.querySelector('#upload-feedback');
+  let uploaded = 0;
+  let failed = 0;
+  let firstError = '';
+  uploading = true;
+  for (const control of controls) control.disabled = true;
+  send.setAttribute('aria-busy', 'true');
+  try {
+    for (const [index, file] of files.entries()) {
+      const path = directory ? file.webkitRelativePath : file.name;
+      feedback(status, `Uploading file ${index + 1} of ${files.length}…`);
+      try {
+        if (file.size > 2 * 1024 ** 3) throw new Error('Files can be up to 2 GiB.');
+        await request(endpoint(path, true), {
+          method: 'PUT',
+          headers: {'Content-Type': 'application/octet-stream'},
+          body: file,
+        });
+        uploaded++;
+      } catch (error) {
+        failed++;
+        if (!firstError) firstError = `${path} — ${error.message}`;
+        if ([401, 403, 404].includes(error.status)) break;
+      }
+    }
+    if (uploaded) await load();
+    feedback(content.querySelector('#upload-feedback'), `${uploaded} of ${files.length} files uploaded.`);
+    if (failed) feedback(document.getElementById(form.id)?.querySelector('.form-error'), firstError);
+  } finally {
+    uploading = false;
+    send.removeAttribute('aria-busy');
+    for (const control of controls) control.disabled = false;
+  }
+}
+
+claimForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const token = location.hash.slice(1);
+  const send = claimForm.querySelector('button[type="submit"]');
+  if (!token || send.disabled) return;
+  const output = document.querySelector('#claim-error');
+  send.disabled = true;
+  feedback(output, '');
+  try {
+    const result = await request('/api/public/shares/claim', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({token}),
+    });
+    if (location.hash.slice(1) !== token) return;
+    setShareId(result.id);
+    currentPath = '';
+    history.replaceState(null, '', address());
+    claim.hidden = true;
+    content.hidden = false;
+    await load();
+  } catch (error) {
+    if (location.hash.slice(1) === token) feedback(output, error.message);
+  } finally {
+    send.disabled = false;
+  }
+});
+
+content.addEventListener('submit', (event) => {
+  const form = event.target;
+  if (form.id === 'share-archive-form') {
+    if (!selectedPaths.size) {
+      event.preventDefault();
+      return;
+    }
+    form.elements.paths.value = JSON.stringify([...selectedPaths]);
+  } else if (form.id === 'upload-form') {
+    event.preventDefault();
+    upload(form, '', false);
+  } else if (form.id === 'collection-upload-files' || form.id === 'collection-upload-folder') {
+    event.preventDefault();
+    uploadCollection(form);
+  }
+});
+
+content.addEventListener('change', (event) => {
+  const input = event.target;
+  if (input.id === 'select-shared-folder') {
+    setVisibleSelection(input.checked);
+  } else if (input.matches('[data-select-shared-path]')) {
+    if (input.checked) selectedPaths.add(input.value);
+    else selectedPaths.delete(input.value);
+    updateShareSelection();
+  }
+});
+
+content.addEventListener('click', (event) => {
+  const folder = event.target.closest('[data-share-folder-link]');
+  if (folder && !uploading && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+    event.preventDefault();
+    history.pushState(null, '', folder.href);
+    window.scrollTo(0, 0);
+    openLocation(true);
+    return;
+  }
+  if (event.target.closest('#clear-share-selection')) {
+    selectedPaths.clear();
+    setVisibleSelection(false);
+    (content.querySelector('#select-shared-folder') || content.querySelector('h1'))?.focus();
+    return;
+  }
+  const control = event.target.closest('[data-replace-path]');
+  if (!control || uploading) return;
+  const item = currentFiles.get(control.dataset.replacePath);
+  if (!item) return;
+  replacementPath = item.path;
+  replaceForm.reset();
+  feedback(replaceForm.querySelector('.form-error'), '');
+  document.querySelector('#replace-name').textContent = `The replacement will keep the name ${item.name}.`;
+  replaceDialog.showModal();
+});
+
+replaceForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  upload(replaceForm, replacementPath, true);
+});
+
+cancelReplace.addEventListener('click', () => replaceDialog.close());
+replaceDialog.addEventListener('cancel', (event) => { if (uploading) event.preventDefault(); });
+
+function openLocation(focusHeading = false) {
+  const parameters = new URLSearchParams(location.search);
+  setShareId(parameters.get('id') || '');
+  currentPath = parameters.get('path') || '';
+  const awaitingClaim = location.hash.length > 1;
+  content.hidden = awaitingClaim;
+  claim.hidden = !awaitingClaim;
+  if (awaitingClaim) {
+    listingRequest?.abort();
+    selectedPaths.clear();
+    feedback(document.querySelector('#claim-error'), '');
+  } else {
+    currentFiles = new Map();
+    content.innerHTML = '<p class="surface load-state" role="status">Loading share…</p>';
+    load(focusHeading);
+  }
+}
+
+window.addEventListener('hashchange', () => openLocation());
+window.addEventListener('popstate', () => openLocation());
+openLocation();

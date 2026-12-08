@@ -1,0 +1,422 @@
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"mybackup/internal/accounts"
+	"mybackup/internal/shares"
+	"mybackup/internal/storage"
+)
+
+func TestPublicShares(t *testing.T) {
+	const password = "temporary test password"
+	state := t.TempDir()
+	users, err := accounts.Open(state, filepath.Join(state, "vaults"), "admin", password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(users.Close)
+	owner, _ := users.Lookup("admin")
+	if _, err := users.Create(owner, "member", password, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	vault, err := users.Workspace(owner.Username, owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.Root.Mkdir("files/Shared", 0700); err != nil {
+		t.Fatal(err)
+	}
+	for path, contents := range map[string]string{
+		"files/Shared/photo.txt": "shared photo", "files/private.txt": "private contents",
+	} {
+		if err := vault.Root.WriteFile(path, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store, err := shares.Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assets, err := fs.Sub(webFiles, "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := &webApp{users: users, shares: store, sessions: make(map[string]browserSession), loginLimits: make(map[string]loginLimit)}
+	server := httptest.NewServer(app.handler(assets))
+	t.Cleanup(server.Close)
+
+	newClient := func() *http.Client {
+		jar, err := cookiejar.New(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &http.Client{Jar: jar}
+	}
+	call := func(client *http.Client, method, path, body, origin string, status int) []byte {
+		t.Helper()
+		r, err := http.NewRequest(method, server.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if method == http.MethodPost {
+			contentType := "application/json"
+			if strings.HasSuffix(path, "/archive") {
+				contentType = "application/x-www-form-urlencoded"
+			}
+			r.Header.Set("Content-Type", contentType)
+		}
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+		}
+		response, err := client.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		data, err := io.ReadAll(response.Body)
+		if err != nil || response.StatusCode != status {
+			t.Fatalf("%s %s returned %d, want %d: %s, %v", method, path, response.StatusCode, status, data, err)
+		}
+		if status == 200 && strings.HasSuffix(path, "/archive") &&
+			(response.Header.Get("Content-Type") != "application/zip" ||
+				!strings.HasPrefix(response.Header.Get("Content-Disposition"), "attachment")) {
+			t.Fatalf("ZIP response lacks download headers: %v", response.Header)
+		}
+		return data
+	}
+	ownerClient, member, guest, otherGuest := newClient(), newClient(), newClient(), newClient()
+	call(ownerClient, "POST", "/api/login", `{"username":"admin","password":"temporary test password"}`, "", 200)
+	call(member, "POST", "/api/login", `{"username":"member","password":"temporary test password"}`, "", 200)
+	call(guest, "POST", "/api/shares", `{"path":"Shared","mode":"read"}`, "", 401)
+	call(guest, "GET", "/share", "", "", 200)
+	create := func(mode, path string) (id, token string) {
+		t.Helper()
+		body, _ := json.Marshal(map[string]string{"mode": mode, "path": path})
+		var link struct{ ID, URL string }
+		if err := json.Unmarshal(call(ownerClient, "POST", "/api/shares", string(body), "", 201), &link); err != nil || !strings.HasPrefix(link.URL, "/share#") {
+			t.Fatalf("invalid link response: %v", err)
+		}
+		return link.ID, strings.TrimPrefix(link.URL, "/share#")
+	}
+	claim := func(token string) string {
+		body, _ := json.Marshal(map[string]string{"token": token})
+		return string(body)
+	}
+	readID, readToken := create("read", "Shared")
+	readPath := "/api/public/shares/" + readID
+	if list := call(ownerClient, "GET", "/api/shares", "", "", 200); !bytes.Contains(list, []byte(readID)) || bytes.Contains(list, []byte(readToken)) {
+		t.Fatal("owner list should include share IDs and keep link secrets private")
+	}
+	call(member, "DELETE", "/api/shares/"+readID, "", "", 404)
+	call(guest, "GET", readPath, "", "", 404)
+	call(guest, "POST", "/api/public/shares/claim", claim(readToken), "https://other.example", 403)
+	call(guest, "POST", "/api/public/shares/claim", claim(readToken), "", 200)
+	call(otherGuest, "POST", "/api/public/shares/claim", claim(readToken), "", 404)
+	listing := call(guest, "GET", readPath, "", "", 200)
+	if !bytes.Contains(listing, []byte(`"path":"photo.txt"`)) || bytes.Contains(listing, []byte("private.txt")) {
+		t.Fatalf("share listed unexpected files: %s", listing)
+	}
+	if original := call(guest, "GET", readPath+"/file?path=photo.txt", "", "", 200); string(original) != "shared photo" {
+		t.Fatalf("shared download had unexpected bytes: %q", original)
+	}
+	fileSelection := shareArchiveForm("photo.txt")
+	call(member, "POST", readPath+"/archive", fileSelection, "", 404)
+	call(guest, "POST", readPath+"/archive", fileSelection, "https://other.example", 403)
+	call(guest, "POST", readPath+"/archive", "", "", 400)
+	assertSharedArchive(t, call(guest, "POST", readPath+"/archive", fileSelection, "", 200), map[string]string{"photo.txt": "shared photo"})
+	call(guest, "PUT", readPath+"/file?path=photo.txt&replace=1", "deny", "", 403)
+
+	writeID, writeToken := create("write", "Shared")
+	writePath := "/api/public/shares/" + writeID
+	call(guest, "POST", "/api/public/shares/claim", claim(writeToken), "", 200)
+	call(guest, "GET", readPath, "", "", 200)
+	call(guest, "PUT", writePath+"/file?path=new.txt", "uploaded", "", 204)
+	call(guest, "PUT", writePath+"/file?path=new.txt", "overwrite", "", 409)
+	call(guest, "PUT", writePath+"/file?path=new.txt&replace=1", "replaced", "", 204)
+	if saved, err := vault.Root.ReadFile("files/Shared/new.txt"); err != nil || string(saved) != "replaced" || vault.Revision() != 2 {
+		t.Fatalf("uploads did not update the shared workspace: %q, %v, revision %d", saved, err, vault.Revision())
+	}
+	call(ownerClient, "DELETE", "/api/shares/"+writeID, "", "", 204)
+	call(guest, "GET", writePath, "", "", 404)
+	call(guest, "GET", readPath, "", "", 200)
+	call(ownerClient, "DELETE", "/api/shares/"+readID, "", "", 204)
+	call(guest, "GET", readPath, "", "", 404)
+	call(guest, "POST", readPath+"/archive", fileSelection, "", 404)
+
+	testSharedFolderRoutes(t, vault, ownerClient, member, guest, otherGuest, call)
+	testRemoveSharedFolderRoutes(t, vault, ownerClient, member, guest, otherGuest, call)
+	t.Run("large selection", func(t *testing.T) {
+		const directory = "Bulk selection"
+		if err := vault.Root.Mkdir("files/"+directory, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for number := range 310 {
+			path := fmt.Sprintf("files/%s/%03d-%s.txt", directory, number, strings.Repeat("long", 55))
+			if err := vault.Root.WriteFile(path, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var selection struct{ Paths []string }
+		body := call(ownerClient, "GET", "/api/files/selection?path="+url.QueryEscape(directory), "", "", 200)
+		if err := json.Unmarshal(body, &selection); err != nil || len(selection.Paths) != 310 {
+			t.Fatalf("unexpected full folder selection count %d: %v", len(selection.Paths), err)
+		}
+		payload, err := json.Marshal(struct {
+			Name  string   `json:"name"`
+			Paths []string `json:"paths"`
+		}{"Large selection", selection.Paths})
+		if err != nil || len(payload) <= 64<<10 {
+			t.Fatalf("expected a bulk selection beyond the ordinary JSON request limit: %d bytes, %v", len(payload), err)
+		}
+		var saved shares.Folder
+		body = call(ownerClient, "POST", "/api/shared-folders", string(payload), "", 201)
+		if err := json.Unmarshal(body, &saved); err != nil || len(saved.Items) != len(selection.Paths) {
+			t.Fatalf("unexpected saved selection count %d: %v", len(saved.Items), err)
+		}
+	})
+}
+
+func shareArchiveForm(paths ...string) string {
+	selection, _ := json.Marshal(paths)
+	return url.Values{"paths": {string(selection)}}.Encode()
+}
+
+func assertSharedArchive(t *testing.T, contents []byte, expected map[string]string) {
+	t.Helper()
+	reader, err := zip.NewReader(bytes.NewReader(contents), int64(len(contents)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual := make(map[string]string)
+	for _, file := range reader.File {
+		if file.FileInfo().IsDir() {
+			continue
+		}
+		if _, duplicate := actual[file.Name]; duplicate {
+			t.Fatalf("duplicate archive member %q", file.Name)
+		}
+		input, err := file.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(input)
+		input.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		actual[file.Name] = string(body)
+	}
+	if !maps.Equal(actual, expected) {
+		t.Fatalf("archive contains %v, want %v", actual, expected)
+	}
+}
+
+func testRemoveSharedFolderRoutes(t *testing.T, vault *storage.Workspace, owner, member, guest, otherGuest *http.Client, call func(*http.Client, string, string, string, string, int) []byte) {
+	t.Helper()
+	const foldersPath = "/api/shared-folders"
+	var folder shares.Folder
+	created := call(owner, "POST", foldersPath, `{"name":"Deleted album","paths":["Shared/photo.txt"],"uploadDestination":"photos"}`, "", 201)
+	if err := json.Unmarshal(created, &folder); err != nil || folder.ID == "" {
+		t.Fatalf("invalid shared folder: %s, %v", created, err)
+	}
+	folderPath := foldersPath + "/" + folder.ID
+	type link struct{ ID, URL string }
+	issue := func(body string) link {
+		t.Helper()
+		var issued link
+		data := call(owner, "POST", "/api/shares", body, "", 201)
+		if err := json.Unmarshal(data, &issued); err != nil || !strings.HasPrefix(issued.URL, "/share#") {
+			t.Fatalf("invalid link: %s, %v", data, err)
+		}
+		return issued
+	}
+	claim := func(client *http.Client, issued link, status int) string {
+		t.Helper()
+		token := `{"token":"` + strings.TrimPrefix(issued.URL, "/share#") + `"}`
+		call(client, "POST", "/api/public/shares/claim", token, "", status)
+		return "/api/public/shares/" + issued.ID
+	}
+	folderLink := `{"folderId":"` + folder.ID + `","mode":"write"}`
+	redeemed, unopened := issue(folderLink), issue(folderLink)
+	guestPath := claim(guest, redeemed, 200)
+	directLink := issue(`{"path":"Shared/photo.txt","mode":"read"}`)
+	directPath := claim(otherGuest, directLink, 200)
+	var upload struct{ Path string }
+	saved := call(guest, "PUT", guestPath+"/file?path=contribution.jpg", "contributed bytes", "", 201)
+	if err := json.Unmarshal(saved, &upload); err != nil || upload.Path == "" {
+		t.Fatalf("invalid contribution: %s, %v", saved, err)
+	}
+	revision := vault.Revision()
+	call(guest, "DELETE", folderPath, "", "", 401)
+	call(member, "DELETE", folderPath, "", "", 404)
+	call(owner, "DELETE", folderPath, "", "https://other.example", 403)
+	call(owner, "DELETE", folderPath, "", "", 204)
+	call(owner, "DELETE", folderPath, "", "", 404)
+	call(member, "POST", folderPath+"/restore", "", "", 404)
+	call(owner, "POST", folderPath+"/restore", "", "", 404)
+	call(owner, "POST", "/api/shares", folderLink, "", 404)
+	call(owner, "POST", folderPath+"/items", `{"paths":["private.txt"]}`, "", 404)
+	call(owner, "PUT", folderPath+"/file?path=unavailable.txt", "body", "", 404)
+	call(guest, "GET", guestPath, "", "", 404)
+	call(guest, "PUT", guestPath+"/file?path=another.jpg", "body", "", 404)
+	claim(guest, unopened, 404)
+	if data := call(otherGuest, "GET", directPath+"/file", "", "", 200); string(data) != "shared photo" {
+		t.Fatalf("the separate direct link lost access: %q", data)
+	}
+	var listed struct {
+		Folders        []shares.Folder
+		RemovedFolders []shares.Folder
+	}
+	data := call(owner, "GET", foldersPath, "", "", 200)
+	if err := json.Unmarshal(data, &listed); err != nil {
+		t.Fatal(err)
+	}
+	for _, list := range [][]shares.Folder{listed.Folders, listed.RemovedFolders} {
+		for _, saved := range list {
+			if saved.ID == folder.ID {
+				t.Fatal("deleted folder appeared in a folder list")
+			}
+		}
+	}
+	if links := call(owner, "GET", "/api/shares", "", "", 200); bytes.Contains(links, []byte(redeemed.ID)) || bytes.Contains(links, []byte(unopened.ID)) {
+		t.Fatalf("revoked links appeared in the owner list: %s", links)
+	}
+	recreate, err := json.Marshal(map[string]any{"name": folder.Name, "paths": []string{"Shared/photo.txt", upload.Path}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replacement shares.Folder
+	data = call(owner, "POST", foldersPath, string(recreate), "", 201)
+	if err := json.Unmarshal(data, &replacement); err != nil || replacement.ID == "" || replacement.ID == folder.ID {
+		t.Fatalf("invalid replacement collection: %s, %v", data, err)
+	}
+	call(guest, "GET", guestPath, "", "", 404)
+	claim(guest, unopened, 404)
+	replacementPath := claim(guest, issue(`{"folderId":"`+replacement.ID+`","mode":"read"}`), 200)
+	if data := call(guest, "GET", replacementPath+"/file?path=contribution.jpg", "", "", 200); string(data) != "contributed bytes" {
+		t.Fatalf("the contribution was missing from the new collection: %q", data)
+	}
+	if data, err := vault.Root.ReadFile("files/" + upload.Path); err != nil || string(data) != "contributed bytes" || vault.Revision() != revision {
+		t.Fatalf("deleting the shared folder changed the vault: %q, %v", data, err)
+	}
+}
+
+func testSharedFolderRoutes(t *testing.T, vault *storage.Workspace, owner, member, guest, otherGuest *http.Client, call func(*http.Client, string, string, string, string, int) []byte) {
+	t.Helper()
+	for _, dir := range []string{"Trips", "Archive"} {
+		if err := vault.Root.Mkdir("files/"+dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := vault.Root.WriteFile("files/"+dir+"/notes.txt", []byte(dir), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const foldersPath = "/api/shared-folders"
+	var folder shares.Folder
+	created := call(owner, "POST", foldersPath, `{"name":"Trip files","paths":["Shared","Trips/notes.txt","Archive/notes.txt","Trips/notes.txt"],"uploadDestination":"photos"}`, "", 201)
+	if err := json.Unmarshal(created, &folder); err != nil || len(folder.Items) != 3 || folder.Items[2].Alias != "notes (2).txt" {
+		t.Fatalf("invalid folder with stable aliases: %s, %v", created, err)
+	}
+	if bytes.Contains(created, []byte(`"uploadDestination"`)) {
+		t.Fatalf("the former upload preference appeared in the new collection: %s", created)
+	}
+	ownerFolder := foldersPath + "/" + folder.ID
+	call(member, "POST", ownerFolder+"/items", `{"paths":["private.txt"]}`, "", 404)
+	call(member, "PUT", ownerFolder+"/file?path=private.txt", "foreign upload", "", 404)
+	shareBody := `{"folderId":"` + folder.ID + `","mode":"read"}`
+	call(member, "POST", "/api/shares", shareBody, "", 404)
+	call(owner, "POST", foldersPath, `{"name":"Invalid","paths":["../private.txt"]}`, "", 400)
+	issue := func(mode string, recipient *http.Client) string {
+		t.Helper()
+		var link struct{ ID, URL string }
+		body := `{"folderId":"` + folder.ID + `","mode":"` + mode + `"}`
+		if err := json.Unmarshal(call(owner, "POST", "/api/shares", body, "", 201), &link); err != nil || !strings.HasPrefix(link.URL, "/share#") {
+			t.Fatalf("invalid collection link: %+v, %v", link, err)
+		}
+		token := `{"token":"` + strings.TrimPrefix(link.URL, "/share#") + `"}`
+		call(recipient, "POST", "/api/public/shares/claim", token, "", 200)
+		return "/api/public/shares/" + link.ID
+	}
+	readLink, writeLink := issue("read", guest), issue("write", otherGuest)
+	root := call(guest, "GET", readLink, "", "", 200)
+	if !bytes.Contains(root, []byte(`"kind":"collection"`)) || !bytes.Contains(root, []byte("notes (2).txt")) ||
+		bytes.Contains(root, []byte("Trips/")) || bytes.Contains(root, []byte("private.txt")) {
+		t.Fatalf("unexpected public references: %s", root)
+	}
+	call(guest, "GET", readLink+"?path=Shared", "", "", 200)
+	call(guest, "GET", readLink+"/file?path=private.txt", "", "", 404)
+	call(guest, "GET", readLink+"/file?path=Shared%2F..%2Fprivate.txt", "", "", 400)
+	download := call(guest, "GET", readLink+"/file?path="+url.QueryEscape("notes (2).txt"), "", "", 200)
+	if string(download) != "Archive" {
+		t.Fatalf("collision alias downloaded %q, want the Archive reference", download)
+	}
+	archivePaths := shareArchiveForm("Shared", "Shared/photo.txt", "notes (2).txt")
+	assertSharedArchive(t, call(guest, "POST", readLink+"/archive", archivePaths, "", 200), map[string]string{
+		"Shared/photo.txt": "shared photo",
+		"Shared/new.txt":   "replaced",
+		"notes (2).txt":    "Archive",
+	})
+	call(guest, "POST", readLink+"/archive", shareArchiveForm("private.txt"), "", 404)
+	call(guest, "POST", readLink+"/archive", shareArchiveForm("Shared/../private.txt"), "", 400)
+	call(guest, "PUT", readLink+"/file?path=denied.txt", "denied", "", 403)
+	call(otherGuest, "PUT", writeLink+"/file?path=notes.txt&replace=1", "overwrite", "", 400)
+	call(owner, "POST", ownerFolder+"/items", `{"paths":["private.txt"]}`, "", 200)
+	if updated := call(guest, "GET", readLink, "", "", 200); !bytes.Contains(updated, []byte(`"path":"private.txt"`)) {
+		t.Fatalf("the active link did not see the newly added reference: %s", updated)
+	}
+	uploadedPath := "Contributed/day/new.txt"
+	uploadDirectory := "Shared uploads/Trip files--" + folder.ID
+	assertStored := func(response []byte, relative, contents string) {
+		t.Helper()
+		var result struct{ Path string }
+		if err := json.Unmarshal(response, &result); err != nil {
+			t.Fatal(err)
+		}
+		if want := uploadDirectory + "/" + relative; result.Path != want {
+			t.Fatalf("upload path %q, want %q", result.Path, want)
+		}
+		if saved, err := vault.Root.ReadFile("files/" + result.Path); err != nil || string(saved) != contents {
+			t.Fatalf("the saved file does not match the upload: %q, %v", saved, err)
+		}
+	}
+	assertStored(call(otherGuest, "PUT", writeLink+"/file?path="+url.QueryEscape(uploadedPath), "new bytes", "", 201), uploadedPath, "new bytes")
+	call(otherGuest, "PUT", writeLink+"/file?path="+url.QueryEscape(uploadedPath), "collision", "", 409)
+	assertStored(call(owner, "PUT", ownerFolder+"/file?path=from-owner.txt", "owner bytes", "", 201), "from-owner.txt", "owner bytes")
+	call(guest, "GET", readLink+"?path="+url.QueryEscape("Contributed/day"), "", "", 200)
+	if data := call(guest, "GET", readLink+"/file?path="+url.QueryEscape(uploadedPath), "", "", 200); string(data) != "new bytes" {
+		t.Fatalf("nested download did not resolve to the uploaded file: %q", data)
+	}
+	if data := call(guest, "GET", readLink+"/file?path=from-owner.txt", "", "", 200); string(data) != "owner bytes" {
+		t.Fatalf("owner upload did not appear on the read-only link: %q", data)
+	}
+	if original, err := vault.Root.ReadFile("files/Trips/notes.txt"); err != nil || string(original) != "Trips" {
+		t.Fatalf("adding files altered the original reference: %q, %v", original, err)
+	}
+
+	assertStored(call(otherGuest, "PUT", writeLink+"/file?path=guest.JPG", "photo bytes", "", 201), "guest.JPG", "photo bytes")
+	assertStored(call(owner, "PUT", ownerFolder+"/file?path=owner.mov", "video bytes", "", 201), "owner.mov", "video bytes")
+	assertStored(call(otherGuest, "PUT", writeLink+"/file?path=Mixed%2Fphoto.heic&photos=1", "nested photo", "", 201), "Mixed/photo.heic", "nested photo")
+	assertStored(call(otherGuest, "PUT", writeLink+"/file?path=Mixed%2Fnotes.txt", "mixed notes", "", 201), "Mixed/notes.txt", "mixed notes")
+	call(guest, "PUT", readLink+"/file?path=denied.jpg&photos=1", "denied", "", 403)
+	if data := call(guest, "GET", readLink+"/file?path=Mixed%2Fphoto.heic", "", "", 200); string(data) != "nested photo" {
+		t.Fatalf("the nested contribution was missing from the shared folder: %q", data)
+	}
+	if _, err := vault.Root.Stat("files/Photos"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a collection upload created a Photos directory: %v", err)
+	}
+}

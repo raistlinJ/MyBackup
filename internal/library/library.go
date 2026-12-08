@@ -1,0 +1,225 @@
+package library
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"os/exec"
+	"path"
+	"strconv"
+	"strings"
+	"time"
+
+	"mybackup/internal/storage"
+)
+
+type handler struct {
+	workspace  func(*http.Request) *storage.Workspace
+	ffmpeg     string
+	workers    chan struct{}
+	scans      chan struct{}
+	cache      thumbnailCache
+	mediaIndex *mediaIndex
+}
+
+// Register adds the library routes to a mux behind the caller's authentication middleware.
+func Register(mux *http.ServeMux, workspace func(*http.Request) *storage.Workspace) {
+	ffmpeg, _ := exec.LookPath("ffmpeg")
+	h := &handler{
+		workspace: workspace, ffmpeg: ffmpeg, workers: make(chan struct{}, 2), scans: make(chan struct{}, 2),
+		mediaIndex: newMediaIndex(),
+	}
+	mux.HandleFunc("GET /api/files", h.files)
+	mux.HandleFunc("GET /api/files/selection", h.fileSelection)
+	mux.HandleFunc("POST /api/files/download", h.downloadFiles)
+	mux.HandleFunc("POST /api/files/trash", h.trashFiles)
+	mux.HandleFunc("GET /api/media", h.media)
+	mux.HandleFunc("GET /api/media/timeline", h.mediaTimeline)
+	mux.HandleFunc("GET /api/media/month", h.mediaMonth)
+	mux.HandleFunc("GET /api/media/selection", h.mediaMonthSelection)
+	mux.HandleFunc("GET /api/changes", h.changes)
+	mux.HandleFunc("GET /api/file", h.download)
+	mux.HandleFunc("GET /api/preview", h.preview)
+	mux.HandleFunc("GET /api/thumb", h.thumbnail)
+	mux.HandleFunc("GET /api/duplicates", h.duplicates)
+	mux.HandleFunc("POST /api/duplicates/trash", h.trashDuplicates)
+	mux.HandleFunc("GET /api/trash", h.trash)
+	mux.HandleFunc("POST /api/trash/restore", h.restore)
+	mux.HandleFunc("DELETE /api/trash", h.purge)
+}
+
+type entry struct {
+	Path        string    `json:"path"`
+	Name        string    `json:"name"`
+	Kind        string    `json:"kind"`
+	Size        int64     `json:"size"`
+	Modified    time.Time `json:"modified"`
+	Version     string    `json:"version"`
+	MIME        string    `json:"mime,omitempty"`
+	Previewable bool      `json:"previewable,omitempty"`
+}
+
+type pathSelection struct {
+	Paths []string `json:"paths"`
+}
+
+func (h *handler) entry(name string, info fs.FileInfo) entry {
+	version := strconv.FormatInt(info.ModTime().UnixNano(), 36) + "-" + strconv.FormatInt(changeTime(info), 36)
+	item := entry{Path: name, Name: path.Base(name), Kind: "file", Size: info.Size(), Modified: info.ModTime().UTC(), Version: version}
+	if info.IsDir() {
+		item.Kind = "folder"
+		item.Size = 0
+	} else if media := mediaFor(name); media.kind != "" {
+		item.Kind = media.kind
+		item.MIME = media.mime
+		item.Previewable = media.inline || (h.ffmpeg != "" && media.kind == "image")
+	}
+	return item
+}
+
+func (h *handler) changes(w http.ResponseWriter, r *http.Request) {
+	workspace := h.workspace(r)
+	if workspace == nil {
+		errorJSON(w, http.StatusUnauthorized, "Sign in to access your files.")
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	jsonResponse(w, struct {
+		Revision string `json:"revision"`
+	}{workspaceRevision(workspace)})
+}
+
+func workspaceRevision(workspace *storage.Workspace) string {
+	return strconv.FormatUint(workspace.Revision(), 10)
+}
+
+func (h *handler) withFiles(w http.ResponseWriter, r *http.Request) (*os.Root, bool) {
+	workspace := h.workspace(r)
+	if workspace == nil {
+		errorJSON(w, http.StatusUnauthorized, "Sign in to access your files.")
+		return nil, false
+	}
+	root, err := workspace.Root.OpenRoot("files")
+	if err != nil {
+		fileError(w, err)
+		return nil, false
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	return root, true
+}
+
+func relativePath(value string, rootAllowed bool) (string, bool) {
+	if value == "" && rootAllowed {
+		return ".", true
+	}
+	return value, value != "." && fs.ValidPath(value) && !strings.ContainsRune(value, 0)
+}
+
+// statPath excludes symbolic links and non-file entries, including in parent directories.
+func statPath(root *os.Root, name string) (fs.FileInfo, error) {
+	parts := strings.Split(name, "/")
+	for index := range parts {
+		part := strings.Join(parts[:index+1], "/")
+		info, err := root.Lstat(part)
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode()&fs.ModeSymlink != 0 || (!info.IsDir() && !info.Mode().IsRegular()) {
+			return nil, fs.ErrNotExist
+		}
+		if index == len(parts)-1 {
+			return info, nil
+		}
+		if !info.IsDir() {
+			return nil, fs.ErrNotExist
+		}
+	}
+	return nil, fs.ErrNotExist
+}
+
+func openRegular(root *os.Root, name string) (*os.File, fs.FileInfo, error) {
+	before, err := statPath(root, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !before.Mode().IsRegular() {
+		return nil, nil, fs.ErrNotExist
+	}
+	file, err := root.Open(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := file.Stat()
+	if err == nil && !os.SameFile(before, info) {
+		err = fs.ErrNotExist
+	}
+	if err != nil {
+		file.Close()
+		return nil, nil, err
+	}
+	return file, info, nil
+}
+
+func fileError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		errorJSON(w, http.StatusNotFound, "That file or folder could not be found.")
+	case errors.Is(err, fs.ErrPermission):
+		errorJSON(w, http.StatusForbidden, "That file or folder is unavailable.")
+	default:
+		errorJSON(w, http.StatusInternalServerError, "The storage operation failed.")
+	}
+}
+
+func jsonResponse(w http.ResponseWriter, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func errorJSON(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, value any) bool {
+	return decodeJSONLimit(w, r, value, 1<<20)
+}
+
+func decodeJSONLimit(w http.ResponseWriter, r *http.Request, value any, byteLimit int64) bool {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, byteLimit))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(value) != nil || decoder.Decode(new(any)) != io.EOF {
+		errorJSON(w, http.StatusBadRequest, "The request body is invalid.")
+		return false
+	}
+	return true
+}
+
+func pagination(r *http.Request) (int, int) {
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit < 1 {
+		limit = 60
+	}
+	return max(0, offset), min(limit, 200)
+}
+
+func paginated(w http.ResponseWriter, r *http.Request, items []entry, revision string) {
+	offset, limit := pagination(r)
+	if r.URL.Query().Get("clamp") == "1" && offset >= len(items) {
+		offset = max(0, len(items)-1) / limit * limit
+	}
+	start := min(offset, len(items))
+	end := start + min(limit, len(items)-start)
+	jsonResponse(w, struct {
+		Items    []entry `json:"items"`
+		Total    int     `json:"total"`
+		Offset   int     `json:"offset"`
+		Limit    int     `json:"limit"`
+		Revision string  `json:"revision"`
+	}{items[start:end], len(items), offset, limit, revision})
+}

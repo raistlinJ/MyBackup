@@ -1,0 +1,169 @@
+package library
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"net/http"
+	"path"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"mybackup/internal/shares"
+	"mybackup/internal/storage"
+)
+
+// ListSharedFolder presents vault references as entries in a virtual root.
+// Each reference's alias identifies the only real file or subtree it can expose.
+func ListSharedFolder(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, folder shares.Folder, mode string, expiresAt time.Time) {
+	requested := r.URL.Query().Get("path")
+	if _, valid := relativePath(requested, true); !valid {
+		errorJSON(w, http.StatusBadRequest, "Choose a valid folder in this share.")
+		return
+	}
+	var items []sharedItem
+	var err error
+	if requested == "" {
+		items, err = listSharedFolderReferences(r, workspace, folder)
+	} else {
+		items, err = listSharedFolderDescendants(r, workspace, folder, requested)
+	}
+	if err != nil {
+		if r.Context().Err() == nil {
+			fileError(w, err)
+		}
+		return
+	}
+	writeShareListing(w, shareListing{
+		Name: folder.Name, Kind: "collection", Mode: mode, ExpiresAt: expiresAt, Path: requested, Items: items,
+	})
+}
+
+func listSharedFolderReferences(r *http.Request, workspace *storage.Workspace, folder shares.Folder) ([]sharedItem, error) {
+	items := make([]sharedItem, 0, len(folder.Items))
+	for _, reference := range folder.Items {
+		if err := r.Context().Err(); err != nil {
+			return nil, err
+		}
+		name, err := shareVaultPath(reference.Path)
+		if err != nil || reference.Path == "" {
+			continue
+		}
+		info, err := shareInfo(workspace.Root, name, reference.Kind)
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		item := sharedItemFrom(reference.Alias, info)
+		item.Name = reference.Alias
+		items = append(items, item)
+	}
+	return items, nil
+}
+
+func listSharedFolderDescendants(r *http.Request, workspace *storage.Workspace, folder shares.Folder, requested string) ([]sharedItem, error) {
+	reference, relative, ok := resolveSharedFolderPath(folder, requested)
+	if !ok || reference.Kind != "folder" {
+		return nil, fs.ErrNotExist
+	}
+	name, err := shareVaultPath(reference.Path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := shareInfo(workspace.Root, name, "folder")
+	if err != nil {
+		return nil, err
+	}
+	root, err := openVerifiedFolder(workspace.Root, name, info)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	if relative == "" {
+		relative = "."
+	}
+	items, err := listSharedFolder(r, root, relative)
+	for i := range items {
+		items[i].Path = path.Join(reference.Alias, items[i].Path)
+	}
+	return items, err
+}
+
+func DownloadSharedFolder(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, folder shares.Folder) {
+	requested, valid := relativePath(r.URL.Query().Get("path"), false)
+	if !valid {
+		errorJSON(w, http.StatusBadRequest, "Choose a valid file in this share.")
+		return
+	}
+	reference, relative, ok := resolveSharedFolderPath(folder, requested)
+	if !ok || (reference.Kind == "file") != (relative == "") {
+		fileError(w, fs.ErrNotExist)
+		return
+	}
+	downloadShare(w, r, workspace, reference.Path, reference.Kind, relative)
+}
+
+func resolveSharedFolderPath(folder shares.Folder, requested string) (shares.Reference, string, bool) {
+	alias, relative, _ := strings.Cut(requested, "/")
+	for _, reference := range folder.Items {
+		if reference.Alias == alias && reference.Path != "" {
+			return reference, relative, true
+		}
+	}
+	return shares.Reference{}, "", false
+}
+
+// UploadSharedFolder stores new bytes in this shared folder's upload directory,
+// then publishes a reference to the new file or the top-level uploaded folder.
+func UploadSharedFolder(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, folder shares.Folder, stillAllowed func() bool, addReference func(path, kind string) error) {
+	query := r.URL.Query()
+	relative, valid := relativePath(query.Get("path"), false)
+	if _, err := hex.DecodeString(folder.ID); !valid || len(folder.ID) != 32 || err != nil || query.Has("replace") {
+		errorJSON(w, http.StatusBadRequest, "Choose a path for a new upload in this shared folder.")
+		return
+	}
+	rootName, _, nested := strings.Cut(relative, "/")
+	kind := "file"
+	if nested {
+		kind = "folder"
+	}
+	base := sharedFolderUploadPath(folder)
+	savedPath := path.Join(base, relative)
+	target := uploadTarget{
+		scope:          path.Join("files", base),
+		name:           path.Join("files", savedPath),
+		kind:           "folder",
+		parentToCreate: path.Dir(savedPath),
+		shared:         true,
+		afterPublish:   func() error { return addReference(path.Join(base, rootName), kind) },
+	}
+	if stageUpload(w, r, workspace, target, stillAllowed) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]string{"path": savedPath})
+	}
+}
+
+func sharedFolderUploadPath(folder shares.Folder) string {
+	parts := strings.FieldsFunc(folder.Name, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r) && r != '-' && r != '_'
+	})
+	name := strings.Join(parts, " ")
+	// Leave room in a single filesystem component for the stable folder ID.
+	const maxNameBytes = 200
+	for len(name) > maxNameBytes {
+		_, size := utf8.DecodeLastRuneInString(name)
+		name = name[:len(name)-size]
+	}
+	name = strings.Trim(name, " -_")
+	if name == "" {
+		name = "Shared folder"
+	}
+	return path.Join("Shared uploads", name+"--"+folder.ID)
+}

@@ -148,6 +148,8 @@ MYBACKUP_DATA_HOST_DIR= docker compose -f compose.yaml -f compose.https.yaml run
 
 After the copy succeeds, set `MYBACKUP_DATA_HOST_DIR=./data` and run `docker compose -f compose.yaml -f compose.https.yaml up -d`. Compose recreates the service container with the new mount. The copied database preserves all accounts and passwords. The original volume remains available for recovery.
 
+If MyBackup reports `open /data/.server.lock: permission denied`, check the ownership of the directory in `MYBACKUP_DATA_HOST_DIR` and any files already in it. For Linux Docker with standard user mapping, stop MyBackup, run `sudo chown -hR 10001:10001 ./data` on the dedicated data directory, and start the service again. Substitute your configured path for `./data`. This updates ownership in place and preserves the existing database, vaults, and SSH host key.
+
 ### Store only the vaults in a host directory
 
 MyBackup creates a private `<username>--<id>` directory when you create an account. It contains `files/`, which is the root of that user's SFTP session and web library, and `trash/` for items moved to Trash. The default base directory is `vaults/` inside `MYBACKUP_DATA`.

@@ -21,6 +21,7 @@ const paths = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   play: '<path d="m9 5 11 7-11 7Z" fill="currentColor" stroke="none"/>',
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
+  sliders: '<path d="M4 6h16M4 12h16M4 18h16M8 4v4m8 2v4m-6 2v4"/>',
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
   'sort-up': '<path d="M12 19V5m-5 5 5-5 5 5"/>',
@@ -242,6 +243,11 @@ function openActionSheet(trigger) {
   sheetBody.append(controls);
   el('#sheet-title').textContent = trigger.dataset.sheetTitle;
   sheet.showModal();
+  if (controls.id === 'file-controls') {
+    el('#file-search-options-trigger').setAttribute('aria-expanded', 'false');
+    renderRecentSearches();
+    el('#file-name-filter').focus({preventScroll: true});
+  }
   fitActionSheet();
 }
 
@@ -395,6 +401,7 @@ async function liveFileListing(scope, sort, order) {
       route = readRoute();
     }
     const items = result.items || [];
+    scope.loaded = true;
     imageListing = {name, path, params, offset: result.offset, limit: result.limit, total: result.total};
     const nextSignature = JSON.stringify([result.total, result.offset, result.limit, items]);
     if (nextSignature !== signature) {
@@ -554,8 +561,11 @@ async function filesView(signal) {
   const scan = path ? linkButton('Find duplicates', withQuery('#duplicates', {folder: path}), 'secondary', 'layers') : '';
   const share = path ? button('Share folder', 'create-share', {value: path, glyph: 'link'}) : '';
   main.innerHTML = `${header('Files', 'Upload, browse, and download files in your vault.', upload, `${uploadFolder}${newFolder}${refresh}${galleryLink}${scan}${share}`, false)}
-    <div class="toolbar files-toolbar">${breadcrumbs(path)}<div class="row">${shareSelectionControls('files-count')}${sheetButton('Search & sort', 'file-controls', 'Search and sort')}${sheetButton('', 'page-more-actions', 'Folder actions', 'folder')}</div></div>
-    ${fileFilterControls(filter, sort, order)}<div id="items">${loading()}</div>${shareSelectionToolbar()}`;
+    <div class="toolbar files-toolbar">${breadcrumbs(path)}<div class="row">${shareSelectionControls('files-count')}${sheetButton('', 'page-more-actions', 'Folder actions', 'folder')}</div></div>
+    ${fileFilterControls(filter, sort, order)}<div id="items">${loading()}</div>${shareSelectionToolbar()}
+    <button type="button" class="button file-search-launcher" data-sheet-target="file-controls" data-sheet-title="Search files" aria-label="Search files" aria-haspopup="dialog" aria-controls="action-sheet">
+      ${icon('search')}<span>${escape(filter.q || 'Search files')}</span>
+    </button>`;
   mountFileSwipe(el('#items'), signal,
     () => mobileLayout.matches && !workspace.classList.contains('mobile-selecting'),
     (path) => confirmTrashFiles(path).catch((error) => showToast(error.message)));
@@ -573,16 +583,22 @@ function fileFilterControls({q, regex}, sort, order) {
       <div class="row">
         <label class="file-filter-label" for="file-name-filter">Search by name</label>
         <input type="search" id="file-name-filter" name="q" value="${escape(q)}" placeholder="Search by name" aria-label="Search by name" maxlength="1024"
-          aria-describedby="file-filter-error" autocomplete="off" autocapitalize="off" spellcheck="false">
-        <label class="choose-label" title="Use a regular expression"><input type="checkbox" name="regex" value="1"${regex ? ' checked' : ''}>Regex</label>
-        <button type="submit" class="button secondary small">Search</button>
-        ${q || regex ? button('Clear search', 'clear-file-filter', {appearance: 'plain small'}) : ''}
+          aria-describedby="file-filter-error" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+        <button type="button" id="file-search-options-trigger" class="button secondary icon-only" aria-label="Search options" aria-expanded="false" aria-controls="file-search-settings">${icon('sliders')}</button>
+        <div id="file-search-settings" class="file-search-settings">
+          <label class="choose-label" title="Use a regular expression"><input type="checkbox" name="regex" value="1"${regex ? ' checked' : ''}>Regex</label>
+          <label class="file-sort-choice">Sort by<select id="file-sort" name="sort">
+            ${options.map(([value, label]) => `<option value="${value}"${value === `${sort}:${order}` ? ' selected' : ''}>${label}</option>`).join('')}
+          </select></label>
+        </div>
+        <div class="file-search-buttons">
+          <button type="submit" class="button secondary small">Search</button>
+          ${q || regex ? button('Clear search', 'clear-file-filter', {appearance: 'plain small'}) : ''}
+        </div>
       </div>
       <p id="file-filter-error" class="form-error" role="alert" hidden></p>
     </form>
-    <label class="file-sort-choice">Sort by<select id="file-sort">
-      ${options.map(([value, label]) => `<option value="${value}"${value === `${sort}:${order}` ? ' selected' : ''}>${label}</option>`).join('')}
-    </select></label>
+    <section id="recent-file-searches" class="recent-file-searches" aria-label="Recent searches"></section>
   </div>`;
 }
 
@@ -620,15 +636,60 @@ async function changeFileView(params, focusTarget) {
   el(focus)?.focus({preventScroll: true});
 }
 
-function filterFiles(fields) {
+function recentSearchesKey() {
+  return `mybackup.file-searches.${session.accountId}`;
+}
+
+function recentSearches() {
+  try {
+    const items = JSON.parse(localStorage.getItem(recentSearchesKey()) || '[]');
+    return Array.isArray(items) ? items.filter((item) => typeof item?.q === 'string' && item.q && ['', '1'].includes(item.regex)).slice(0, 8) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentSearches(items) {
+  try {
+    localStorage.setItem(recentSearchesKey(), JSON.stringify(items.slice(0, 8)));
+  } catch {
+    // Search works even when browser storage is unavailable.
+  }
+}
+
+function renderRecentSearches() {
+  const items = recentSearches();
+  el('#recent-file-searches').innerHTML = `<div class="row spread recent-search-heading">
+    <h3>Recent searches</h3>${items.length ? '<button type="button" class="button plain small" id="clear-search-history">Clear history</button>' : ''}
+    </div>
+    ${items.length ? `<ul>${items.map((item) => `<li>${button(`<span class="recent-term">${escape(item.q)}</span>${item.regex ? '<span class="quiet">Regex</span>' : ''}`, 'repeat-file-search', {value: JSON.stringify(item), appearance: 'plain small', glyph: 'search'})}</li>`).join('')}</ul>` : '<p class="quiet">No recent searches.</p>'}`;
+}
+
+async function filterFiles(fields) {
+  const mobileSearch = mobileLayout.matches;
   const params = new URLSearchParams(route.params);
+  const q = fields?.get('q') || '';
+  const regex = fields?.get('regex') === '1' ? '1' : '';
   params.delete('q');
   params.delete('regex');
-  for (const name of ['q', 'regex']) {
-    const value = fields?.get(name);
-    if (value) params.set(name, value);
+  if (q) params.set('q', q);
+  if (regex) params.set('regex', regex);
+  const selection = fields?.get('sort');
+  if (mobileSearch && selection) {
+    const [sort, order] = selection.split(':');
+    params.set('sort', sort);
+    params.set('order', order);
   }
-  return changeFileView(params, '#file-filter-form [name="q"]');
+  const account = session;
+  await changeFileView(params, '#file-name-filter');
+  const current = fileSelectionScope;
+  if (!mobileSearch || session !== account || !current?.loaded || !q || q !== current.filter.q || regex !== current.filter.regex) return;
+  saveRecentSearches([{q, regex}, ...recentSearches().filter((item) => item.q !== q || item.regex !== regex)]);
+}
+
+function repeatFileSearch(value) {
+  const {q, regex} = JSON.parse(value);
+  return filterFiles(new URLSearchParams({q, regex}));
 }
 
 function setFileSort(field, order, focusTarget) {
@@ -1767,6 +1828,7 @@ const actions = {
   'create-share': createShareForm,
   'sort-files': sortFiles,
   'clear-file-filter': () => filterFiles(),
+  'repeat-file-search': repeatFileSearch,
   'start-selection': () => setMobileSelection(true),
   'cancel-selection': () => setMobileSelection(false),
   'download-selected-files': downloadFileSelection,
@@ -1830,6 +1892,17 @@ document.addEventListener('click', async (event) => {
     openActionSheet(sheetTrigger);
     return;
   }
+  if (event.target.closest('#clear-search-history')) {
+    saveRecentSearches([]);
+    renderRecentSearches();
+    el('#file-name-filter').focus({preventScroll: true});
+    return;
+  }
+  const options = event.target.closest('#file-search-options-trigger');
+  if (options) {
+    options.setAttribute('aria-expanded', String(options.getAttribute('aria-expanded') === 'false'));
+    return;
+  }
   const target = event.target.closest('[data-action]');
   if (sheet.open && (event.target === sheet || event.target.closest('#close-sheet') ||
       sheet.contains(event.target) && (target || event.target.closest('a')))) closeActionSheet();
@@ -1852,7 +1925,7 @@ document.addEventListener('change', (event) => {
   const input = event.target;
   if (input.matches('#scan-form select[name="scope"]')) updateScope();
   if (input.matches('#shared-folder-form select[name="folderId"]')) selectSharedFolder(input);
-  if (input.matches('#file-sort')) {
+  if (input.matches('#file-sort') && !mobileLayout.matches) {
     const [field, order] = input.value.split(':');
     setFileSort(field, order, '#file-sort').catch((error) => showToast(error.message));
   }

@@ -208,11 +208,12 @@ func (app *webApp) writeSession(w http.ResponseWriter, r *http.Request, user acc
 		details.Host = strings.Trim(details.Host, "[]")
 	}
 	writeJSON(w, http.StatusOK, struct {
-		Username string      `json:"username"`
-		Admin    bool        `json:"admin"`
-		SSHKeys  []string    `json:"sshKeys"`
-		SFTP     sftpDetails `json:"sftp"`
-	}{user.Username, user.Admin, user.SSHKeys, details})
+		AccountID string      `json:"accountId"`
+		Username  string      `json:"username"`
+		Admin     bool        `json:"admin"`
+		SSHKeys   []string    `json:"sshKeys"`
+		SFTP      sftpDetails `json:"sftp"`
+	}{user.ID, user.Username, user.Admin, user.SSHKeys, details})
 }
 
 func (app *webApp) newSession(w http.ResponseWriter, r *http.Request, user accounts.User) {

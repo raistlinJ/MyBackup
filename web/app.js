@@ -2233,7 +2233,10 @@ function dismissMenuOutside(event) {
   if (activeMenu && !activeMenu.trigger.contains(event.target) && !actionMenu.contains(event.target)) closeActionMenu();
 }
 document.addEventListener('pointerdown', dismissMenuOutside);
-document.addEventListener('focusin', dismissMenuOutside);
+document.addEventListener('focusin', (event) => {
+  // A touch tap can focus the non-tabbable page container before the menu item receives its click.
+  if (event.target.tabIndex >= 0) dismissMenuOutside(event);
+});
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape' || !activeMenu) return;
   event.preventDefault();

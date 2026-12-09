@@ -1,3 +1,5 @@
+// Copyright © 2026 Jaime C. Acosta
+
 package shares
 
 import (

@@ -1,3 +1,5 @@
+// Copyright © 2026 Jaime C. Acosta
+
 //go:build !unix
 
 package library

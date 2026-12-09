@@ -1,3 +1,5 @@
+// Copyright © 2026 Jaime C. Acosta
+
 'use strict';
 
 const claim = document.querySelector('#share-claim');

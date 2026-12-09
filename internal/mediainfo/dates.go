@@ -1,3 +1,5 @@
+// Copyright © 2026 Jaime C. Acosta
+
 // Package mediainfo reads capture dates without decoding photo or video pixels.
 package mediainfo
 

@@ -1,3 +1,5 @@
+// Copyright © 2026 Jaime C. Acosta
+
 'use strict';
 
 function mountRowSwipe(container, signal, enabled, confirmRemoval) {

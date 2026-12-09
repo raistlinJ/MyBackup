@@ -1,3 +1,5 @@
+// Copyright © 2026 Jaime C. Acosta
+
 'use strict';
 
 const MEDIA_CHUNK_SIZE = 24;

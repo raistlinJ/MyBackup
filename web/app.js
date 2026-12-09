@@ -21,7 +21,6 @@ const paths = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   play: '<path d="m9 5 11 7-11 7Z" fill="currentColor" stroke="none"/>',
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
-  sliders: '<path d="M4 6h16M4 12h16M4 18h16M8 4v4m8 2v4m-6 2v4"/>',
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
   'sort-up': '<path d="M12 19V5m-5 5 5-5 5 5"/>',
@@ -46,6 +45,7 @@ const visualViewport = window.visualViewport;
 const mobileLayout = window.matchMedia('(max-width: 680px), (pointer: coarse) and (max-height: 500px)');
 const sections = {media: 'Media', files: 'Files', duplicates: 'Duplicates', shares: 'Shares', trash: 'Trash', users: 'Users', account: 'Account'};
 const PAGE_SIZE = 60;
+const RECENT_SEARCH_LIMIT = 7;
 const CHANGE_POLL_MS = 2500;
 const FILESYSTEM_REFRESH_MS = 30000;
 const dateFormat = new Intl.DateTimeFormat(undefined, {year: 'numeric', month: 'short', day: 'numeric'});
@@ -244,7 +244,6 @@ function openActionSheet(trigger) {
   el('#sheet-title').textContent = trigger.dataset.sheetTitle;
   sheet.showModal();
   if (controls.id === 'file-controls') {
-    el('#file-search-options-trigger').setAttribute('aria-expanded', 'false');
     renderRecentSearches();
     el('#file-name-filter').focus({preventScroll: true});
   }
@@ -584,17 +583,16 @@ function fileFilterControls({q, regex}, sort, order) {
         <label class="file-filter-label" for="file-name-filter">Search by name</label>
         <input type="search" id="file-name-filter" name="q" value="${escape(q)}" placeholder="Search by name" aria-label="Search by name" maxlength="1024"
           aria-describedby="file-filter-error" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
-        <button type="button" id="file-search-options-trigger" class="button secondary icon-only" aria-label="Search options" aria-expanded="false" aria-controls="file-search-settings">${icon('sliders')}</button>
-        <div id="file-search-settings" class="file-search-settings">
-          <label class="choose-label" title="Use a regular expression"><input type="checkbox" name="regex" value="1"${regex ? ' checked' : ''}>Regex</label>
-          <label class="file-sort-choice">Sort by<select id="file-sort" name="sort">
-            ${options.map(([value, label]) => `<option value="${value}"${value === `${sort}:${order}` ? ' selected' : ''}>${label}</option>`).join('')}
-          </select></label>
-        </div>
         <div class="file-search-buttons">
+          <label class="choose-label file-search-regex" title="Use a regular expression">
+            <input type="checkbox" role="switch" name="regex" value="1"${regex ? ' checked' : ''}><span class="regex-switch" aria-hidden="true"></span>Regex
+          </label>
           <button type="submit" class="button secondary small">Search</button>
           ${q || regex ? button('Clear search', 'clear-file-filter', {appearance: 'plain small'}) : ''}
         </div>
+        <label class="file-sort-choice">Sort by<select id="file-sort">
+          ${options.map(([value, label]) => `<option value="${value}"${value === `${sort}:${order}` ? ' selected' : ''}>${label}</option>`).join('')}
+        </select></label>
       </div>
       <p id="file-filter-error" class="form-error" role="alert" hidden></p>
     </form>
@@ -606,7 +604,7 @@ function fileSortHeader(field, label, sort, order, {className = '', prefix = ''}
   const active = field === sort;
   const direction = order === 'desc' ? 'descending' : 'ascending';
   const glyph = active ? (order === 'desc' ? 'sort-down' : 'sort-up') : 'sort';
-  const control = `<button type="button" class="file-sort-button" data-action="sort-files" data-value="${field}">${label}${icon(glyph)}</button>`;
+  const control = `<button type="button" class="file-sort-button" data-action="sort-files" data-value="${field}">${label}${icon(glyph)}</button><span class="file-sort-label">${label}</span>`;
   return `<th role="columnheader" scope="col" class="${className}"${active ? ` aria-sort="${direction}"` : ''}>${prefix ? `<div class="file-select-name">${prefix}${control}</div>` : control}</th>`;
 }
 
@@ -643,7 +641,7 @@ function recentSearchesKey() {
 function recentSearches() {
   try {
     const items = JSON.parse(localStorage.getItem(recentSearchesKey()) || '[]');
-    return Array.isArray(items) ? items.filter((item) => typeof item?.q === 'string' && item.q && ['', '1'].includes(item.regex)).slice(0, 8) : [];
+    return Array.isArray(items) ? items.filter((item) => typeof item?.q === 'string' && item.q && ['', '1'].includes(item.regex)).slice(0, RECENT_SEARCH_LIMIT) : [];
   } catch {
     return [];
   }
@@ -651,7 +649,7 @@ function recentSearches() {
 
 function saveRecentSearches(items) {
   try {
-    localStorage.setItem(recentSearchesKey(), JSON.stringify(items.slice(0, 8)));
+    localStorage.setItem(recentSearchesKey(), JSON.stringify(items.slice(0, RECENT_SEARCH_LIMIT)));
   } catch {
     // Search works even when browser storage is unavailable.
   }
@@ -674,12 +672,6 @@ async function filterFiles(fields) {
   params.delete('regex');
   if (q) params.set('q', q);
   if (regex) params.set('regex', regex);
-  const selection = fields?.get('sort');
-  if (mobileSearch && selection) {
-    const [sort, order] = selection.split(':');
-    params.set('sort', sort);
-    params.set('order', order);
-  }
   const account = session;
   await changeFileView(params, '#file-name-filter');
   const current = fileSelectionScope;
@@ -1896,11 +1888,6 @@ document.addEventListener('click', async (event) => {
     saveRecentSearches([]);
     renderRecentSearches();
     el('#file-name-filter').focus({preventScroll: true});
-    return;
-  }
-  const options = event.target.closest('#file-search-options-trigger');
-  if (options) {
-    options.setAttribute('aria-expanded', String(options.getAttribute('aria-expanded') === 'false'));
     return;
   }
   const target = event.target.closest('[data-action]');

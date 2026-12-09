@@ -359,11 +359,15 @@ func decodeTrashID(w http.ResponseWriter, r *http.Request) (string, bool) {
 	if !decodeJSON(w, r, &request) {
 		return "", false
 	}
-	if len(request.ID) != 32 || !isHex(request.ID) {
+	if !validTrashID(request.ID) {
 		errorJSON(w, http.StatusBadRequest, "Select a valid trash entry.")
 		return "", false
 	}
 	return request.ID, true
+}
+
+func validTrashID(id string) bool {
+	return len(id) == 32 && isHex(id)
 }
 
 func (h *handler) restore(w http.ResponseWriter, r *http.Request) {
@@ -446,22 +450,71 @@ func (h *handler) purge(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, http.StatusUnauthorized, "Sign in to access your files.")
 		return
 	}
-	id, ok := decodeTrashID(w, r)
-	if !ok {
+	var request struct {
+		ID  string   `json:"id"`
+		IDs []string `json:"ids"`
+	}
+	if !decodeJSON(w, r, &request) {
 		return
 	}
+	ids := request.IDs
+	single := request.ID != "" && ids == nil
+	if single {
+		ids = []string{request.ID}
+	}
+	if (request.ID != "" && request.IDs != nil) || len(ids) == 0 || len(ids) > 10000 {
+		errorJSON(w, http.StatusBadRequest, "Select 1 to 10,000 Trash entries.")
+		return
+	}
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if !validTrashID(id) || seen[id] {
+			errorJSON(w, http.StatusBadRequest, "Select unique, valid Trash entries.")
+			return
+		}
+		seen[id] = true
+	}
+
 	workspace.Mu.Lock()
 	defer workspace.Mu.Unlock()
-	if _, err := readTrashRecord(workspace.Root, id); err != nil {
-		fileError(w, err)
+	purged := make([]string, 0, len(ids))
+	defer func() {
+		if len(purged) > 0 {
+			workspace.MarkChanged()
+		}
+	}()
+	for _, id := range ids {
+		if r.Context().Err() != nil {
+			return
+		}
+		if _, err := readTrashRecord(workspace.Root, id); err != nil {
+			fileError(w, err)
+			return
+		}
+	}
+	var message string
+	for _, id := range ids {
+		if r.Context().Err() != nil {
+			return
+		}
+		directory := trashDirectory(id)
+		if err := workspace.Root.RemoveAll(directory + "/file"); err != nil {
+			if len(purged) == 0 {
+				fileError(w, err)
+				return
+			}
+			message = "Some items could not be deleted. Check Trash before trying again."
+			break
+		}
+		_ = workspace.Root.RemoveAll(directory)
+		purged = append(purged, id)
+	}
+	if single {
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	directory := trashDirectory(id)
-	if err := workspace.Root.RemoveAll(directory + "/file"); err != nil {
-		fileError(w, err)
-		return
-	}
-	_ = workspace.Root.RemoveAll(directory)
-	workspace.MarkChanged()
-	w.WriteHeader(http.StatusNoContent)
+	jsonResponse(w, struct {
+		Purged []string `json:"purged"`
+		Error  string   `json:"error,omitempty"`
+	}{purged, message})
 }

@@ -110,6 +110,8 @@ Tap a filename to open its preview. Supported media plays in the browser, and co
 
 Use the checkbox to the left of **Name** to select every file and folder in the current listing, including items on other pages. The selection bar offers **Download**, **Move to Trash**, and **Share selected**. One file downloads in its original format. A folder or multiple items download as one ZIP streamed by the server. When you search, **Download** and **Move to Trash** apply to selected matches. **Move to Trash** asks for confirmation. Open **Trash** to restore items or delete them permanently.
 
+In **Trash**, select individual items or use **Select all**, then confirm **Delete permanently** to delete the selection. On mobile, tap **Select** and open the ellipsis for this action. Swipe left on a Trash row to reveal **Restore**, or swipe right to open the permanent-delete confirmation for that item.
+
 Use **Upload media** in **Media** to file photos, videos, and audio in `Photos/<month-year>`, such as `Photos/December-2026`. The server uses the upload date in UTC and creates the folder as needed. Existing filenames in that folder are skipped.
 
 **Media** groups photos and videos by capture month, newest first. Scroll through the gallery or select a year or month on the right to jump there. Month headings appear while thumbnail tiles load as you approach them.

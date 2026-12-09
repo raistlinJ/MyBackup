@@ -67,6 +67,7 @@ let shares = new Map();
 let sharedFolders = new Map();
 let removedFolders = new Map();
 let trashItems = new Map();
+const trashSelection = new Set();
 let duplicateResults;
 let lastScan;
 let scanLocation;
@@ -192,6 +193,7 @@ function showSignin(message) {
   sharedFolders.clear();
   removedFolders.clear();
   trashItems.clear();
+  trashSelection.clear();
   toast.hidden = true;
   main.replaceChildren();
   workspace.hidden = true;
@@ -482,8 +484,13 @@ function shareSelectionControls(countId) {
   return `<div class="row">${count}${clear}</div>`;
 }
 
+function updateMobileSelectionCount() {
+  const count = route.name === 'trash' ? trashSelection.size : shareSelection.size;
+  el('#mobile-selection-count').textContent = `${numberFormat.format(count)} selected`;
+}
+
 function updateShareSelectionBar(change) {
-  el('#mobile-selection-count').textContent = `${numberFormat.format(shareSelection.size)} selected`;
+  updateMobileSelectionCount();
   for (const action of el('#selection-actions')?.querySelectorAll('[data-action="clear-share-selection"], [data-action="share-selected"]') || []) {
     action.disabled = shareSelection.size === 0;
   }
@@ -524,15 +531,18 @@ function clearShareSelection() {
 
 function setMobileSelection(enabled) {
   workspace.classList.toggle('mobile-selecting', enabled);
-  if (!enabled) clearShareSelection();
+  if (!enabled) {
+    if (route.name === 'trash') clearTrashSelection();
+    else clearShareSelection();
+  }
   el(enabled ? '#mobile-selection-actions' : '#start-selection').focus({preventScroll: true});
 }
 
 main.addEventListener('click', (event) => {
   if (!mobileLayout.matches || !workspace.classList.contains('mobile-selecting') ||
       event.defaultPrevented || event.target.closest('.share-select')) return;
-  const item = event.target.closest('.file-table tbody tr, .media-tile');
-  const checkbox = item?.querySelector('[data-share-select]');
+  const item = event.target.closest('.file-table tbody tr, .media-tile, .trash-table tbody tr');
+  const checkbox = item?.querySelector('[data-share-select], [data-select-trash]');
   if (!checkbox) return;
   event.preventDefault();
   event.stopPropagation();
@@ -1647,25 +1657,85 @@ async function removeCopies() {
 
 async function trashView(signal) {
   const refresh = button('Refresh', 'refresh', {glyph: 'refresh'});
-  main.innerHTML = `${header('Trash', 'Restore files and folders or delete them permanently to free space.', refresh)}<div id="items">${loading()}</div>`;
+  main.innerHTML = `${header('Trash', 'Restore files and folders or delete them permanently to free space.', refresh)}<div id="items">${loading()}</div>
+    <div id="trash-selection-bar" class="row spread share-selection-bar" hidden>
+      <strong id="trash-selection-count" role="status"></strong>
+      <div class="row selection-actions" id="selection-actions">${button('Clear', 'clear-trash-selection', {appearance: 'plain small', disabled: true})}${button('Delete permanently', 'purge-selected-trash', {appearance: 'danger-text small', glyph: 'trash', disabled: true})}</div>
+    </div>`;
   const result = await api('/api/trash', {signal});
   if (signal.aborted) return;
   const items = result.items || [];
   trashItems = new Map(items.map((item) => [item.id, item]));
+  for (const id of trashSelection) if (!trashItems.has(id)) trashSelection.delete(id);
+  const container = el('#items');
   if (!items.length) {
-    el('#items').innerHTML = empty('trash', 'Trash is empty', 'Files and folders moved to Trash appear here.');
+    container.innerHTML = empty('trash', 'Trash is empty', 'Files and folders moved to Trash appear here.');
+    updateTrashSelection();
     return;
   }
   const totalSize = items.some((item) => item.kind === 'folder') ? '' : ` · ${size(result.totalBytes)}`;
-  el('#items').innerHTML = `<div class="toolbar"><p class="muted-text">${plural(items.length, 'item')}${totalSize} in Trash</p></div>
-    <div class="surface table-panel"><table class="data-table record-table" role="table" aria-label="Trashed items">
+  container.innerHTML = `<div class="toolbar"><p class="muted-text">${plural(items.length, 'item')}${totalSize} in Trash</p>
+    <label class="choose-label trash-select-all"><input type="checkbox" id="trash-select-all">Select all</label></div>
+    <div class="surface table-panel"><table class="data-table record-table trash-table" role="table" aria-label="Trashed items">
     <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Original item</th><th role="columnheader" scope="col" class="optional-cell">Moved to Trash</th><th role="columnheader" scope="col" class="secondary-cell">Size</th><th role="columnheader" scope="col" class="actions">Actions</th></tr></thead>
-    <tbody role="rowgroup">${items.map((item) => `<tr role="row">
-      <td role="cell"><strong class="break">${escape(item.name)}</strong><span class="path-label">${escape(item.path)}</span></td>
-      ${recordField('Moved to Trash', escape(date(item.trashed)), 'optional-cell nowrap')}
-      ${recordField('Size', item.kind === 'folder' ? '—' : size(item.size), 'secondary-cell nowrap')}
-      <td role="cell" class="actions"><div class="row">${button('Restore', 'restore', {value: item.id, appearance: 'secondary small'})}${button('Delete', 'purge', {value: item.id, appearance: 'danger-text small'})}</div></td></tr>`).join('')}
+    <tbody role="rowgroup">${items.map(trashRow).join('')}
     </tbody></table></div>`;
+  updateTrashSelection();
+  mountRowSwipe(container, signal, () => mobileLayout.matches && !workspace.classList.contains('mobile-selecting'),
+    (row) => purge(row.dataset.trashId));
+}
+
+function trashRow(item) {
+  const id = escape(item.id);
+  return `<tr role="row" data-swipe-item data-trash-id="${id}">
+    <td role="cell" data-swipe-content><div class="file-select-name">
+      <label class="share-select"><input type="checkbox" data-select-trash value="${id}" aria-label="Select ${escape(item.path)}"></label>
+      <div><strong class="break">${escape(item.name)}</strong><span class="path-label">${escape(item.path)}</span></div>
+    </div></td>
+    ${recordField('Moved to Trash', escape(date(item.trashed)), 'optional-cell nowrap')}
+    ${recordField('Size', item.kind === 'folder' ? '—' : size(item.size), 'secondary-cell nowrap')}
+    <td role="cell" class="actions"><div class="row">${button('Restore', 'restore', {value: item.id, appearance: 'secondary small'})}${button('Delete', 'purge', {value: item.id, appearance: 'danger-text small'})}</div>
+    ${rowSwipeActions('Restore', 'restore', item.id, 'refresh', 'Delete')}</td></tr>`;
+}
+
+function updateTrashSelection() {
+  updateMobileSelectionCount();
+  const bar = el('#trash-selection-bar');
+  if (!bar) return;
+  const count = trashSelection.size;
+  bar.hidden = count === 0;
+  bar.querySelector('#trash-selection-count').textContent = `${plural(count, 'item')} selected`;
+  for (const control of el('#selection-actions').querySelectorAll('button')) control.disabled = count === 0;
+  const all = el('#trash-select-all');
+  if (all) {
+    all.checked = count === trashItems.size;
+    all.indeterminate = count > 0 && !all.checked;
+  }
+  for (const input of main.querySelectorAll('[data-select-trash]')) input.checked = trashSelection.has(input.value);
+}
+
+function clearTrashSelection() {
+  trashSelection.clear();
+  updateTrashSelection();
+}
+
+function confirmPurgeSelection() {
+  const ids = [...trashSelection];
+  if (!ids.length) return;
+  confirm('Delete permanently', `Permanently delete ${plural(ids.length, 'selected item')} and any folder contents?`, 'purge-selected-trash', '', true);
+  el('#confirm-form').trashIDs = ids;
+}
+
+async function purgeTrashSelection(form) {
+  const account = session;
+  const {signal} = viewRequest;
+  const {purged, error} = await api('/api/trash', {method: 'DELETE', body: {ids: form.trashIDs}});
+  if (session !== account) return;
+  for (const id of purged) trashSelection.delete(id);
+  if (form.isConnected && dialog.open) dialog.close();
+  const summary = `${plural(purged.length, 'item')} deleted permanently.`;
+  showToast(error ? `${summary} ${error}` : summary);
+  if (!signal.aborted) await navigate();
 }
 
 function restore(id) {
@@ -1803,10 +1873,14 @@ async function navigate() {
   stopImageViewer();
   viewRequest = new AbortController();
   const {signal} = viewRequest;
+  const wasTrash = route.name === 'trash';
   route = readRoute();
-  const selectionAvailable = route.name === 'files' || route.name === 'media';
+  const isTrash = route.name === 'trash';
+  const selectionAvailable = route.name === 'files' || route.name === 'media' || isTrash;
   workspace.classList.toggle('selection-available', selectionAvailable);
-  if (!selectionAvailable) workspace.classList.remove('mobile-selecting');
+  if (!selectionAvailable || wasTrash !== isTrash) workspace.classList.remove('mobile-selecting');
+  if (wasTrash && !isTrash) trashSelection.clear();
+  updateMobileSelectionCount();
   imageListing = undefined;
   mediaImageSource = undefined;
   refreshMedia = undefined;
@@ -1864,6 +1938,8 @@ const actions = {
   'trash-duplicates': confirmCopies,
   restore,
   purge,
+  'clear-trash-selection': clearTrashSelection,
+  'purge-selected-trash': confirmPurgeSelection,
   'add-user': () => userForm(),
   'manage-user': (username) => { if (users.has(username)) userForm(users.get(username)); },
   'remove-user': removeUser,
@@ -1877,6 +1953,7 @@ const confirmations = {
   'remove-shared-folder': removeSharedFolder,
   restore: (id) => modifyTrash(id, 'restore'),
   purge: (id) => modifyTrash(id, 'purge'),
+  'purge-selected-trash': (_, form) => purgeTrashSelection(form),
   'remove-user': deleteUser,
 };
 
@@ -1940,6 +2017,16 @@ document.addEventListener('change', (event) => {
     setFileSort(field, order, '#file-sort').catch((error) => showToast(error.message));
   }
   if (input.matches('[data-file-folder-select]')) selectFolderItems(input.checked).catch((error) => showToast(error.message));
+  if (input.id === 'trash-select-all') {
+    trashSelection.clear();
+    if (input.checked) for (const id of trashItems.keys()) trashSelection.add(id);
+    updateTrashSelection();
+  }
+  if (input.matches('[data-select-trash]')) {
+    if (input.checked) trashSelection.add(input.value);
+    else trashSelection.delete(input.value);
+    updateTrashSelection();
+  }
   if (input.matches('[data-share-select]')) {
     if (input.checked) shareSelection.add(input.value);
     else shareSelection.delete(input.value);

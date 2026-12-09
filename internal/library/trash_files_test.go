@@ -5,9 +5,54 @@ import (
 	"errors"
 	"io/fs"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 )
+
+func TestPurgeTrashSelection(t *testing.T) {
+	workspace, mux := testLibrary(t)
+	if err := workspace.Root.Mkdir("files/Album", 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"files/first.txt", "files/untouched.txt", "files/Album/photo.jpg"} {
+		if err := workspace.Root.WriteFile(path, []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	move := request(t, mux, "POST", "/api/files/trash", `{"paths":["first.txt","Album","untouched.txt"]}`, http.StatusOK)
+	var batch trashResult
+	if err := json.Unmarshal(move.Body.Bytes(), &batch); err != nil || len(batch.Moved) != 3 {
+		t.Fatalf("unexpected move result: %s", move.Body)
+	}
+	ids := []string{batch.Moved[0].ID, batch.Moved[1].ID}
+	request(t, mux, "DELETE", "/api/trash", `{"ids":["`+ids[0]+`","`+ids[0]+`"]}`, http.StatusBadRequest)
+	request(t, mux, "DELETE", "/api/trash", `{"ids":["`+ids[0]+`","00000000000000000000000000000000"]}`, http.StatusNotFound)
+	for _, id := range ids {
+		if _, err := readTrashRecord(workspace.Root, id); err != nil {
+			t.Fatalf("validation changed Trash: %v", err)
+		}
+	}
+	response := request(t, mux, "DELETE", "/api/trash", `{"ids":["`+ids[0]+`","`+ids[1]+`"]}`, http.StatusOK)
+	var result struct {
+		Purged []string
+		Error  string
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || !slices.Equal(result.Purged, ids) || result.Error != "" {
+		t.Fatalf("unexpected purge result: %s", response.Body)
+	}
+	for _, id := range ids {
+		if _, err := readTrashRecord(workspace.Root, id); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("purged record remains accessible: %v", err)
+		}
+	}
+	if _, err := readTrashRecord(workspace.Root, batch.Moved[2].ID); err != nil {
+		t.Fatalf("unselected record changed: %v", err)
+	}
+	if revision := workspace.Revision(); revision != 2 {
+		t.Fatalf("expected one revision per successful batch, got %d", revision)
+	}
+}
 
 func TestTrashFilesAndFolders(t *testing.T) {
 	workspace, mux := testLibrary(t)

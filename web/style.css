@@ -209,6 +209,7 @@ h3 { font-size: 1.02rem; }
 .data-table td.actions > .row { justify-content: flex-end; }
 .file-select-name { display: flex; align-items: center; gap: 5px; }
 .file-select-name > .item { min-width: 0; }
+.trash-table .file-select-name > div { min-width: 0; }
 .file-select-name .share-select { margin-inline-start: -7px; }
 .file-controls { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: start; margin-bottom: 15px; }
 .file-filter { width: min(100%, 520px); }
@@ -441,11 +442,12 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
   }
   .mobile-selection-header .button:first-child { justify-self: start; }
   .mobile-selection-header .button:last-child { justify-self: end; }
-  .workspace:not(.mobile-selecting) :is(.file-table, .media-month) .share-select { display: none; }
+  .workspace:not(.mobile-selecting) :is(.file-table, .trash-table, .media-month) .share-select,
+  .workspace:not(.mobile-selecting) .trash-select-all { display: none; }
   .workspace:not(.mobile-selecting) .media-tile:has(.share-select :checked) .media-card { outline: none; }
   .file-row-actions :is([data-action="create-share"], [data-action="trash-file"]) { display: none; }
-  .workspace.mobile-selecting .file-table tbody .actions { display: none; }
-  .workspace.mobile-selecting .file-table tr:has([data-share-select]:checked) { background: var(--green-soft); }
+  .workspace.mobile-selecting :is(.file-table, .trash-table) tbody .actions { display: none; }
+  .workspace.mobile-selecting :is(.file-table, .trash-table) tr:has(:is([data-share-select], [data-select-trash]):checked) { background: var(--green-soft); }
   [data-swipe-item] {
     position: relative;
     isolation: isolate;
@@ -472,9 +474,9 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
   }
   .row-swipe-reveal { inset-inline-end: 0; clip-path: inset(0 0 0 calc(88px + var(--row-swipe-offset, 0px))); background: var(--green); color: var(--white); }
   .row-swipe-remove { inset-inline-start: 0; clip-path: inset(0 calc(88px - var(--row-swipe-offset, 0px)) 0 0); background: var(--danger); color: var(--white); pointer-events: none; }
-  .one-time-links th.actions, .one-time-links .actions > .row { display: none; }
-  .one-time-links td.actions { position: absolute; inset: 0; pointer-events: none; }
-  .one-time-links .row-swipe-reveal { pointer-events: auto; }
+  :is(.one-time-links, .trash-table) th.actions, :is(.one-time-links, .trash-table) .actions > .row { display: none; }
+  :is(.one-time-links, .trash-table) td.actions { position: absolute; inset: 0; pointer-events: none; }
+  :is(.one-time-links, .trash-table) .row-swipe-reveal { pointer-events: auto; }
   .shared-folder [data-swipe-content] :is([data-action="share-folder-link"], [data-action="remove-shared-folder"]) { display: none; }
   .workspace > .sidebar { display: none; }
   .workspace-drawer {
@@ -512,7 +514,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
   .share-select { min-width: 44px; }
   input:not([type="checkbox"]):not([type="radio"]), select, textarea { min-height: 44px; font-size: 16px; }
   .share-selection-bar { bottom: max(8px, env(safe-area-inset-bottom)); }
-  #share-selection-bar, .page-actions .page-more-actions, #main > .file-controls,
+  #share-selection-bar, #trash-selection-bar, .page-actions .page-more-actions, #main > .file-controls,
   .media-toolbar :is(#media-type-filters, [data-share-selection-tally]),
   :is(.files-toolbar, .media-toolbar) [data-action="clear-share-selection"] { display: none; }
   .files-toolbar .breadcrumbs { flex: 1 1 125px; }

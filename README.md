@@ -182,6 +182,8 @@ docker compose -f compose.yaml -f compose.vaults.yaml run --rm --no-deps \
 
 If the browser detects SFTP changes while you review results, it prompts you to scan again and keeps your current selections.
 
+Moving a copy requires write access to its parent folder and the account's `trash/` directory. For files copied directly into a Docker vault, check that those directories are writable by the container user (UID/GID `10001` with standard Docker user mapping). If a batch stops partway through, MyBackup reports the moved count and rescans the remaining files.
+
 ## Share a file or folder once
 
 In **Files**, use the Share action on a file or folder. Choose **Read-only** for browsing and downloading, or **Read & write** to also allow uploads to a shared folder and explicit replacement of shared files. Uploads can be up to 2 GiB per file. Set the link lifetime and copy the generated link when you create it.

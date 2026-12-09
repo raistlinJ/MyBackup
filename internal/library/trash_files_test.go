@@ -3,15 +3,87 @@
 package library
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestDuplicateTrashPermissionErrors(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("directory write permissions must be tested as an unprivileged user")
+	}
+	workspace, mux := testLibrary(t)
+	root := workspace.Root
+	if err := root.Mkdir("files/Imported", 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"keeper.txt", "writable.txt", "Imported/blocked.txt"} {
+		if err := root.WriteFile("files/"+name, []byte("same content"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chmod := func(name string, mode fs.FileMode) {
+		t.Helper()
+		if err := root.Chmod(name, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		chmod("trash", 0700)
+		chmod("files/Imported", 0700)
+	})
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte("same content")))
+	move := func(wantStatus int, paths ...string) string {
+		t.Helper()
+		body, err := json.Marshal(map[string][]removalGroup{"groups": {{Hash: digest, Keep: "keeper.txt", Remove: paths}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return request(t, mux, "POST", "/api/duplicates/trash", string(body), wantStatus).Body.String()
+	}
+
+	chmod("trash", 0500)
+	if result := move(http.StatusForbidden, "writable.txt"); !strings.Contains(result, "write access to the account's Trash directory") {
+		t.Fatalf("expected a Trash permission error: %s", result)
+	}
+	chmod("trash", 0700)
+	chmod("files/Imported", 0500)
+	request(t, mux, "GET", "/api/duplicates", "", http.StatusOK)
+	if result := move(http.StatusForbidden, "Imported/blocked.txt"); !strings.Contains(result, "Imported/blocked.txt") {
+		t.Fatalf("expected the blocked source path in the error: %s", result)
+	}
+	directories, err := fs.ReadDir(root.FS(), "trash")
+	if err != nil || len(directories) != 0 || workspace.Revision() != 0 {
+		t.Fatalf("failed moves should leave Trash empty: %v (%v)", directories, err)
+	}
+
+	body := move(http.StatusOK, "writable.txt", "Imported/blocked.txt")
+	var partial trashResult
+	if err := json.Unmarshal([]byte(body), &partial); err != nil || len(partial.Moved) != 1 ||
+		partial.Moved[0].Path != "writable.txt" || !strings.Contains(partial.Error, "Imported/blocked.txt") {
+		t.Fatalf("expected one moved file and a source permission error: %s", body)
+	}
+	if _, err := readTrashRecord(root, partial.Moved[0].ID); err != nil {
+		t.Fatalf("moved item must be recoverable: %v", err)
+	}
+	for _, name := range []string{"keeper.txt", "Imported/blocked.txt"} {
+		content, err := root.ReadFile("files/" + name)
+		if err != nil || string(content) != "same content" {
+			t.Fatalf("expected %s to stay in Files: %q (%v)", name, content, err)
+		}
+	}
+	chmod("files/Imported", 0700)
+	move(http.StatusOK, "Imported/blocked.txt")
+}
 
 func TestSearchAndSortTrash(t *testing.T) {
 	workspace, mux := testLibrary(t)

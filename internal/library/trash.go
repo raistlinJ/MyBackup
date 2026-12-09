@@ -9,13 +9,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"path"
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"mybackup/internal/storage"
@@ -85,15 +88,7 @@ func (h *handler) trashFiles(w http.ResponseWriter, r *http.Request) {
 	if r.Context().Err() != nil {
 		return
 	}
-	result := trashResult{Moved: entries[:moved]}
-	if err != nil {
-		if moved == 0 {
-			fileError(w, err)
-			return
-		}
-		result.Error = "Some items could not be moved. Refresh the folder before trying again."
-	}
-	jsonResponse(w, result)
+	writeTrashMoveResult(w, entries, moved, err)
 }
 
 func newTrashEntry(name string, info fs.FileInfo, at time.Time) (trashEntry, error) {
@@ -175,11 +170,11 @@ func (h *handler) trashDuplicates(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, http.StatusConflict, "A selected file no longer matches the scan. Scan again before removing copies.")
 		return
 	}
-	if _, err := moveToTrash(r.Context(), workspace, entries); err != nil {
-		errorJSON(w, http.StatusInternalServerError, "The move could not finish. Check Trash for any copies already moved.")
+	moved, err := moveToTrash(r.Context(), workspace, entries)
+	if r.Context().Err() != nil {
 		return
 	}
-	jsonResponse(w, trashResult{Moved: entries})
+	writeTrashMoveResult(w, entries, moved, err)
 }
 
 func verifyRemovals(ctx context.Context, root *os.Root, groups []removalGroup) ([]trashEntry, error) {
@@ -216,10 +211,12 @@ func verifyRemovals(ctx context.Context, root *os.Root, groups []removalGroup) (
 
 func trashDirectory(id string) string { return "trash/" + id }
 
+var errPrepareTrash = errors.New("prepare Trash")
+
 func moveToTrash(ctx context.Context, workspace *storage.Workspace, entries []trashEntry) (int, error) {
 	root := workspace.Root
 	if err := checkFolder(root, "trash"); err != nil {
-		return 0, err
+		return 0, fmt.Errorf("%w: %w", errPrepareTrash, err)
 	}
 	staged, moved := 0, 0
 	// Each record is written before the rename. An interrupted batch still leaves recoverable records.
@@ -237,11 +234,11 @@ func moveToTrash(ctx context.Context, workspace *storage.Workspace, entries []tr
 		}
 		directory := trashDirectory(item.ID)
 		if err := root.Mkdir(directory, 0700); err != nil {
-			return 0, err
+			return 0, fmt.Errorf("%w: %w", errPrepareTrash, err)
 		}
 		staged++
 		if err := writeTrashRecord(root, directory, item); err != nil {
-			return 0, err
+			return 0, fmt.Errorf("%w: %w", errPrepareTrash, err)
 		}
 	}
 	for _, item := range entries {
@@ -258,6 +255,48 @@ func moveToTrash(ctx context.Context, workspace *storage.Workspace, entries []tr
 		moved++
 	}
 	return moved, nil
+}
+
+func writeTrashMoveResult(w http.ResponseWriter, entries []trashEntry, moved int, err error) {
+	result := trashResult{Moved: entries[:moved]}
+	if err != nil {
+		log.Printf("move to Trash stopped after %d of %d items: %v", moved, len(entries), err)
+		status, message := trashMoveProblem(err)
+		if moved == 0 {
+			errorJSON(w, status, message)
+			return
+		}
+		result.Error = message
+	}
+	jsonResponse(w, result)
+}
+
+func trashMoveProblem(err error) (int, string) {
+	switch {
+	case errors.Is(err, syscall.ENOSPC), errors.Is(err, syscall.EDQUOT):
+		return http.StatusInsufficientStorage, "Trash storage is full or has reached its quota."
+	case errors.Is(err, syscall.EROFS):
+		return http.StatusForbidden, "The item or Trash is on read-only storage."
+	case errors.Is(err, syscall.EXDEV):
+		return http.StatusConflict, "The item and Trash are on different mounts. Keep the Files and Trash directories on the same mount to move items."
+	case errors.Is(err, fs.ErrPermission):
+		if errors.Is(err, errPrepareTrash) {
+			return http.StatusForbidden, "MyBackup needs write access to the account's Trash directory."
+		}
+		var rename *os.LinkError
+		if errors.As(err, &rename) {
+			name := strings.TrimPrefix(rename.Old, "files/")
+			return http.StatusForbidden, fmt.Sprintf("MyBackup could not move %q. Check write access to its folder and to Trash.", name)
+		}
+		return http.StatusForbidden, "MyBackup needs access to the selected item's folder and Trash."
+	case errors.Is(err, fs.ErrNotExist):
+		if errors.Is(err, errPrepareTrash) {
+			return http.StatusNotFound, "MyBackup could not find the account's Trash directory."
+		}
+		return http.StatusNotFound, "An item has moved or disappeared. Refresh the results before trying again."
+	default:
+		return http.StatusInternalServerError, "The storage operation failed while moving items to Trash. Check the MyBackup logs."
+	}
 }
 
 func writeTrashRecord(root *os.Root, directory string, item trashEntry) error {

@@ -1715,19 +1715,32 @@ function confirmCopies() {
 }
 
 async function removeCopies() {
+  const account = session;
+  const {signal} = viewRequest;
+  const scan = lastScan;
   const groups = duplicateResults.groups.map(({hash, files}) => ({
     hash,
     keep: keepers.get(hash),
     remove: files.filter((file) => selections.has(file.path)).map((file) => file.path),
   })).filter((group) => group.remove.length);
   const result = await api('/api/duplicates/trash', {method: 'POST', body: {groups}});
+  if (session !== account) return;
+  const summary = `${plural((result.moved || []).length, 'file')} moved to Trash.`;
+  if (signal.aborted) {
+    showToast(result.error ? `${summary} ${result.error}` : summary);
+    return;
+  }
   dialog.close();
   duplicateResults = undefined;
   selections.clear();
   renderDuplicateResults();
-  showToast(`${plural((result.moved || []).length, 'file')} moved to Trash.`);
+  showToast(summary);
   const form = el('#scan-form');
-  await submit(form, () => scanDuplicates(lastScan, viewRequest.signal));
+  await submit(form, () => scanDuplicates(scan, signal));
+  if (result.error && !signal.aborted) {
+    const scanError = form.querySelector('.form-error');
+    errorIn(form, scanError.hidden ? result.error : `${result.error} ${scanError.textContent}`);
+  }
 }
 
 async function trashView(signal) {

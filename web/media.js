@@ -136,10 +136,17 @@ function mountMediaTimeline(container, path, kind, result, reload) {
     years.get(year).push(month);
   }
   container.innerHTML = `<div class="media-layout">
-    <label class="media-month-jump">Jump to month
-      <select>${[...years].map(([year, yearMonths]) => `<optgroup label="${year}">${yearMonths.map((month) =>
-        `<option value="${month.month}">${escape(month.label)}</option>`).join('')}</optgroup>`).join('')}</select>
-    </label>
+    <div class="media-month-jump">
+      <span>Jump to month</span>
+      <button type="button" class="button secondary" data-menu-target="media-month-options" aria-label="Jump to month"
+        aria-describedby="media-month-current" aria-controls="action-menu" aria-expanded="false">
+        <span id="media-month-current">${escape(months[0].label)}</span>${icon('chevron')}
+      </button>
+      <nav id="media-month-options" aria-label="Months by year">${[...years].map(([year, yearMonths]) => `<div>
+        <h3>${year}</h3>
+        ${yearMonths.map((month) => `<button type="button" class="button plain" data-jump-month="${month.month}">${escape(month.label)}</button>`).join('')}
+      </div>`).join('')}</nav>
+    </div>
     <div class="media-months">${months.map((month) => `<section class="media-month" data-month="${month.month}" aria-labelledby="month-${month.month}">
       <header class="media-month-heading"><label class="share-select"><input type="checkbox" data-select-month="${month.month}" aria-label="Select all in ${escape(month.label)}"></label>
         <h2 id="month-${month.month}">${escape(month.label)}</h2><span class="quiet">${plural(month.count, 'item')}</span></header>
@@ -153,7 +160,9 @@ function mountMediaTimeline(container, path, kind, result, reload) {
 
   mountMediaDragSelection(container, signal);
   const mobileTimeline = container.querySelector('.media-month-jump');
-  const monthSelect = mobileTimeline.querySelector('select');
+  const monthButton = mobileTimeline.querySelector('[data-menu-target]');
+  const monthLabel = monthButton.querySelector('#media-month-current');
+  const mobileMonths = mobileTimeline.querySelectorAll('[data-jump-month]');
   const timeline = container.querySelector('.media-timeline');
   const timelineEntries = timeline.querySelector('.media-timeline-entries');
   const monthNodes = container.querySelectorAll('.media-month');
@@ -183,6 +192,7 @@ function mountMediaTimeline(container, path, kind, result, reload) {
   for (const [index, month] of months.entries()) {
     month.node = monthNodes[index];
     month.jump = timelineMonths[index];
+    month.mobileJump = mobileMonths[index];
     month.checkbox = month.node.querySelector('[data-select-month]');
     month.selectedPaths = new Set();
     month.chunks = [];
@@ -412,8 +422,10 @@ function mountMediaTimeline(container, path, kind, result, reload) {
   function setActive(month) {
     if (activeMonth === month) return;
     activeMonth?.jump.removeAttribute('aria-current');
+    activeMonth?.mobileJump.removeAttribute('aria-current');
     activeMonth = month;
-    monthSelect.value = month.month;
+    monthLabel.textContent = month.label;
+    month.mobileJump.setAttribute('aria-current', 'date');
     month.jump.setAttribute('aria-current', 'date');
     activeYear?.classList.remove('active-year');
     activeYear = timelineYears.get(month.month.slice(0, 4));
@@ -444,7 +456,12 @@ function mountMediaTimeline(container, path, kind, result, reload) {
     if (!jump) return;
     jumpTo(jump.dataset.month ? months[byMonth.get(jump.dataset.month)] : years.get(jump.dataset.year)[0]);
   }, {signal});
-  monthSelect.addEventListener('change', () => jumpTo(months[byMonth.get(monthSelect.value)]), {signal});
+  mobileTimeline.addEventListener('click', (event) => {
+    const option = event.target.closest('[data-jump-month]');
+    if (!option) return;
+    closeActionMenu(true);
+    jumpTo(months[byMonth.get(option.dataset.jumpMonth)]);
+  }, {signal});
   window.addEventListener('scroll', trackScroll, {signal, passive: true});
   window.addEventListener('resize', trackScroll, {signal});
 
@@ -480,6 +497,7 @@ function mountMediaTimeline(container, path, kind, result, reload) {
       setActive(monthAtTop());
     },
     dispose() {
+      if (activeMenu?.trigger === monthButton) closeActionMenu();
       controller.abort();
       observer.disconnect();
       cancelAnimationFrame(scrollFrame);

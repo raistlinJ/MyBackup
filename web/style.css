@@ -634,8 +634,14 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
   body:has(.file-search-dialog[open], .workspace-drawer[open]) { overflow: hidden; }
   .toast { top: calc(var(--mobile-header-height) + 8px); bottom: auto; max-width: calc(100% - 36px); overflow-wrap: anywhere; pointer-events: none; }
   .media-layout { --media-jump-height: 56px; display: block; }
-  .media-month-jump { position: sticky; top: var(--mobile-header-height, 56px); z-index: 1; display: flex; align-items: center; gap: 10px; padding-block: 6px; margin-bottom: 8px; background: var(--canvas); }
-  .media-month-jump select { flex: 1; min-width: 0; min-height: 44px; margin-top: 0; font-size: 1rem; text-overflow: ellipsis; }
+  .media-month-jump { position: sticky; top: var(--mobile-header-height, 56px); z-index: 4; display: flex; align-items: center; gap: 10px; padding-block: 6px; margin-bottom: 8px; background: var(--canvas); }
+  .media-month-jump > .button { flex: 1; min-width: 0; justify-content: space-between; font-size: 1rem; }
+  #media-month-current { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .media-month-jump > .button svg { transform: rotate(90deg); }
+  .media-month-jump > #media-month-options { display: none; }
+  #media-month-options h3 { padding: 7px 10px 3px; color: var(--muted); font-size: .8rem; }
+  #media-month-options .button { width: 100%; }
+  #media-month-options .button[aria-current="date"] { color: var(--green-dark); background: var(--green-soft); }
   .media-month { scroll-margin-top: calc(var(--mobile-header-height, 56px) + var(--media-jump-height) + 8px); }
   .media-month:not(:first-child):last-child { min-height: calc(100dvh - var(--mobile-header-height, 56px) - var(--media-jump-height) - 8px); }
   .media-timeline { display: none; }

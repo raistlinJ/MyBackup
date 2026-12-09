@@ -260,7 +260,9 @@ function toggleActionMenu(trigger) {
   actionMenu.hidden = false;
   actionMenu.scrollTop = 0;
   positionActionMenu();
-  actionMenu.querySelector('button:not(:disabled), a[href]')?.focus({preventScroll: true});
+  const current = actionMenu.querySelector('[aria-current="date"]');
+  if (current) actionMenu.scrollTop = current.offsetTop - (actionMenu.clientHeight - current.offsetHeight) / 2;
+  (current || actionMenu.querySelector('button:not(:disabled), a[href]'))?.focus({preventScroll: true});
 }
 
 function positionActionMenu() {

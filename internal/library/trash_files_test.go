@@ -17,6 +17,31 @@ import (
 	"time"
 )
 
+func TestDuplicateTrashReportsPathLimit(t *testing.T) {
+	_, mux := testLibrary(t)
+	copies := make([]string, duplicateTrashPathLimit)
+	for index := range copies {
+		copies[index] = fmt.Sprintf("copy-%d.txt", index)
+	}
+	group := removalGroup{
+		Hash:   strings.Repeat("0", 64),
+		Keep:   "keeper.txt",
+		Remove: copies[:len(copies)-1],
+	}
+	if problem := duplicateRemovalProblem([]removalGroup{group}); problem != "" {
+		t.Fatalf("a group at the limit should be valid: %s", problem)
+	}
+	group.Remove = copies
+	body, err := json.Marshal(map[string][]removalGroup{"groups": {group}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := request(t, mux, "POST", "/api/duplicates/trash", string(body), http.StatusBadRequest)
+	if !strings.Contains(response.Body.String(), "including the files to keep") {
+		t.Fatalf("expected a path limit error: %s", response.Body)
+	}
+}
+
 func TestDuplicateTrashPermissionErrors(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("directory write permissions must be tested as an unprivileged user")

@@ -1711,35 +1711,105 @@ function confirm(title, message, action, value, danger = false) {
 }
 
 function confirmCopies() {
-  confirm('Move to Trash', `Move ${plural(selections.size, 'file')} to Trash? You can restore them until you delete them from Trash.`, 'copies', '');
+  const groups = duplicateResults.groups.map(({hash, files}) => {
+    const keep = keepers.get(hash);
+    const remove = files.filter((file) => file.path !== keep && selections.has(file.path)).map((file) => file.path);
+    return {hash, keep, remove};
+  }).filter((group) => group.remove.length);
+  const count = groups.reduce((total, group) => total + group.remove.length, 0);
+  if (!count) return;
+  confirm('Move to Trash', `Move ${plural(count, 'file')} to Trash? You can restore them until you delete them from Trash.`, 'copies', '');
+  const form = el('#confirm-form');
+  form.duplicateSelection = {groups, count};
+  form.insertAdjacentHTML('afterbegin', '<p class="quiet" role="status" hidden></p>');
 }
 
-async function removeCopies() {
+function* duplicateTrashBatches(groups) {
+  // The move API limits both the number of paths (including keepers) and the JSON body.
+  const pathLimit = 2000;
+  const bodyLimit = 1 << 20;
+  const encoder = new TextEncoder();
+  const bytes = (value) => encoder.encode(JSON.stringify(value)).length;
+  const emptyBody = bytes({groups: []});
+  let batch = [];
+  let pathsUsed = 0;
+  let bodyUsed = emptyBody;
+  for (const {hash, keep, remove} of groups) {
+    const groupBytes = bytes({hash, keep, remove: []});
+    let group;
+    for (const name of remove) {
+      const pathBytes = bytes(name);
+      if (emptyBody + groupBytes + pathBytes > bodyLimit) throw new Error('A file path is too long to include in a move request.');
+      const addedPaths = group ? 1 : 2;
+      const addedBytes = pathBytes + (group ? 1 : groupBytes + (batch.length ? 1 : 0));
+      if (pathsUsed + addedPaths > pathLimit || bodyUsed + addedBytes > bodyLimit) {
+        yield batch;
+        batch = [];
+        pathsUsed = 0;
+        bodyUsed = emptyBody;
+        group = undefined;
+      }
+      if (!group) {
+        if (batch.length) bodyUsed++;
+        group = {hash, keep, remove: []};
+        batch.push(group);
+        pathsUsed++;
+        bodyUsed += groupBytes;
+      } else {
+        bodyUsed++;
+      }
+      group.remove.push(name);
+      pathsUsed++;
+      bodyUsed += pathBytes;
+    }
+  }
+  if (batch.length) yield batch;
+}
+
+async function removeCopies(confirmForm) {
   const account = session;
   const {signal} = viewRequest;
   const scan = lastScan;
-  const groups = duplicateResults.groups.map(({hash, files}) => ({
-    hash,
-    keep: keepers.get(hash),
-    remove: files.filter((file) => selections.has(file.path)).map((file) => file.path),
-  })).filter((group) => group.remove.length);
-  const result = await api('/api/duplicates/trash', {method: 'POST', body: {groups}});
+  const {groups, count} = confirmForm.duplicateSelection;
+  const progress = confirmForm.querySelector('[role="status"]');
+  let moved = 0;
+  let errorMessage = '';
+  progress.hidden = false;
+  try {
+    for (const batch of duplicateTrashBatches(groups)) {
+      if (session !== account || signal.aborted || !confirmForm.isConnected || !dialog.open) break;
+      progress.textContent = `${numberFormat.format(moved)} of ${plural(count, 'selected file')} moved to Trash.`;
+      const result = await api('/api/duplicates/trash', {method: 'POST', body: {groups: batch}});
+      moved += result.moved.length;
+      if (result.error) {
+        errorMessage = result.error;
+        break;
+      }
+    }
+  } catch (error) {
+    if (!moved && confirmForm.isConnected && dialog.open) throw error;
+    errorMessage = error.message;
+  }
   if (session !== account) return;
-  const summary = `${plural((result.moved || []).length, 'file')} moved to Trash.`;
-  if (signal.aborted) {
-    showToast(result.error ? `${summary} ${result.error}` : summary);
+  if (!moved) {
+    if (errorMessage) showToast(errorMessage);
     return;
   }
-  dialog.close();
+  const summary = `${plural(moved, 'file')} moved to Trash.`;
+  if (signal.aborted) {
+    showToast(errorMessage ? `${summary} ${errorMessage}` : summary);
+    return;
+  }
+  if (confirmForm.isConnected && dialog.open) dialog.close();
   duplicateResults = undefined;
   selections.clear();
   renderDuplicateResults();
   showToast(summary);
   const form = el('#scan-form');
   await submit(form, () => scanDuplicates(scan, signal));
-  if (result.error && !signal.aborted) {
+  if (errorMessage && !signal.aborted) {
     const scanError = form.querySelector('.form-error');
-    errorIn(form, scanError.hidden ? result.error : `${result.error} ${scanError.textContent}`);
+    errorIn(form, scanError.hidden ? errorMessage : `${errorMessage} ${scanError.textContent}`);
   }
 }
 
@@ -2089,7 +2159,7 @@ const actions = {
 };
 
 const confirmations = {
-  copies: removeCopies,
+  copies: (_, form) => removeCopies(form),
   'files-trash': moveFilesToTrash,
   'revoke-share': revokeShare,
   'remove-shared-folder': removeSharedFolder,

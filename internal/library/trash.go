@@ -110,23 +110,29 @@ type removalGroup struct {
 	Remove []string `json:"remove"`
 }
 
-func validRemovals(groups []removalGroup) bool {
+const duplicateTrashPathLimit = 2000
+
+func duplicateRemovalProblem(groups []removalGroup) string {
+	const invalid = "Select one file to keep and at least one unique copy to move."
 	if len(groups) == 0 {
-		return false
+		return invalid
 	}
 	paths := make(map[string]bool)
 	for _, group := range groups {
 		if len(group.Hash) != 64 || !isHex(group.Hash) || len(group.Remove) == 0 {
-			return false
+			return invalid
 		}
 		for _, name := range append([]string{group.Keep}, group.Remove...) {
-			if _, valid := relativePath(name, false); !valid || paths[name] || len(paths) >= 2000 {
-				return false
+			if _, valid := relativePath(name, false); !valid || paths[name] {
+				return invalid
+			}
+			if len(paths) >= duplicateTrashPathLimit {
+				return fmt.Sprintf("A move request can include up to %d paths, including the files to keep. Split this selection into smaller batches.", duplicateTrashPathLimit)
 			}
 			paths[name] = true
 		}
 	}
-	return true
+	return ""
 }
 
 func isHex(value string) bool {
@@ -146,8 +152,8 @@ func (h *handler) trashDuplicates(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &request) {
 		return
 	}
-	if !validRemovals(request.Groups) {
-		errorJSON(w, http.StatusBadRequest, "Select one file to keep and at least one unique copy to move.")
+	if problem := duplicateRemovalProblem(request.Groups); problem != "" {
+		errorJSON(w, http.StatusBadRequest, problem)
 		return
 	}
 	workspace.Mu.Lock()

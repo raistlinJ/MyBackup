@@ -212,6 +212,7 @@ h3 { font-size: 1.02rem; }
 .file-select-name .share-select { margin-inline-start: -7px; }
 .file-controls { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: start; margin-bottom: 15px; }
 .file-filter { width: min(100%, 520px); }
+.file-filter-label { display: none; }
 .file-filter .row { gap: 6px 10px; }
 .file-filter input[type="search"] { flex: 1 1 155px; width: 0; min-height: 36px; }
 .file-filter [aria-invalid="true"] { border-color: var(--danger); }
@@ -519,15 +520,25 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
   .dialog-body { padding: 0 13px 13px; }
   .dialog.action-sheet {
     position: fixed;
-    inset: auto 0 0;
+    inset: auto 0 var(--sheet-bottom, 0px);
     width: min(100%, 520px);
+    max-height: calc(min(100dvh, var(--sheet-viewport-height, 100dvh)) - max(12px, env(safe-area-inset-top)));
     margin: 0 auto;
     border-radius: 18px 18px 0 0;
+    overflow-y: auto;
+    scroll-padding-top: 64px;
   }
   .action-sheet .dialog-body { padding-bottom: max(13px, env(safe-area-inset-bottom)); }
   .sheet-body :is(.page-more-actions, .selection-actions, .filter-group, .file-controls) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin: 0; }
   .sheet-body :is(.page-more-actions, .selection-actions, .filter-group) > .button { justify-content: flex-start; min-height: 48px; text-align: start; }
-  .sheet-body .file-sort-choice { display: inline-flex; min-width: 0; }
+  .sheet-body .file-controls { gap: 16px; }
+  .sheet-body .file-filter { width: 100%; }
+  .sheet-body .file-filter .row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 8px; }
+  .sheet-body .file-filter :is(.file-filter-label, input[type="search"], .choose-label, button:only-of-type) { grid-column: 1 / -1; }
+  .sheet-body .file-filter-label { display: block; }
+  .sheet-body .file-filter input[type="search"], .sheet-body .file-sort-choice select { width: 100%; min-width: 0; min-height: 44px; }
+  .sheet-body .file-filter .button { min-width: 0; text-align: center; overflow-wrap: anywhere; }
+  .sheet-body .file-sort-choice { display: grid; gap: 6px; min-width: 0; white-space: normal; }
   body:has(.action-sheet[open], .workspace-drawer[open]) { overflow: hidden; }
   .toast { top: calc(var(--mobile-header-height) + 8px); bottom: auto; max-width: calc(100% - 36px); overflow-wrap: anywhere; pointer-events: none; }
   .media-layout { --media-jump-height: 56px; display: block; }

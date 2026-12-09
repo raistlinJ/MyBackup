@@ -41,6 +41,7 @@ const workspaceNavigation = el('#workspace-navigation');
 const drawer = el('#workspace-drawer');
 const sheet = el('#action-sheet');
 const sheetBody = sheet.querySelector('.sheet-body');
+const visualViewport = window.visualViewport;
 const mobileLayout = window.matchMedia('(max-width: 680px), (pointer: coarse) and (max-height: 500px)');
 const sections = {media: 'Media', files: 'Files', duplicates: 'Duplicates', shares: 'Shares', trash: 'Trash', users: 'Users', account: 'Account'};
 const PAGE_SIZE = 60;
@@ -241,6 +242,14 @@ function openActionSheet(trigger) {
   sheetBody.append(controls);
   el('#sheet-title').textContent = trigger.dataset.sheetTitle;
   sheet.showModal();
+  fitActionSheet();
+}
+
+function fitActionSheet() {
+  if (!sheet.open || !visualViewport) return;
+  const bottom = Math.max(0, window.innerHeight - visualViewport.height - visualViewport.offsetTop);
+  sheet.style.setProperty('--sheet-bottom', `${bottom}px`);
+  sheet.style.setProperty('--sheet-viewport-height', `${visualViewport.height}px`);
 }
 
 function restoreSheetControls() {
@@ -562,7 +571,8 @@ function fileFilterControls({q, regex}, sort, order) {
   return `<div id="file-controls" class="file-controls">
     <form id="file-filter-form" class="file-filter">
       <div class="row">
-        <input type="search" name="q" value="${escape(q)}" placeholder="Filter by name" aria-label="Filter by name" maxlength="1024"
+        <label class="file-filter-label" for="file-name-filter">Filter by name</label>
+        <input type="search" id="file-name-filter" name="q" value="${escape(q)}" placeholder="Filter by name" aria-label="Filter by name" maxlength="1024"
           aria-describedby="file-filter-error" autocomplete="off" autocapitalize="off" spellcheck="false">
         <label class="choose-label" title="Use a regular expression"><input type="checkbox" name="regex" value="1"${regex ? ' checked' : ''}>Regex</label>
         <button type="submit" class="button secondary small">Filter</button>
@@ -1900,6 +1910,8 @@ drawer.addEventListener('close', () => {
 sheet.addEventListener('close', () => {
   if (!sheet.open) restoreSheetControls();
 });
+visualViewport?.addEventListener('resize', fitActionSheet);
+visualViewport?.addEventListener('scroll', fitActionSheet);
 mobileLayout.addEventListener('change', ({matches}) => {
   updateFileSelection();
   if (matches) return;

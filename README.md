@@ -131,12 +131,13 @@ While previewing an image, use **Previous image** and **Next image** or the left
 
 ### Store all Docker data in a host directory
 
-Set `MYBACKUP_DATA_HOST_DIR=./data` in `.env` to bind-mount a project subdirectory at `/data`. You can also use an absolute path. Create the directory first and grant the container user access. On Linux with standard Docker user mapping, prepare a new directory with `sudo install -d -m 0700 -o 10001 -g 10001 ./data`.
+Set `MYBACKUP_DATA_HOST_DIR=./data` in `.env` to bind-mount a project subdirectory at `/data`. You can also use an absolute path. On startup, Compose creates the directory if needed. The `mybackup-init` service gives an empty directory to UID/GID `10001` with mode `0700` before MyBackup starts. Populated directories keep their existing ownership and permissions.
 
 For an existing deployment using the named volume, copy the contents while MyBackup is stopped. Use an empty destination and keep your usual Compose project name and file options. This HTTPS example copies the database, host key, and default vaults before switching the mount.
 
 ```sh
 docker compose -f compose.yaml -f compose.https.yaml stop mybackup
+MYBACKUP_DATA_HOST_DIR=./data docker compose -f compose.yaml -f compose.https.yaml run --rm mybackup-init
 MYBACKUP_DATA_HOST_DIR= docker compose -f compose.yaml -f compose.https.yaml run --rm --no-deps \
   --volume "$(pwd)/data:/migration" --entrypoint /bin/sh mybackup -ec '
     test -f /data/accounts.json || { echo "Account database missing from source volume" >&2; exit 1; }

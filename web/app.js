@@ -1715,7 +1715,11 @@ async function trashView(signal) {
   main.innerHTML = `${header('Trash', 'Restore files and folders or delete them permanently to free space.', refresh)}<div id="items">${loading()}</div>
     <div id="trash-selection-bar" class="row spread share-selection-bar" hidden>
       <strong id="trash-selection-count" role="status"></strong>
-      <div class="row selection-actions" id="selection-actions">${button('Clear', 'clear-trash-selection', {appearance: 'plain small', disabled: true})}${button('Delete permanently', 'purge-selected-trash', {appearance: 'danger-text small', glyph: 'trash', disabled: true})}</div>
+      <div class="row selection-actions" id="selection-actions">
+        ${button('Restore', 'restore-selected-trash', {appearance: 'secondary small', glyph: 'refresh', disabled: true})}
+        ${button('Delete permanently', 'purge-selected-trash', {appearance: 'danger-text small', glyph: 'trash', disabled: true})}
+        ${button('Clear', 'clear-trash-selection', {appearance: 'plain small', disabled: true})}
+      </div>
     </div>`;
   const result = await api('/api/trash', {signal});
   if (signal.aborted) return;
@@ -1774,22 +1778,32 @@ function clearTrashSelection() {
   updateTrashSelection();
 }
 
-function confirmPurgeSelection() {
+function confirmTrashSelection(action) {
   const ids = [...trashSelection];
   if (!ids.length) return;
-  confirm('Delete permanently', `Permanently delete ${plural(ids.length, 'selected item')} and any folder contents?`, 'purge-selected-trash', '', true);
+  const restoring = action === 'restore';
+  const selected = plural(ids.length, 'selected item');
+  const message = restoring
+    ? `Restore ${selected} to ${ids.length === 1 ? 'its original location' : 'their original locations'}?`
+    : `Permanently delete ${selected} and any folder contents?`;
+  confirm(restoring ? 'Restore' : 'Delete permanently', message, `${action}-selected-trash`, '', !restoring);
   el('#confirm-form').trashIDs = ids;
 }
 
-async function purgeTrashSelection(form) {
+async function modifyTrashSelection(form, action) {
   const account = session;
   const {signal} = viewRequest;
-  const {purged, error} = await api('/api/trash', {method: 'DELETE', body: {ids: form.trashIDs}});
+  const restoring = action === 'restore';
+  const result = await api(restoring ? '/api/trash/restore' : '/api/trash', {
+    method: restoring ? 'POST' : 'DELETE',
+    body: {ids: form.trashIDs},
+  });
   if (session !== account) return;
-  for (const id of purged) trashSelection.delete(id);
+  const completed = restoring ? result.restored : result.purged;
+  for (const id of completed) trashSelection.delete(id);
   if (form.isConnected && dialog.open) dialog.close();
-  const summary = `${plural(purged.length, 'item')} deleted permanently.`;
-  showToast(error ? `${summary} ${error}` : summary);
+  const summary = `${plural(completed.length, 'item')} ${restoring ? 'restored' : 'deleted permanently'}.`;
+  showToast(result.error ? `${summary} ${result.error}` : summary);
   if (!signal.aborted) await navigate();
 }
 
@@ -1995,7 +2009,8 @@ const actions = {
   restore,
   purge,
   'clear-trash-selection': clearTrashSelection,
-  'purge-selected-trash': confirmPurgeSelection,
+  'restore-selected-trash': () => confirmTrashSelection('restore'),
+  'purge-selected-trash': () => confirmTrashSelection('purge'),
   'add-user': () => userForm(),
   'manage-user': (username) => { if (users.has(username)) userForm(users.get(username)); },
   'remove-user': removeUser,
@@ -2009,7 +2024,8 @@ const confirmations = {
   'remove-shared-folder': removeSharedFolder,
   restore: (id) => modifyTrash(id, 'restore'),
   purge: (id) => modifyTrash(id, 'purge'),
-  'purge-selected-trash': (_, form) => purgeTrashSelection(form),
+  'restore-selected-trash': (_, form) => modifyTrashSelection(form, 'restore'),
+  'purge-selected-trash': (_, form) => modifyTrashSelection(form, 'purge'),
   'remove-user': deleteUser,
 };
 

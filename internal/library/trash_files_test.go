@@ -54,6 +54,65 @@ func TestPurgeTrashSelection(t *testing.T) {
 	}
 }
 
+func TestRestoreTrashSelection(t *testing.T) {
+	workspace, mux := testLibrary(t)
+	root := workspace.Root
+	if err := root.Mkdir("files/Album", 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Album/selected.jpg", "Album/inside.jpg", "0-conflict.txt", "unselected.txt"} {
+		if err := root.WriteFile("files/"+name, []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	child := request(t, mux, "POST", "/api/files/trash", `{"path":"Album","paths":["Album/selected.jpg"]}`, http.StatusOK)
+	var childBatch trashResult
+	if err := json.Unmarshal(child.Body.Bytes(), &childBatch); err != nil || len(childBatch.Moved) != 1 {
+		t.Fatalf("unexpected child move result: %s", child.Body)
+	}
+	move := request(t, mux, "POST", "/api/files/trash", `{"paths":["Album","0-conflict.txt","unselected.txt"]}`, http.StatusOK)
+	var batch trashResult
+	if err := json.Unmarshal(move.Body.Bytes(), &batch); err != nil || len(batch.Moved) != 3 {
+		t.Fatalf("unexpected move result: %s", move.Body)
+	}
+	childID, parentID, conflictID := childBatch.Moved[0].ID, batch.Moved[0].ID, batch.Moved[1].ID
+	if err := root.WriteFile("files/0-conflict.txt", []byte("new file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const restore = "/api/trash/restore"
+	request(t, mux, "POST", restore, `{"ids":["`+childID+`","`+childID+`"]}`, http.StatusBadRequest)
+	request(t, mux, "POST", restore, `{"ids":["`+parentID+`","00000000000000000000000000000000"]}`, http.StatusNotFound)
+	if revision := workspace.Revision(); revision != 2 {
+		t.Fatalf("expected invalid selections to leave Trash unchanged, revision %d", revision)
+	}
+
+	response := request(t, mux, "POST", restore, `{"ids":["`+conflictID+`","`+childID+`","`+parentID+`"]}`, http.StatusOK)
+	var result struct {
+		Restored []string
+		Error    string
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil ||
+		!slices.Equal(result.Restored, []string{parentID, childID}) || result.Error == "" {
+		t.Fatalf("unexpected restore result: %s", response.Body)
+	}
+	for name, want := range map[string]string{
+		"Album/selected.jpg": "Album/selected.jpg", "Album/inside.jpg": "Album/inside.jpg", "0-conflict.txt": "new file",
+	} {
+		if content, err := root.ReadFile("files/" + name); err != nil || string(content) != want {
+			t.Fatalf("unexpected contents for %s: %q, %v", name, content, err)
+		}
+	}
+	for _, id := range []string{conflictID, batch.Moved[2].ID} {
+		if _, err := readTrashRecord(root, id); err != nil {
+			t.Fatalf("unrestored entry %s is missing: %v", id, err)
+		}
+	}
+	request(t, mux, "POST", restore, `{"ids":["`+conflictID+`"]}`, http.StatusConflict)
+	if revision := workspace.Revision(); revision != 3 {
+		t.Fatalf("expected one revision for the partial restore, got %d", revision)
+	}
+}
+
 func TestTrashFilesAndFolders(t *testing.T) {
 	workspace, mux := testLibrary(t)
 	root := workspace.Root

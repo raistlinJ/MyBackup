@@ -352,23 +352,39 @@ func (h *handler) trash(w http.ResponseWriter, r *http.Request) {
 	}{items, total, revision})
 }
 
-func decodeTrashID(w http.ResponseWriter, r *http.Request) (string, bool) {
+func decodeTrashSelection(w http.ResponseWriter, r *http.Request) ([]string, bool) {
 	var request struct {
-		ID string `json:"id"`
+		ID  string   `json:"id"`
+		IDs []string `json:"ids"`
 	}
 	if !decodeJSON(w, r, &request) {
-		return "", false
+		return nil, false
 	}
-	if !validTrashID(request.ID) {
-		errorJSON(w, http.StatusBadRequest, "Select a valid trash entry.")
-		return "", false
+	ids := request.IDs
+	single := request.ID != "" && ids == nil
+	if single {
+		ids = []string{request.ID}
 	}
-	return request.ID, true
+	if (request.ID != "" && request.IDs != nil) || len(ids) == 0 || len(ids) > 10000 {
+		errorJSON(w, http.StatusBadRequest, "Select 1 to 10,000 Trash entries.")
+		return nil, false
+	}
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if !validTrashID(id) || seen[id] {
+			errorJSON(w, http.StatusBadRequest, "Select unique, valid Trash entries.")
+			return nil, false
+		}
+		seen[id] = true
+	}
+	return ids, single
 }
 
 func validTrashID(id string) bool {
 	return len(id) == 32 && isHex(id)
 }
+
+var errTrashOriginalFolder = errors.New("The original folder is unavailable. Make it accessible and try again.")
 
 func (h *handler) restore(w http.ResponseWriter, r *http.Request) {
 	workspace := h.workspace(r)
@@ -376,34 +392,82 @@ func (h *handler) restore(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, http.StatusUnauthorized, "Sign in to access your files.")
 		return
 	}
-	id, ok := decodeTrashID(w, r)
-	if !ok {
+	ids, single := decodeTrashSelection(w, r)
+	if ids == nil {
 		return
 	}
 	workspace.Mu.Lock()
 	defer workspace.Mu.Unlock()
-	item, err := readTrashRecord(workspace.Root, id)
-	if err != nil {
-		fileError(w, err)
-		return
-	}
-	destination := "files/" + item.Path
-	if _, err := ensureFolder(r.Context(), workspace.Root, path.Dir(item.Path)); err != nil {
-		errorJSON(w, http.StatusConflict, "The original folder is unavailable. Make it accessible and try again.")
-		return
-	}
-	directory := trashDirectory(item.ID)
-	if err := restoreTrashItem(workspace.Root, directory, destination, item.Kind); err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			errorJSON(w, http.StatusConflict, "A file or folder already exists at the original path.")
+	items := make([]trashEntry, 0, len(ids))
+	for _, id := range ids {
+		if r.Context().Err() != nil {
 			return
 		}
-		fileError(w, err)
+		item, err := readTrashRecord(workspace.Root, id)
+		if err != nil {
+			fileError(w, err)
+			return
+		}
+		items = append(items, item)
+	}
+	// Restore a selected parent folder before a separately trashed child can recreate it.
+	sort.SliceStable(items, func(i, j int) bool {
+		return strings.Count(items[i].Path, "/") < strings.Count(items[j].Path, "/")
+	})
+	restored := make([]string, 0, len(items))
+	defer func() {
+		if len(restored) > 0 {
+			workspace.MarkChanged()
+		}
+	}()
+	var firstError error
+	for _, item := range items {
+		if r.Context().Err() != nil {
+			return
+		}
+		if err := restoreTrashEntry(r.Context(), workspace.Root, item); err != nil {
+			if firstError == nil {
+				firstError = err
+			}
+			continue
+		}
+		restored = append(restored, item.ID)
+	}
+	if len(restored) == 0 {
+		switch {
+		case errors.Is(firstError, errTrashOriginalFolder):
+			errorJSON(w, http.StatusConflict, errTrashOriginalFolder.Error())
+		case errors.Is(firstError, fs.ErrExist):
+			errorJSON(w, http.StatusConflict, "A file or folder already exists at the original path.")
+		default:
+			fileError(w, firstError)
+		}
 		return
 	}
-	_ = workspace.Root.RemoveAll(directory)
-	workspace.MarkChanged()
-	w.WriteHeader(http.StatusNoContent)
+	if single {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	var message string
+	if firstError != nil {
+		message = "Some items could not be restored and remain in Trash."
+	}
+	jsonResponse(w, struct {
+		Restored []string `json:"restored"`
+		Error    string   `json:"error,omitempty"`
+	}{restored, message})
+}
+
+func restoreTrashEntry(ctx context.Context, root *os.Root, item trashEntry) error {
+	if _, err := ensureFolder(ctx, root, path.Dir(item.Path)); err != nil {
+		return errTrashOriginalFolder
+	}
+	directory := trashDirectory(item.ID)
+	if err := restoreTrashItem(root, directory, "files/"+item.Path, item.Kind); err != nil {
+		return err
+	}
+	_ = root.RemoveAll(directory)
+	return nil
 }
 
 func restoreTrashItem(root *os.Root, directory, destination, kind string) error {
@@ -450,31 +514,10 @@ func (h *handler) purge(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, http.StatusUnauthorized, "Sign in to access your files.")
 		return
 	}
-	var request struct {
-		ID  string   `json:"id"`
-		IDs []string `json:"ids"`
-	}
-	if !decodeJSON(w, r, &request) {
+	ids, single := decodeTrashSelection(w, r)
+	if ids == nil {
 		return
 	}
-	ids := request.IDs
-	single := request.ID != "" && ids == nil
-	if single {
-		ids = []string{request.ID}
-	}
-	if (request.ID != "" && request.IDs != nil) || len(ids) == 0 || len(ids) > 10000 {
-		errorJSON(w, http.StatusBadRequest, "Select 1 to 10,000 Trash entries.")
-		return
-	}
-	seen := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		if !validTrashID(id) || seen[id] {
-			errorJSON(w, http.StatusBadRequest, "Select unique, valid Trash entries.")
-			return
-		}
-		seen[id] = true
-	}
-
 	workspace.Mu.Lock()
 	defer workspace.Mu.Unlock()
 	purged := make([]string, 0, len(ids))

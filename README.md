@@ -23,7 +23,7 @@ From the directory where you'll run MyBackup, create a private `.env` file from 
 (umask 077; cp .env.example .env)
 ```
 
-Edit `.env` and set `MYBACKUP_ADMIN_PASSWORD` to a password of at least 12 characters for the first administrator. Single quotes preserve literal dollar signs, hash signs, and spaces in a password. `MYBACKUP_ADMIN_USER` defaults to `admin`.
+Edit `.env` and set `MYBACKUP_ADMIN_PASSWORD` to a password of at least 12 characters and at most 72 bytes for the first administrator. Single quotes preserve literal dollar signs, hash signs, and spaces in a password. `MYBACKUP_ADMIN_USER` defaults to `admin`.
 
 Docker Compose, `go run .`, and the standalone binary read `.env` in the working directory. Exported environment variables take precedence. The example groups settings by where they apply. Git ignores `.env`.
 
@@ -56,7 +56,9 @@ Create `nginx/ssl/` and place `fullchain.pem` and `privkey.pem` there. Compose b
 docker compose -f compose.yaml -f compose.https.yaml up -d --build
 ```
 
-Open `https://localhost` for the default loopback binding with a certificate for `localhost`. Set `MYBACKUP_HTTPS_BIND=0.0.0.0` to listen on all IPv4 interfaces and `MYBACKUP_HTTPS_PORT` to change the default port `443`. Include `-f compose.vaults.yaml` as well if you use a host-backed vault, and keep the same Compose flags for subsequent commands. After renewing the PEM files, reload them with `docker compose -f compose.yaml -f compose.https.yaml exec nginx nginx -s reload`.
+Open `https://localhost` for the default loopback binding with a certificate for `localhost`. For remote access, open the hostname on your certificate and set `MYBACKUP_HTTPS_BIND` to a reachable host address, or `0.0.0.0` for all IPv4 interfaces. Use `MYBACKUP_HTTPS_PORT` to change the default port `443`. Remote SFTP uses its own `MYBACKUP_SFTP_BIND` and `MYBACKUP_SFTP_PORT` settings.
+
+Include `-f compose.vaults.yaml` if you mount the vaults separately, and keep the same Compose flags for subsequent commands. After renewing the PEM files, reload them with `docker compose -f compose.yaml -f compose.https.yaml exec nginx nginx -s reload`.
 
 For a local test, create a self-signed certificate with `localhost` and `127.0.0.1` in its SANs, then use the certificate to verify the HTTPS endpoint.
 
@@ -94,7 +96,7 @@ For a local run on a different web port, set `MYBACKUP_HTTP_ADDR=127.0.0.1:8081`
 
 ## Get started
 
-1. Open [http://127.0.0.1:8080](http://127.0.0.1:8080) and sign in as `admin`.
+1. Open MyBackup at [http://127.0.0.1:8080](http://127.0.0.1:8080) or at your configured HTTPS address. Sign in with the administrator account from `.env`.
 2. Open **Users** to create a separate account for each person. Users can change their own password and add SSH public keys under **Account**.
 3. Open **SFTP connection** for the host, port, and server key fingerprint. Verify the fingerprint before trusting the connection in your SFTP client.
 4. Open **Files** and browse to the destination. Choose **New folder** to create an empty folder, or **Upload files** or **Upload folder** to copy items from your device. Browser uploads accept up to 2 GiB per file and skip existing filenames. For a folder backup that includes empty directories, use SFTP.
@@ -107,7 +109,7 @@ At the `sftp>` prompt, run `put -pR /path/to/Photos` to upload a directory and p
 
 SFTP and the web client use the same files on disk. While **Media** or **Files** is visible, the browser checks for SFTP changes every few seconds and looks for edits made directly on the host roughly every 30 seconds.
 
-Opening **Files** or **Media** reads the current contents of your vault, including changes made while MyBackup was stopped. Returning to the browser view rechecks the listing, and **Refresh** checks it on demand. To bring in existing files on a first run, create the account and upload over SFTP or copy the files into that account's `files/` directory with permissions that let MyBackup read them.
+Opening **Files** or **Media** reads the current contents of your vault, including changes made while MyBackup was stopped. Returning to the browser view rechecks the listing, and **Refresh** checks it on demand. To bring in existing files, create the account and upload over SFTP or copy files directly into that account's `files/` directory. Host imports must give MyBackup access to the files and write access to their parent directories. See [Repair permissions on host-mounted data](#repair-permissions-on-host-mounted-data).
 
 In **Files**, click **Name**, **Modified**, or **Size** to sort the current folder. Click the same heading again to reverse the order. Filename search covers all pages and ignores case by default. Select **Regex** to match a regular expression. Use `(?i)` to ignore case in a regex, as in `(?i)\.(jpg|heic)$`.
 
@@ -115,13 +117,13 @@ Tap a filename to open its preview. Supported media plays in the browser, and co
 
 Use the checkbox to the left of **Name** to select every file and folder in the current listing, including items on other pages. The selection bar offers **Download**, **Move to Trash**, and **Share selected**. One file downloads in its original format. A folder or multiple items download as one ZIP streamed by the server. When you search, **Download** and **Move to Trash** apply to selected matches. **Move to Trash** asks for confirmation. Open **Trash** to restore items or delete them permanently.
 
-On mobile, tap **Select** to enter selection mode. The **⋯** button opens a dropdown beside the selection count. While browsing **Files**, the **⋯** beside the folder path opens folder actions, and the search bar stays at the bottom.
+On phones, the navigation button opens a left drawer with all sections and SFTP connection details. In **Files**, **Media**, or **Trash**, tap **Select** to show checkboxes. Tap **⋯** beside the selection count for actions or **Cancel** to clear the selection and return to browsing. While browsing **Files**, the **⋯** beside the folder path opens folder actions. Tap the bottom search bar to see your last seven searches or run a new one with the optional **Regex** toggle.
 
 In **Trash**, search by filename with optional **Regex** and sort by **Name**, **Moved to Trash**, or **Size**. Select individual items or use the checkbox next to **Name** to select every match, then choose **Restore** or **Delete permanently**. On mobile, tap **Select** and open the ellipsis for bulk actions. Restoring returns items to their original locations. If a location is occupied, the item stays in Trash. Swipe left on a Trash row to reveal **Restore**, or swipe right to open the permanent-delete confirmation for that item.
 
 Use **Upload media** in **Media** to file photos, videos, and audio in `Photos/<month-year>`, such as `Photos/December-2026`. The server uses the upload date in UTC and creates the folder as needed. Existing filenames in that folder are skipped.
 
-**Media** groups photos and videos by capture month, newest first. Scroll through the gallery or select a year or month on the right to jump there. Month headings appear while thumbnail tiles load as you approach them.
+**Media** groups photos, videos, and audio by capture month, newest first. Scroll through the gallery, use the timeline on desktop, or tap **Jump to month** on mobile. The mobile dropdown opens beside the picker and highlights the current month. Month headings appear while thumbnail tiles load as you approach them.
 
 When a file has a capture date, the gallery uses it even if the file was uploaded later. If the capture date includes a time zone, MyBackup uses that calendar month. Dates without a time zone use UTC. Files without a readable capture date use the date they were added to the vault when the filesystem records it, with file timestamps as a fallback.
 
@@ -149,8 +151,6 @@ MYBACKUP_DATA_HOST_DIR= docker compose -f compose.yaml -f compose.https.yaml run
 
 After the copy succeeds, set `MYBACKUP_DATA_HOST_DIR=./data` and run `docker compose -f compose.yaml -f compose.https.yaml up -d`. Compose recreates the service container with the new mount. The copied database preserves all accounts and passwords. The original volume remains available for recovery.
 
-If MyBackup reports `open /data/.server.lock: permission denied`, check the ownership of the directory in `MYBACKUP_DATA_HOST_DIR` and any files already in it. For Linux Docker with standard user mapping, stop MyBackup, run `sudo chown -hR 10001:10001 ./data` on the dedicated data directory, and start the service again. Substitute your configured path for `./data`. This updates ownership in place and preserves the existing database, vaults, and SSH host key.
-
 ### Store only the vaults in a host directory
 
 MyBackup creates a private `<username>--<id>` directory when you create an account. It contains `files/`, which is the root of that user's SFTP session and web library, and `trash/` for items moved to Trash. The default base directory is `vaults/` inside `MYBACKUP_DATA`.
@@ -174,6 +174,21 @@ docker compose -f compose.yaml -f compose.vaults.yaml run --rm --no-deps \
   -c 'set -e; test -z "$(ls -A /vaults)"; if [ -d /data/vaults ]; then cp -a /data/vaults/. /vaults/; fi'
 ```
 
+### Repair permissions on host-mounted data
+
+On Linux with standard Docker user mapping, MyBackup runs as UID/GID `10001:10001`. If startup fails with `open /data/.server.lock: permission denied`, use the directory in `MYBACKUP_DATA_HOST_DIR` as `data_dir`. If duplicate scans succeed but moving imported copies to Trash fails, use the affected user's imported folder. The move needs write access to both the copy's parent directory and the account's `trash/` directory.
+
+```sh
+data_dir='./data'
+
+docker compose -f compose.yaml -f compose.https.yaml stop mybackup
+sudo chown -hR 10001:10001 -- "$data_dir"
+sudo chmod -R u+rwX -- "$data_dir"
+docker compose -f compose.yaml -f compose.https.yaml up -d
+```
+
+Use the same Compose files you normally use to start MyBackup. If you use `compose.vaults.yaml`, imported files are under `MYBACKUP_VAULTS_HOST_DIR`. The repair gives MyBackup read and write access to files and traversal access to directories while preserving accounts and file contents. After repairing an import, scan again before moving duplicates.
+
 ## Review duplicates
 
 1. Choose **Duplicates** and scan all files in your account, a folder and its subfolders, or an inclusive date range based on modification time in UTC.
@@ -182,7 +197,7 @@ docker compose -f compose.yaml -f compose.vaults.yaml run --rm --no-deps \
 
 If the browser detects SFTP changes while you review results, it prompts you to scan again and keeps your current selections.
 
-Moving a copy requires write access to its parent folder and the account's `trash/` directory. For files copied directly into a Docker vault, check that those directories are writable by the container user (UID/GID `10001` with standard Docker user mapping). If a batch stops partway through, MyBackup reports the moved count and rescans the remaining files.
+If a batch stops partway through, MyBackup reports the moved count and rescans the remaining files. For errors involving host imports, see [Repair permissions on host-mounted data](#repair-permissions-on-host-mounted-data).
 
 ## Share a file or folder once
 
@@ -225,8 +240,6 @@ Both listeners default to loopback. For network access, expose the SFTP listener
 | `MYBACKUP_TLS_CERT`, `MYBACKUP_TLS_KEY` | Paths to a PEM certificate and key for built-in HTTPS. |
 | `MYBACKUP_SECURE_COOKIES` | Set to `1` behind an HTTPS reverse proxy. Built-in HTTPS enables secure cookies automatically. |
 | `MYBACKUP_TRUST_PROXY_HEADERS` | Set to `1` when the HTTP listener is accessible only through a reverse proxy that sets `X-Real-IP`. This preserves per-client sign-in rate limits. The Nginx override sets it automatically. |
-
-The web client adapts to phones and tablets. On phones, the menu button opens a left drawer with all sections and SFTP connection details. In **Files** or **Media**, tap **Select** to reveal checkboxes, then tap the ellipsis at the top for selection actions. Tap **Cancel** to clear the selection and return to browsing. In **Files**, tap the search bar at the bottom to scroll through your last seven searches stored in your browser. Use the **Regex** toggle next to **Search** to match a regular expression. Press **Search** or Enter to show matching items in the current folder. The folder icon opens folder actions. In **Media**, use **Jump to month** to navigate the gallery. The browser plays formats supported by your device and offers original downloads for other formats. File transfers and any recurring backup schedule run through your SFTP client or backup software.
 
 Use one MyBackup process per data directory and vault base. Store the vault base on a filesystem with enough capacity for active files and Trash. Disabling or removing an account revokes access and keeps its vault under the configured base directory. To recover the data into another account, copy it from the preserved vault as the server operator. For a recoverable copy of the server, back up `MYBACKUP_DATA`, including `accounts.json` and `ssh_host_ed25519_key`, as well as any separately configured vault directory.
 

@@ -441,6 +441,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
   .mobile-selection-header .button:last-child { justify-self: end; }
   .workspace:not(.mobile-selecting) :is(.file-table, .media-month) .share-select { display: none; }
   .workspace:not(.mobile-selecting) .media-tile:has(.share-select :checked) .media-card { outline: none; }
+  .file-row-actions :is([data-action="create-share"], [data-action="trash-file"]) { display: none; }
   .workspace.mobile-selecting .file-table tbody .actions { display: none; }
   .workspace.mobile-selecting .file-table tr:has([data-share-select]:checked) { background: var(--green-soft); }
   .workspace:not(.mobile-selecting) .file-table tr[data-file-path] {

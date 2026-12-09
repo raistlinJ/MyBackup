@@ -475,6 +475,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
   .one-time-links th.actions, .one-time-links .actions > .row { display: none; }
   .one-time-links td.actions { position: absolute; inset: 0; pointer-events: none; }
   .one-time-links .row-swipe-reveal { pointer-events: auto; }
+  .shared-folder [data-swipe-content] :is([data-action="share-folder-link"], [data-action="remove-shared-folder"]) { display: none; }
   .workspace > .sidebar { display: none; }
   .workspace-drawer {
     position: fixed;

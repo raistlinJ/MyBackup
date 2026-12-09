@@ -15,23 +15,27 @@ git clone https://github.com/raistlinJ/MyBackup.git
 cd MyBackup
 ```
 
-## Run with Docker Compose
+## Configure MyBackup
 
-Run this from the project directory in Bash or Zsh. Enter a password of at least 12 characters for the initial `admin` account.
+From the directory where you'll run MyBackup, create a private `.env` file from the example.
 
 ```sh
-(
-  printf 'Initial admin password: '
-  IFS= read -rs MYBACKUP_ADMIN_PASSWORD || exit 1
-  printf '\n'
-  export MYBACKUP_ADMIN_PASSWORD
-  docker compose up -d --build
-)
+(umask 077; cp .env.example .env)
+```
+
+Edit `.env` and set `MYBACKUP_ADMIN_PASSWORD` to a password of at least 12 characters for the first administrator. Single quotes preserve literal dollar signs, hash signs, and spaces in a password. `MYBACKUP_ADMIN_USER` defaults to `admin`.
+
+Docker Compose, `go run .`, and the standalone binary read `.env` in the working directory. Exported environment variables take precedence. The example groups settings by where they apply. Git ignores `.env`.
+
+## Run with Docker Compose
+
+```sh
+docker compose up -d --build
 ```
 
 Compose builds `mybackup:local` with FFmpeg. By default, it stores accounts, backups, Trash, and the SSH host key in the `mybackup-data` named volume. The web app is at [http://127.0.0.1:8080](http://127.0.0.1:8080). SFTP is available at `127.0.0.1:2022`.
 
-After verifying the first sign-in, run `docker compose up -d --force-recreate` without the bootstrap password in the environment to remove it from the container configuration. Later starts use `docker compose up -d`. `docker compose down` stops the service and keeps the volume.
+After verifying the first sign-in, clear `MYBACKUP_ADMIN_PASSWORD` in `.env` and unset any exported value. Recreate the service with `docker compose up -d --force-recreate mybackup` to remove the bootstrap password from the container configuration. Use the same Compose files you used to start the service. `docker compose down` stops the service and keeps the volume.
 
 | Compose setting | Default or purpose |
 | --- | --- |
@@ -39,12 +43,13 @@ After verifying the first sign-in, run `docker compose up -d --force-recreate` w
 | `MYBACKUP_HTTP_PORT`, `MYBACKUP_SFTP_PORT` | Host ports, defaulting to `8080` and `2022`. |
 | `MYBACKUP_SFTP_HOST`, `MYBACKUP_SFTP_ADVERTISED_PORT` | Optional public connection details shown in the browser. Useful behind a port forward. |
 | `MYBACKUP_SECURE_COOKIES` | Set to `1` when serving the web app through an HTTPS reverse proxy. |
+| `MYBACKUP_TRUST_PROXY_HEADERS` | Set to `1` when only a reverse proxy that sets `X-Real-IP` can reach the app's HTTP port. |
 
 ### Add HTTPS with Nginx
 
 Use the Compose HTTPS override with Docker Compose v2.24.4 or later to publish the web app through Nginx. It enables secure web and guest cookies and keeps the app's HTTP listener inside Docker. SFTP keeps its separate host port and bind address.
 
-Create `nginx/ssl/` and place `fullchain.pem` and `privkey.pem` there. Compose bind-mounts that directory read-only at `/etc/nginx/ssl` in the Nginx container. Use a certificate that covers the hostname recipients will use. If your certificates live elsewhere, set `MYBACKUP_TLS_DIR` to that directory. Existing installs can keep using `MYBACKUP_TLS_DIR=./tls`. For a fresh install, use the first-run password prompt above with the Compose command below.
+Create `nginx/ssl/` and place `fullchain.pem` and `privkey.pem` there. Compose bind-mounts that directory read-only at `/etc/nginx/ssl` in the Nginx container. Use a certificate that covers the hostname recipients will use. If your certificates live elsewhere, set `MYBACKUP_TLS_DIR` in `.env`. Existing installs can keep using `MYBACKUP_TLS_DIR=./tls`.
 
 ```sh
 docker compose -f compose.yaml -f compose.https.yaml up -d --build
@@ -70,11 +75,11 @@ curl --cacert nginx/ssl/fullchain.pem https://localhost/
 
 Use Go 1.26 or later to build the executable. It embeds the web client and runs on the target machine without Go or Node.js. Install FFmpeg and FFprobe for video thumbnails, additional image previews, and more video capture-date formats. JPEG, PNG, and GIF thumbnails also work with the built-in decoder.
 
-Before the first run, create a text file containing a password of at least 12 characters and keep it accessible only to your user. Set `MYBACKUP_ADMIN_PASSWORD_FILE` to that path or supply the password through `MYBACKUP_ADMIN_PASSWORD`. MyBackup reads the bootstrap password when it creates the account database.
+For the first run, set `MYBACKUP_ADMIN_PASSWORD` in `.env`. The standalone executable can also read the bootstrap password from a private text file via `MYBACKUP_ADMIN_PASSWORD_FILE`. MyBackup uses the bootstrap password when it creates the account database.
 
 ```sh
 CGO_ENABLED=0 go build -trimpath -o mybackup .
-MYBACKUP_ADMIN_PASSWORD_FILE=/path/to/admin-password ./mybackup
+./mybackup
 ```
 
 To build for a different machine, set `GOOS` and `GOARCH`. This example targets an ARM64 Linux server.
@@ -84,7 +89,7 @@ mkdir -p dist
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o dist/mybackup-linux-arm64 .
 ```
 
-For a local run on a different web port, set `MYBACKUP_HTTP_ADDR=127.0.0.1:8081` when starting the executable. With Compose, set `MYBACKUP_HTTP_PORT=8081`.
+For a local run on a different web port, set `MYBACKUP_HTTP_ADDR=127.0.0.1:8081` in `.env`. With Compose, set `MYBACKUP_HTTP_PORT=8081` in that file.
 
 ## Get started
 
@@ -125,17 +130,11 @@ While previewing an image, use **Previous image** and **Next image** or the left
 
 MyBackup creates a private `<username>--<id>` directory when you create an account. It contains `files/`, which is the root of that user's SFTP session and web library, and `trash/` for items moved to Trash. The default base directory is `vaults/` inside `MYBACKUP_DATA`.
 
-For a standalone deployment, set `MYBACKUP_VAULTS_DIR` to the desired base directory. The process must be able to create or write to that directory.
+For a standalone deployment, set `MYBACKUP_VAULTS_DIR` in `.env` to the desired base directory. The process must be able to create or write to that directory.
+
+For Docker Compose, create the base directory on the host and grant the container's UID and GID `10001` access. On a Linux host with standard Docker user mapping, you can run `sudo install -d -m 0700 -o 10001 -g 10001 /srv/mybackup-vaults`. With Docker Desktop on macOS, use a shared host directory such as `$HOME/MyBackupVaults`. Set `MYBACKUP_VAULTS_HOST_DIR` in `.env` and include both Compose files in your commands.
 
 ```sh
-MYBACKUP_VAULTS_DIR=/srv/mybackup-vaults \
-MYBACKUP_ADMIN_PASSWORD_FILE=/path/to/admin-password ./mybackup
-```
-
-For Docker Compose, create the base directory on the host and grant the container's UID and GID `10001` access. On a Linux host with standard Docker user mapping, you can run `sudo install -d -m 0700 -o 10001 -g 10001 /srv/mybackup-vaults`. With Docker Desktop on macOS, use a shared host directory such as `$HOME/MyBackupVaults`. Include both Compose files in your commands and use the first-start password setup above for a fresh deployment.
-
-```sh
-export MYBACKUP_VAULTS_HOST_DIR=/srv/mybackup-vaults
 docker compose -f compose.yaml -f compose.vaults.yaml up -d --build
 ```
 
@@ -195,7 +194,7 @@ Both listeners default to loopback. For network access, expose the SFTP listener
 | `MYBACKUP_HTTP_ADDR` | `127.0.0.1:8080` |
 | `MYBACKUP_SFTP_ADDR` | `127.0.0.1:2022` |
 | `MYBACKUP_SFTP_HOST` | Public SFTP hostname shown in the web client. Defaults to the web hostname. |
-| `MYBACKUP_SFTP_PORT` | Public SFTP port shown in the web client. Defaults to the listener port. |
+| `MYBACKUP_SFTP_ADVERTISED_PORT` | Public SFTP port shown in the web client. Defaults to the listener port. The standalone app also accepts `MYBACKUP_SFTP_PORT` for compatibility. |
 | `MYBACKUP_TLS_CERT`, `MYBACKUP_TLS_KEY` | Paths to a PEM certificate and key for built-in HTTPS. |
 | `MYBACKUP_SECURE_COOKIES` | Set to `1` behind an HTTPS reverse proxy. Built-in HTTPS enables secure cookies automatically. |
 | `MYBACKUP_TRUST_PROXY_HEADERS` | Set to `1` when the HTTP listener is accessible only through a reverse proxy that sets `X-Real-IP`. This preserves per-client sign-in rate limits. The Nginx override sets it automatically. |

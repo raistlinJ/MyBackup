@@ -79,7 +79,7 @@ func folderFilter(w http.ResponseWriter, query url.Values) (func(string) bool, b
 	const maxLength = 512
 	filter := query.Get("q")
 	if len(filter) > maxLength*utf8.UTFMax || utf8.RuneCountInString(filter) > maxLength {
-		errorJSON(w, http.StatusBadRequest, "Enter a filename filter of at most 512 characters.")
+		errorJSON(w, http.StatusBadRequest, "Search terms can be at most 512 characters.")
 		return nil, false
 	}
 	if filter == "" {

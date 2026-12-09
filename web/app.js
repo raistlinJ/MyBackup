@@ -554,7 +554,7 @@ async function filesView(signal) {
   const scan = path ? linkButton('Find duplicates', withQuery('#duplicates', {folder: path}), 'secondary', 'layers') : '';
   const share = path ? button('Share folder', 'create-share', {value: path, glyph: 'link'}) : '';
   main.innerHTML = `${header('Files', 'Upload, browse, and download files in your vault.', upload, `${uploadFolder}${newFolder}${refresh}${galleryLink}${scan}${share}`, false)}
-    <div class="toolbar files-toolbar">${breadcrumbs(path)}<div class="row">${shareSelectionControls('files-count')}${sheetButton('Filter & sort', 'file-controls', 'Filter and sort')}${sheetButton('', 'page-more-actions', 'Folder actions', 'folder')}</div></div>
+    <div class="toolbar files-toolbar">${breadcrumbs(path)}<div class="row">${shareSelectionControls('files-count')}${sheetButton('Search & sort', 'file-controls', 'Search and sort')}${sheetButton('', 'page-more-actions', 'Folder actions', 'folder')}</div></div>
     ${fileFilterControls(filter, sort, order)}<div id="items">${loading()}</div>${shareSelectionToolbar()}`;
   mountFileSwipe(el('#items'), signal,
     () => mobileLayout.matches && !workspace.classList.contains('mobile-selecting'),
@@ -571,12 +571,12 @@ function fileFilterControls({q, regex}, sort, order) {
   return `<div id="file-controls" class="file-controls">
     <form id="file-filter-form" class="file-filter">
       <div class="row">
-        <label class="file-filter-label" for="file-name-filter">Filter by name</label>
-        <input type="search" id="file-name-filter" name="q" value="${escape(q)}" placeholder="Filter by name" aria-label="Filter by name" maxlength="1024"
+        <label class="file-filter-label" for="file-name-filter">Search by name</label>
+        <input type="search" id="file-name-filter" name="q" value="${escape(q)}" placeholder="Search by name" aria-label="Search by name" maxlength="1024"
           aria-describedby="file-filter-error" autocomplete="off" autocapitalize="off" spellcheck="false">
         <label class="choose-label" title="Use a regular expression"><input type="checkbox" name="regex" value="1"${regex ? ' checked' : ''}>Regex</label>
-        <button type="submit" class="button secondary small">Filter</button>
-        ${q || regex ? button('Clear filter', 'clear-file-filter', {appearance: 'plain small'}) : ''}
+        <button type="submit" class="button secondary small">Search</button>
+        ${q || regex ? button('Clear search', 'clear-file-filter', {appearance: 'plain small'}) : ''}
       </div>
       <p id="file-filter-error" class="form-error" role="alert" hidden></p>
     </form>
@@ -595,7 +595,7 @@ function fileSortHeader(field, label, sort, order, {className = '', prefix = ''}
 }
 
 function fileListing(items, result, sort, order, filtered) {
-  if (!items.length && filtered) return empty('search', 'No matching items', 'Try a different filename filter.');
+  if (!items.length && filtered) return empty('search', 'No matching items', 'Try a different filename search.');
   if (!items.length) return empty('folder', 'This folder is empty', 'Create a folder or upload files to get started.');
   const selectionLabel = filtered ? 'Select all matching items' : 'Select all items in this folder';
   const prefix = `<label class="share-select" title="${selectionLabel}"><input type="checkbox" data-file-folder-select data-total="${result.total}" aria-label="${selectionLabel}"></label>`;

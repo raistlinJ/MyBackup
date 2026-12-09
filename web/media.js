@@ -82,7 +82,7 @@ async function mediaView(signal) {
     const anchor = snapshot?.anchor();
     clearGallery();
     if (!result.months.length) {
-      container.innerHTML = empty('image', 'No media found', kind ? 'Try another media filter.' : 'Upload photos, videos, or audio to add them to your library.');
+      container.innerHTML = empty('image', 'No media found', kind ? 'Try another media type.' : 'Upload photos, videos, or audio to add them to your library.');
       return;
     }
     snapshot = mountMediaTimeline(container, path, kind, result, () => read(true));

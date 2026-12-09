@@ -3,7 +3,7 @@
 MyBackup is a self-hosted file vault with an SFTP server and a responsive web client. A desktop, phone, or scheduled backup job can upload with a standard SFTP client. The web app reads the same vault and picks up changes made over SFTP or directly on the server.
 
 - **Accounts** give each person a private vault. Administrators manage users. Users can sign in over SFTP with a password or SSH key.
-- **Files** supports uploads, folder creation, sorting, filename and regex filters, and multi-select actions for sharing, ZIP downloads, and recoverable deletion.
+- **Files** supports uploads, folder creation, sorting, filename search with optional regex, and multi-select actions for sharing, ZIP downloads, and recoverable deletion.
 - **Media** shows photos and videos by capture month with thumbnails, previews, and a timeline for jumping between months.
 - **Duplicates** finds exact copies by content and lets you choose a keeper before moving extras to Trash.
 - **Shares** offers one-time read-only or read-write links and shared folders that reference items in your vault.
@@ -98,17 +98,17 @@ For a local run on a different web port, set `MYBACKUP_HTTP_ADDR=127.0.0.1:8081`
 sftp -P 2022 admin@127.0.0.1
 ```
 
-At the `sftp>` prompt, run `put -pR /path/to/Photos` to upload a directory and preserve file modification times. Those timestamps drive the date filter in duplicate scans.
+At the `sftp>` prompt, run `put -pR /path/to/Photos` to upload a directory and preserve file modification times. Duplicate scans use those timestamps to match a date range.
 
 SFTP and the web client use the same files on disk. While **Media** or **Files** is visible, the browser checks for SFTP changes every few seconds and looks for edits made directly on the host roughly every 30 seconds.
 
 Opening **Files** or **Media** reads the current contents of your vault, including changes made while MyBackup was stopped. Returning to the browser view rechecks the listing, and **Refresh** checks it on demand. To bring in existing files on a first run, create the account and upload over SFTP or copy the files into that account's `files/` directory with permissions that let MyBackup read them.
 
-In **Files**, click **Name**, **Modified**, or **Size** to sort the current folder. Click the same heading again to reverse the order. The filename filter searches across all pages and ignores case by default. Select **Regex** to match a regular expression. Use `(?i)` to ignore case in a regex, as in `(?i)\.(jpg|heic)$`.
+In **Files**, click **Name**, **Modified**, or **Size** to sort the current folder. Click the same heading again to reverse the order. Filename search covers all pages and ignores case by default. Select **Regex** to match a regular expression. Use `(?i)` to ignore case in a regex, as in `(?i)\.(jpg|heic)$`.
 
 Tap a filename to open its preview. Supported media plays in the browser, and common text files show up to the first 256 KiB. You can download the original from the preview. On phones, swipe a row left to reveal **Share** or right to open the **Move to Trash** confirmation.
 
-Use the checkbox to the left of **Name** to select every file and folder in the current listing, including items on other pages. The selection bar offers **Download**, **Move to Trash**, and **Share selected**. One file downloads in its original format. A folder or multiple items download as one ZIP streamed by the server. With a filter active, **Download** and **Move to Trash** apply to selected matches. **Move to Trash** asks for confirmation. Open **Trash** to restore items or delete them permanently.
+Use the checkbox to the left of **Name** to select every file and folder in the current listing, including items on other pages. The selection bar offers **Download**, **Move to Trash**, and **Share selected**. One file downloads in its original format. A folder or multiple items download as one ZIP streamed by the server. When you search, **Download** and **Move to Trash** apply to selected matches. **Move to Trash** asks for confirmation. Open **Trash** to restore items or delete them permanently.
 
 Use **Upload media** in **Media** to file photos, videos, and audio in `Photos/<month-year>`, such as `Photos/December-2026`. The server uses the upload date in UTC and creates the folder as needed. Existing filenames in that folder are skipped.
 
@@ -169,7 +169,7 @@ For recipients outside your machine, create and copy the link while using MyBack
 
 Select the items you want to share and choose **Share selected** in **Files** or **Media**. Create a named shared folder or add the selection to an existing one. Each shared folder stores references to paths in your vault, so existing files stay in place and use no extra file storage. A folder reference includes its current contents. If you move or rename an item over SFTP, add its new path to share it again.
 
-In **Media**, check the box beside a month to select every item in that month that matches the current filter, or click and drag a box around thumbnails to select a group.
+In **Media**, check the box beside a month to select that month’s items of the current media type, or click and drag a box around thumbnails to select a group.
 
 Use **Shares** to find your shared folders, upload files or folders to them, and create additional one-time links for the same collection. A **Read-only** link lets recipients browse and download. A **Read & write** link also lets them add files and folders.
 
@@ -195,7 +195,7 @@ Both listeners default to loopback. For network access, expose the SFTP listener
 | `MYBACKUP_SECURE_COOKIES` | Set to `1` behind an HTTPS reverse proxy. Built-in HTTPS enables secure cookies automatically. |
 | `MYBACKUP_TRUST_PROXY_HEADERS` | Set to `1` when the HTTP listener is accessible only through a reverse proxy that sets `X-Real-IP`. This preserves per-client sign-in rate limits. The Nginx override sets it automatically. |
 
-The web client adapts to phones and tablets. On phones, the menu button opens a left drawer with all sections and SFTP connection details. In **Files** or **Media**, tap **Select** to reveal checkboxes, then tap the ellipsis at the top for selection actions. Tap **Cancel** to clear the selection and return to browsing. In **Files**, use the folder icon beside **Filter & sort** for folder actions. In **Media**, use **Jump to month** to navigate the gallery. The browser plays formats supported by your device and offers original downloads for other formats. File transfers and any recurring backup schedule run through your SFTP client or backup software.
+The web client adapts to phones and tablets. On phones, the menu button opens a left drawer with all sections and SFTP connection details. In **Files** or **Media**, tap **Select** to reveal checkboxes, then tap the ellipsis at the top for selection actions. Tap **Cancel** to clear the selection and return to browsing. In **Files**, use the folder icon beside **Search & sort** for folder actions. In **Media**, use **Jump to month** to navigate the gallery. The browser plays formats supported by your device and offers original downloads for other formats. File transfers and any recurring backup schedule run through your SFTP client or backup software.
 
 Use one MyBackup process per data directory and vault base. Store the vault base on a filesystem with enough capacity for active files and Trash. Disabling or removing an account revokes access and keeps its vault under the configured base directory. To recover the data into another account, copy it from the preserved vault as the server operator. For a recoverable copy of the server, back up `MYBACKUP_DATA`, including `accounts.json` and `ssh_host_ed25519_key`, as well as any separately configured vault directory.
 

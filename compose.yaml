@@ -23,7 +23,7 @@ services:
         published: "${MYBACKUP_SFTP_PORT:-2022}"
         host_ip: ${MYBACKUP_SFTP_BIND:-127.0.0.1}
     volumes:
-      - mybackup-data:/data
+      - "${MYBACKUP_DATA_HOST_DIR:-mybackup-data}:/data"
 
 volumes:
   mybackup-data:

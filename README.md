@@ -39,6 +39,7 @@ After verifying the first sign-in, clear `MYBACKUP_ADMIN_PASSWORD` in `.env` and
 
 | Compose setting | Default or purpose |
 | --- | --- |
+| `MYBACKUP_DATA_HOST_DIR` | Host directory for `/data`, including accounts, the SSH host key, and the default vaults. Uses the named volume when unset. |
 | `MYBACKUP_HTTP_BIND`, `MYBACKUP_SFTP_BIND` | Host interfaces for the published ports. Both default to `127.0.0.1`. |
 | `MYBACKUP_HTTP_PORT`, `MYBACKUP_SFTP_PORT` | Host ports, defaulting to `8080` and `2022`. |
 | `MYBACKUP_SFTP_HOST`, `MYBACKUP_SFTP_ADVERTISED_PORT` | Optional public connection details shown in the browser. Useful behind a port forward. |
@@ -128,6 +129,27 @@ While previewing an image, use **Previous image** and **Next image** or the left
 
 ## Choose where user files are stored
 
+### Store all Docker data in a host directory
+
+Set `MYBACKUP_DATA_HOST_DIR=./data` in `.env` to bind-mount a project subdirectory at `/data`. You can also use an absolute path. Create the directory first and grant the container user access. On Linux with standard Docker user mapping, prepare a new directory with `sudo install -d -m 0700 -o 10001 -g 10001 ./data`.
+
+For an existing deployment using the named volume, copy the contents while MyBackup is stopped. Use an empty destination and keep your usual Compose project name and file options. This HTTPS example copies the database, host key, and default vaults before switching the mount.
+
+```sh
+docker compose -f compose.yaml -f compose.https.yaml stop mybackup
+MYBACKUP_DATA_HOST_DIR= docker compose -f compose.yaml -f compose.https.yaml run --rm --no-deps \
+  --volume "$(pwd)/data:/migration" --entrypoint /bin/sh mybackup -ec '
+    test -f /data/accounts.json || { echo "Account database missing from source volume" >&2; exit 1; }
+    contents=$(ls -A /migration)
+    test -z "$contents" || { echo "Destination must be empty" >&2; exit 1; }
+    cp -a /data/. /migration/
+  '
+```
+
+After the copy succeeds, set `MYBACKUP_DATA_HOST_DIR=./data` and run `docker compose -f compose.yaml -f compose.https.yaml up -d`. Compose recreates the service container with the new mount. The copied database preserves all accounts and passwords. The original volume remains available for recovery.
+
+### Store only the vaults in a host directory
+
 MyBackup creates a private `<username>--<id>` directory when you create an account. It contains `files/`, which is the root of that user's SFTP session and web library, and `trash/` for items moved to Trash. The default base directory is `vaults/` inside `MYBACKUP_DATA`.
 
 For a standalone deployment, set `MYBACKUP_VAULTS_DIR` in `.env` to the desired base directory. The process must be able to create or write to that directory.
@@ -138,7 +160,7 @@ For Docker Compose, create the base directory on the host and grant the containe
 docker compose -f compose.yaml -f compose.vaults.yaml up -d --build
 ```
 
-This mounts the host directory at `/vaults` in the container. Compose keeps the account database and SSH host key in the existing `mybackup-data` volume.
+This mounts the host directory at `/vaults` in the container. The account database and SSH host key stay in the configured `/data` mount.
 
 To switch an existing deployment to a new base directory, stop MyBackup and copy the entire contents of the old vault base to the new one, preserving directory names, ownership, and permissions. MyBackup checks for the existing vaults at startup. If moving from the default Compose volume to an empty host directory, set `MYBACKUP_VAULTS_HOST_DIR` as above and run the following before starting with both Compose files.
 

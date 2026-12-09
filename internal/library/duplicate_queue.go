@@ -4,11 +4,15 @@ package library
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"iter"
 	"log"
 	"net/http"
+	"slices"
 	"sync"
+	"time"
 
 	"mybackup/internal/storage"
 )
@@ -16,16 +20,49 @@ import (
 const (
 	duplicateJobPathLimit = 100000
 	duplicateJobBodyLimit = 16 << 20
-	duplicateBatchPaths   = 256
+	duplicateBatchPaths   = 16
 	duplicateWaitingLimit = 8
 )
 
 type duplicateTrashJobStatus struct {
-	ID    uint64 `json:"id"`
+	ID    string `json:"id"`
 	State string `json:"state"`
 	Total int    `json:"total"`
-	Moved int    `json:"moved"`
 	Error string `json:"error,omitempty"`
+	duplicateMoveProgress
+}
+
+func (s duplicateTrashJobStatus) active() bool {
+	return s.State == "queued" || s.State == "running" || s.State == "canceling"
+}
+
+type duplicateMoveProgress struct {
+	Phase     string `json:"phase,omitempty"`
+	Moved     int    `json:"moved"`
+	Verified  int    `json:"verified"`
+	BytesRead int64  `json:"bytesRead"`
+}
+
+type duplicateMoveObserver struct {
+	duplicateMoveProgress
+	report     func(duplicateMoveProgress)
+	lastReport time.Time
+}
+
+func (o *duplicateMoveObserver) setPhase(phase string) {
+	if o == nil || o.Phase == phase {
+		return
+	}
+	o.Phase = phase
+	o.report(o.duplicateMoveProgress)
+	o.lastReport = time.Now()
+}
+
+func (o *duplicateMoveObserver) reportProgress() {
+	if time.Since(o.lastReport) >= 200*time.Millisecond {
+		o.report(o.duplicateMoveProgress)
+		o.lastReport = time.Now()
+	}
 }
 
 type duplicateTrashJob struct {
@@ -36,11 +73,11 @@ type duplicateTrashJob struct {
 }
 
 type duplicateTrashQueue struct {
-	mu      sync.Mutex
-	pending []duplicateTrashJob
-	latest  map[string]duplicateTrashJobStatus
-	nextID  uint64
-	running bool
+	mu           sync.Mutex
+	pending      []duplicateTrashJob
+	cancelActive context.CancelFunc
+	latest       map[string]duplicateTrashJobStatus
+	running      bool
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -87,7 +124,7 @@ func (h *handler) queueDuplicateTrash(w http.ResponseWriter, r *http.Request) {
 	q := h.trashQueue
 	q.mu.Lock()
 	current := q.latest[job.key]
-	if current.State == "queued" || current.State == "running" {
+	if current.active() {
 		q.mu.Unlock()
 		errorJSON(w, http.StatusConflict, "A duplicate move is already queued or running for this account.")
 		return
@@ -97,8 +134,7 @@ func (h *handler) queueDuplicateTrash(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, http.StatusServiceUnavailable, "The duplicate move queue is unavailable. Try again shortly.")
 		return
 	}
-	q.nextID++
-	status := duplicateTrashJobStatus{ID: q.nextID, State: "queued", Total: total}
+	status := duplicateTrashJobStatus{ID: rand.Text(), State: "queued", Total: total}
 	q.latest[job.key] = status
 	q.pending = append(q.pending, job)
 	if !q.running {
@@ -128,6 +164,35 @@ func (h *handler) duplicateTrashStatus(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, status)
 }
 
+func (h *handler) cancelDuplicateTrash(w http.ResponseWriter, r *http.Request) {
+	workspace := h.workspace(r)
+	if workspace == nil {
+		errorJSON(w, http.StatusUnauthorized, "Sign in to access your files.")
+		return
+	}
+	id := r.PathValue("id")
+	key := workspace.Root.Name()
+	q := h.trashQueue
+	q.mu.Lock()
+	status := q.latest[key]
+	if id == "" || status.ID != id {
+		q.mu.Unlock()
+		errorJSON(w, http.StatusNotFound, "That duplicate move is no longer available.")
+		return
+	}
+	switch status.State {
+	case "queued":
+		q.pending = slices.DeleteFunc(q.pending, func(job duplicateTrashJob) bool { return job.key == key })
+		status.State = "canceled"
+	case "running":
+		q.cancelActive()
+		status.State = "canceling"
+	}
+	q.latest[key] = status
+	q.mu.Unlock()
+	jsonResponse(w, status)
+}
+
 func (q *duplicateTrashQueue) run() {
 	for {
 		q.mu.Lock()
@@ -139,28 +204,45 @@ func (q *duplicateTrashQueue) run() {
 		job := q.pending[0]
 		q.pending[0] = duplicateTrashJob{}
 		q.pending = q.pending[1:]
+		ctx, cancel := context.WithCancel(q.ctx)
+		q.cancelActive = cancel
 		status := q.latest[job.key]
 		status.State = "running"
 		q.latest[job.key] = status
 		q.mu.Unlock()
 
-		for batch := range duplicateTrashBatches(job.groups) {
-			_, moved, err := moveDuplicateBatch(q.ctx, job.workspace, batch, job.allowed)
-			status.Moved += moved
-			if err != nil {
-				log.Printf("queued duplicate move stopped after %d of %d files: %v", status.Moved, status.Total, err)
-				_, status.Error = trashMoveProblem(err)
-				status.State = "stopped"
-			} else if status.Moved == status.Total {
-				status.State = "done"
-			}
+		observer := &duplicateMoveObserver{report: func(progress duplicateMoveProgress) {
 			q.mu.Lock()
-			q.latest[job.key] = status
+			current := q.latest[job.key]
+			current.duplicateMoveProgress = progress
+			q.latest[job.key] = current
 			q.mu.Unlock()
+		}}
+		var keeper verifiedKeeper
+		var err error
+		for batch := range duplicateTrashBatches(job.groups) {
+			_, _, err = moveDuplicateBatch(ctx, job.workspace, batch, job.allowed, observer, &keeper)
 			if err != nil {
 				break
 			}
 		}
+		cancel()
+		status.duplicateMoveProgress = observer.duplicateMoveProgress
+		status.Phase = ""
+		switch {
+		case err == nil:
+			status.State = "done"
+		case errors.Is(err, context.Canceled) && q.ctx.Err() == nil:
+			status.State = "canceled"
+		default:
+			log.Printf("queued duplicate move stopped after %d of %d files: %v", status.Moved, status.Total, err)
+			_, status.Error = trashMoveProblem(err)
+			status.State = "stopped"
+		}
+		q.mu.Lock()
+		q.latest[job.key] = status
+		q.cancelActive = nil
+		q.mu.Unlock()
 	}
 }
 
@@ -169,16 +251,18 @@ func duplicateTrashBatches(groups []removalGroup) iter.Seq[[]removalGroup] {
 	return func(yield func([]removalGroup) bool) {
 		var batch []removalGroup
 		paths := 0
+		limit := 2 // Move the first verified copy without waiting to fill a batch.
 		for _, group := range groups {
 			for len(group.Remove) > 0 {
-				if duplicateBatchPaths-paths < 2 {
+				if limit-paths < 2 {
 					if !yield(batch) {
 						return
 					}
 					batch = nil
 					paths = 0
+					limit = duplicateBatchPaths
 				}
-				n := min(len(group.Remove), duplicateBatchPaths-paths-1)
+				n := min(len(group.Remove), limit-paths-1)
 				batch = append(batch, removalGroup{Hash: group.Hash, Keep: group.Keep, Remove: group.Remove[:n]})
 				paths += n + 1
 				group.Remove = group.Remove[n:]

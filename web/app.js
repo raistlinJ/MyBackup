@@ -42,6 +42,10 @@ const workspaceMenu = el('#workspace-menu');
 const workspaceNavigation = el('#workspace-navigation');
 const drawer = el('#workspace-drawer');
 const actionMenu = el('#action-menu');
+const duplicateQueue = el('#duplicate-queue');
+const duplicateJobToggle = el('#duplicate-job-toggle');
+const duplicateJobPanel = el('#duplicate-job-panel');
+const duplicateJobCancel = el('#duplicate-job-cancel');
 const searchDialog = el('#file-search-dialog');
 const searchBody = searchDialog.querySelector('.file-search-body');
 const visualViewport = window.visualViewport;
@@ -50,6 +54,7 @@ const sections = {media: 'Media', files: 'Files', duplicates: 'Duplicates', shar
 const PAGE_SIZE = 60;
 const RECENT_SEARCH_LIMIT = 7;
 const CHANGE_POLL_MS = 2500;
+const DUPLICATE_JOB_URL = '/api/duplicates/trash/job';
 const FILESYSTEM_REFRESH_MS = 30000;
 const dateFormat = new Intl.DateTimeFormat(undefined, {year: 'numeric', month: 'short', day: 'numeric'});
 const shareDateFormat = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle: 'short'});
@@ -73,6 +78,9 @@ let trashItems = new Map();
 const trashSelection = new Set();
 let duplicateResults;
 let duplicateJob;
+let duplicateJobWatch;
+let duplicatePanelPinned = false;
+let duplicateCancelID;
 let lastScan;
 let scanLocation;
 const selections = new Set();
@@ -181,6 +189,7 @@ async function submit(form, operation) {
 function showSignin(message) {
   session = undefined;
   viewRequest?.abort();
+  duplicateJobWatch?.abort();
   fileSelectionScope = undefined;
   setWorkspaceMenu(false);
   closeActionMenu();
@@ -188,7 +197,8 @@ function showSignin(message) {
   workspace.classList.remove('mobile-selecting');
   if (dialog.open) dialog.close();
   duplicateResults = undefined;
-  duplicateJob = undefined;
+  duplicateCancelID = undefined;
+  showDuplicateJob(undefined);
   lastScan = undefined;
   scanLocation = undefined;
   selections.clear();
@@ -222,6 +232,10 @@ function showWorkspace(account) {
   el('#account-name').textContent = session.username;
   el('#avatar').textContent = session.username.slice(0, 2).toUpperCase();
   navigate();
+  duplicateJobWatch?.abort();
+  duplicateJobWatch = new AbortController();
+  const {signal} = duplicateJobWatch;
+  watchUpdates(signal, () => pollDuplicateJob(signal), true);
 }
 
 function setWorkspaceMenu(open) {
@@ -372,10 +386,18 @@ function pager({total, offset, limit}) {
 }
 
 function watchChanges(signal, update, active = () => true) {
+  watchUpdates(signal, async (resumed) => {
+    if (!active()) return;
+    const {revision} = await api('/api/changes', {signal});
+    if (!signal.aborted && !document.hidden && navigator.onLine) await update(revision, resumed);
+  });
+}
+
+function watchUpdates(signal, update, immediately = false) {
   if (signal.aborted) return;
   let timer;
   let busy = false;
-  let recheck = false;
+  let recheck = immediately;
   const canPoll = () => !signal.aborted && !document.hidden && navigator.onLine;
 
   function schedule() {
@@ -389,10 +411,7 @@ function watchChanges(signal, update, active = () => true) {
     const resumed = recheck;
     recheck = false;
     try {
-      if (active()) {
-        const {revision} = await api('/api/changes', {signal});
-        if (canPoll()) await update(revision, resumed);
-      }
+      await update(resumed);
     } catch {
       // Leave the current view visible while the connection recovers.
     } finally {
@@ -1598,41 +1617,113 @@ function duplicateView(signal) {
   updateScope();
   renderDuplicateResults();
   showDuplicateJob(duplicateJob);
-  pollDuplicateJob(signal).catch(() => {});
-  watchChanges(signal, async (revision) => {
+  watchChanges(signal, (revision) => {
     el('#duplicate-stale').hidden = !duplicateResults || revision === duplicateResults.revision;
-    await pollDuplicateJob(signal);
-  });
+  }, () => !!duplicateResults);
 }
 
 function duplicateJobActive(job = duplicateJob) {
-  return job?.state === 'queued' || job?.state === 'running';
+  return job?.state === 'queued' || job?.state === 'running' || job?.state === 'canceling';
+}
+
+function showDuplicatePanel(open) {
+  duplicateJobPanel.hidden = !open;
+  duplicateJobToggle.setAttribute('aria-expanded', String(open));
+}
+
+function closeDuplicatePanel() {
+  duplicatePanelPinned = false;
+  showDuplicatePanel(false);
+}
+
+function duplicateJobMessage(job) {
+  if (!job) return '';
+  const moved = `${plural(job.moved, 'file')} moved to Trash.`;
+  if (job.state === 'canceled') return `Move canceled. ${moved}`;
+  if (!duplicateJobActive(job)) return job.error ? `${moved} ${job.error}` : moved;
+  if (job.state === 'queued') return `${plural(job.total, 'file')} waiting in the move queue.`;
+  const count = `${numberFormat.format(job.moved)} of ${plural(job.total, 'selected file')} moved to Trash.`;
+  if (job.state === 'canceling') return `Stopping the move. ${count}`;
+  if (job.phase === 'waiting') return `Waiting for another file operation to finish. ${count}`;
+  if (job.phase === 'verifying') {
+    return `Checking file contents. ${plural(job.verified, 'copy', 'copies')} verified · ${size(job.bytesRead)} read. ${count}`;
+  }
+  if (job.phase === 'preparing') return `Writing Trash records. ${count}`;
+  return count;
 }
 
 function showDuplicateJob(job) {
   duplicateJob = job;
+  const active = duplicateJobActive();
+  const message = duplicateJobMessage(job);
+  duplicateQueue.hidden = !active;
+  if (active) {
+    const progress = el('#duplicate-job-progress');
+    progress.max = job.total;
+    progress.value = job.moved;
+    const detail = el('#duplicate-job-detail');
+    if (detail.textContent !== message) detail.textContent = message;
+  } else {
+    closeDuplicatePanel();
+  }
+  duplicateJobCancel.disabled = job?.state === 'canceling' || (active && duplicateCancelID === job.id);
+  duplicateJobCancel.textContent = job?.state === 'canceling' ? 'Stopping…' : 'Cancel move';
   const status = el('#duplicate-move-status');
-  status.hidden = !job;
-  let message = '';
-  if (job?.state === 'queued') message = `Move of ${plural(job.total, 'file')} queued.`;
-  else if (job?.state === 'running') message = `${numberFormat.format(job.moved)} of ${plural(job.total, 'selected file')} moved to Trash.`;
-  else if (job) message = `${plural(job.moved, 'file')} moved to Trash. ${job.error || ''}`.trim();
-  if (status.textContent !== message) status.textContent = message;
-  refreshSelections();
+  if (status) {
+    status.hidden = !job || active;
+    if (!active && status.textContent !== message) status.textContent = message;
+    refreshSelections();
+  }
+}
+
+function applyDuplicateJob(job) {
+  const previous = duplicateJob;
+  showDuplicateJob(job);
+  if (job?.id !== previous?.id || !duplicateJobActive(previous) || duplicateJobActive(job)) return;
+  const form = el('#scan-form');
+  if (!form) showToast(duplicateJobMessage(job));
+  if (!job.moved) return;
+  duplicateResults = undefined;
+  selections.clear();
+  if (!form || form.querySelector('button[type="submit"]').disabled) return;
+  renderDuplicateResults();
+  if (job.state === 'done' && lastScan) submit(form, () => scanDuplicates(lastScan, viewRequest.signal));
 }
 
 async function pollDuplicateJob(signal) {
   const previous = duplicateJob;
-  const job = await api('/api/duplicates/trash/job', {signal});
-  if (signal.aborted || duplicateJob !== previous) return;
-  showDuplicateJob(job);
-  if (!job?.moved || job.id !== previous?.id || !duplicateJobActive(previous) || duplicateJobActive(job) || !lastScan) return;
-  const form = el('#scan-form');
-  if (form.querySelector('button[type="submit"]').disabled) return;
-  duplicateResults = undefined;
-  selections.clear();
-  renderDuplicateResults();
-  await submit(form, () => scanDuplicates(lastScan, signal));
+  const connection = el('#duplicate-job-connection');
+  try {
+    const job = await api(DUPLICATE_JOB_URL, {signal: AbortSignal.any([signal, AbortSignal.timeout(10000)])});
+    if (signal.aborted || duplicateJob !== previous) return;
+    connection.hidden = true;
+    if (!job && duplicateJobActive(previous)) {
+      showDuplicateJob(undefined);
+      showToast('The move queue was reset. Check Trash and scan again for the remaining copies.');
+      return;
+    }
+    applyDuplicateJob(job);
+  } catch {
+    if (!signal.aborted && duplicateJobActive()) connection.hidden = false;
+  }
+}
+
+async function cancelDuplicateJob() {
+  if (duplicateJobCancel.disabled || !duplicateJobActive()) return;
+  const {id} = duplicateJob;
+  const account = session;
+  const signal = AbortSignal.any([duplicateJobWatch.signal, AbortSignal.timeout(10000)]);
+  duplicateCancelID = id;
+  showDuplicateJob(duplicateJob);
+  try {
+    const job = await api(`${DUPLICATE_JOB_URL}/${id}`, {method: 'DELETE', signal});
+    if (session === account && duplicateJob?.id === id && duplicateJobActive()) applyDuplicateJob(job);
+  } finally {
+    if (session === account && duplicateCancelID === id) {
+      duplicateCancelID = undefined;
+      showDuplicateJob(duplicateJob);
+    }
+  }
 }
 
 function updateScope() {
@@ -1761,11 +1852,10 @@ function confirmCopies() {
 
 async function removeCopies(confirmForm) {
   const account = session;
-  const job = await api('/api/duplicates/trash/job', {method: 'POST', body: {groups: confirmForm.duplicateSelection}});
+  const job = await api(DUPLICATE_JOB_URL, {method: 'POST', body: {groups: confirmForm.duplicateSelection}});
   if (session !== account) return;
   if (confirmForm.isConnected && dialog.open) dialog.close();
-  if (el('#duplicate-move-status')) showDuplicateJob(job);
-  else duplicateJob = job;
+  showDuplicateJob(job);
 }
 
 async function trashView(signal) {
@@ -2102,6 +2192,11 @@ const actions = {
   close: () => dialog.close(),
   'select-extras': selectExtras,
   'trash-duplicates': confirmCopies,
+  'toggle-duplicate-job': () => {
+    duplicatePanelPinned = !duplicatePanelPinned;
+    showDuplicatePanel(duplicatePanelPinned);
+  },
+  'cancel-duplicate-job': cancelDuplicateJob,
   restore,
   purge,
   'clear-trash-selection': clearTrashSelection,
@@ -2145,6 +2240,7 @@ const forms = {
 };
 
 document.addEventListener('click', async (event) => {
+  if (!duplicateQueue.contains(event.target)) closeDuplicatePanel();
   if (drawer.open && (event.target === drawer || event.target.closest('#close-drawer, #workspace-navigation a, .sidebar-connection'))) {
     setWorkspaceMenu(false);
   }
@@ -2241,6 +2337,7 @@ dialog.addEventListener('close', () => {
 });
 window.addEventListener('hashchange', () => {
   setWorkspaceMenu(false);
+  closeDuplicatePanel();
   if (dialog.open) dialog.close();
   window.scrollTo(0, 0);
   navigate();
@@ -2248,6 +2345,17 @@ window.addEventListener('hashchange', () => {
 });
 
 workspaceMenu.addEventListener('click', () => setWorkspaceMenu(true));
+duplicateQueue.addEventListener('pointerenter', (event) => {
+  if (event.pointerType === 'mouse') showDuplicatePanel(true);
+});
+duplicateQueue.addEventListener('pointerleave', (event) => {
+  if (event.pointerType === 'mouse' && !duplicatePanelPinned && !duplicateJobPanel.contains(document.activeElement)) showDuplicatePanel(false);
+});
+duplicateQueue.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || duplicateJobPanel.hidden) return;
+  closeDuplicatePanel();
+  duplicateJobToggle.focus();
+});
 drawer.addEventListener('close', () => {
   if (!drawer.open) setWorkspaceMenu(false);
 });

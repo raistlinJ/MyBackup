@@ -119,7 +119,7 @@ func (h *handler) scanDuplicates(ctx context.Context, root *os.Root, scope dupli
 		}
 		byHash := make(map[string][]entry)
 		for _, candidate := range candidates {
-			digest, info, err := digestFile(ctx, root, candidate.name, buffer)
+			digest, info, err := digestFile(ctx, root, candidate.name, buffer, nil)
 			if ctx.Err() != nil {
 				return result, ctx.Err()
 			}
@@ -157,7 +157,7 @@ func (h *handler) scanDuplicates(ctx context.Context, root *os.Root, scope dupli
 
 var errFileChanged = errors.New("file changed during hashing")
 
-func digestFile(ctx context.Context, root *os.Root, name string, buffer []byte) (string, fs.FileInfo, error) {
+func digestFile(ctx context.Context, root *os.Root, name string, buffer []byte, observer *duplicateMoveObserver) (string, fs.FileInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
@@ -170,7 +170,14 @@ func digestFile(ctx context.Context, root *os.Root, name string, buffer []byte) 
 		return "", nil, errFileChanged
 	}
 	digest := sha256.New()
-	read, err := io.CopyBuffer(digest, contextReader{ctx: ctx, input: file}, buffer)
+	reader := contextReader{ctx: ctx, input: file}
+	if observer != nil {
+		reader.onRead = func(n int) {
+			observer.BytesRead += int64(n)
+			observer.reportProgress()
+		}
+	}
+	read, err := io.CopyBuffer(digest, reader, buffer)
 	if err != nil {
 		return "", nil, err
 	}
@@ -189,13 +196,18 @@ func digestFile(ctx context.Context, root *os.Root, name string, buffer []byte) 
 }
 
 type contextReader struct {
-	ctx   context.Context
-	input io.Reader
+	ctx    context.Context
+	input  io.Reader
+	onRead func(int)
 }
 
 func (reader contextReader) Read(p []byte) (int, error) {
 	if err := reader.ctx.Err(); err != nil {
 		return 0, err
 	}
-	return reader.input.Read(p)
+	n, err := reader.input.Read(p)
+	if reader.onRead != nil {
+		reader.onRead(n)
+	}
+	return n, err
 }

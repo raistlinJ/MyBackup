@@ -53,6 +53,7 @@ func Register(mux *http.ServeMux, workspace func(*http.Request) *storage.Workspa
 	mux.HandleFunc("POST /api/duplicates/trash", h.trashDuplicates)
 	mux.HandleFunc("GET /api/duplicates/trash/job", h.duplicateTrashStatus)
 	mux.HandleFunc("POST /api/duplicates/trash/job", h.queueDuplicateTrash)
+	mux.HandleFunc("DELETE /api/duplicates/trash/job/{id}", h.cancelDuplicateTrash)
 	mux.HandleFunc("GET /api/trash", h.trash)
 	mux.HandleFunc("POST /api/trash/restore", h.restore)
 	mux.HandleFunc("DELETE /api/trash", h.purge)

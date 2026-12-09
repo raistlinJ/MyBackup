@@ -37,6 +37,16 @@
       <a href="#media" class="brand mobile-brand"><span class="brand-icon" data-icon="archive" aria-hidden="true"></span><span>MyBackup</span></a>
       <span id="current-section" class="current-section"></span>
       <div class="topbar-controls">
+        <div id="duplicate-queue" class="duplicate-queue" hidden>
+          <button type="button" id="duplicate-job-toggle" class="button secondary small" aria-label="Working on duplicate moves" aria-controls="duplicate-job-panel" aria-expanded="false" data-action="toggle-duplicate-job"><span class="job-spinner" aria-hidden="true"></span><span class="job-label">Working</span></button>
+          <section id="duplicate-job-panel" class="surface duplicate-job-panel" aria-label="Duplicate move progress" hidden>
+            <strong>Moving duplicates to Trash</strong>
+            <progress id="duplicate-job-progress" aria-label="Duplicate copies moved to Trash"></progress>
+            <p id="duplicate-job-detail" class="subtle" role="status"></p>
+            <p id="duplicate-job-connection" class="subtle" role="status" hidden>Couldn’t refresh progress. Retrying…</p>
+            <button type="button" id="duplicate-job-cancel" class="button secondary small" data-action="cancel-duplicate-job">Cancel move</button>
+          </section>
+        </div>
         <a id="account-link" href="#account" class="account-link" aria-label="Account settings"><span id="avatar" class="avatar" aria-hidden="true"></span><span id="account-name"></span><span class="account-chevron" data-icon="chevron" aria-hidden="true"></span></a>
         <button type="button" id="start-selection" class="button secondary small mobile-select-start" data-action="start-selection">Select</button>
       </div>

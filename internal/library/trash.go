@@ -84,7 +84,7 @@ func (h *handler) trashFiles(w http.ResponseWriter, r *http.Request) {
 		}
 		entries = append(entries, item)
 	}
-	moved, err := moveToTrash(r.Context(), workspace, entries)
+	moved, err := moveToTrash(r.Context(), workspace, entries, nil)
 	if r.Context().Err() != nil {
 		return
 	}
@@ -156,7 +156,7 @@ func (h *handler) trashDuplicates(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, http.StatusBadRequest, problem)
 		return
 	}
-	entries, moved, err := moveDuplicateBatch(r.Context(), workspace, request.Groups, nil)
+	entries, moved, err := moveDuplicateBatch(r.Context(), workspace, request.Groups, nil, nil, nil)
 	if r.Context().Err() != nil {
 		return
 	}
@@ -169,8 +169,10 @@ var (
 	errDuplicateAccess  = errors.New("the account no longer has vault access")
 )
 
-func moveDuplicateBatch(ctx context.Context, workspace *storage.Workspace, groups []removalGroup, allowed func() bool) ([]trashEntry, int, error) {
-	workspace.Mu.Lock()
+func moveDuplicateBatch(ctx context.Context, workspace *storage.Workspace, groups []removalGroup, allowed func() bool, observer *duplicateMoveObserver, keeper *verifiedKeeper) ([]trashEntry, int, error) {
+	if err := lockDuplicateWorkspace(ctx, workspace, observer); err != nil {
+		return nil, 0, err
+	}
 	defer workspace.Mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
@@ -181,38 +183,77 @@ func moveDuplicateBatch(ctx context.Context, workspace *storage.Workspace, group
 	if workspace.Writers != 0 {
 		return nil, 0, errDuplicateWrites
 	}
+	observer.setPhase("verifying")
 	files, err := workspace.Root.OpenRoot("files")
 	if err != nil {
 		return nil, 0, err
 	}
 	defer files.Close()
-	entries, err := verifyRemovals(ctx, files, groups)
+	entries, err := verifyRemovals(ctx, files, groups, observer, keeper)
 	if ctx.Err() != nil {
 		return nil, 0, ctx.Err()
 	}
 	if err != nil {
+		if errors.Is(err, fs.ErrPermission) {
+			return nil, 0, err
+		}
 		return nil, 0, errDuplicateChanged
 	}
 	if allowed != nil && !allowed() {
 		return nil, 0, errDuplicateAccess
 	}
-	moved, err := moveToTrash(ctx, workspace, entries)
+	moved, err := moveToTrash(ctx, workspace, entries, observer)
 	return entries, moved, err
 }
 
-func verifyRemovals(ctx context.Context, root *os.Root, groups []removalGroup) ([]trashEntry, error) {
+func lockDuplicateWorkspace(ctx context.Context, workspace *storage.Workspace, observer *duplicateMoveObserver) error {
+	if workspace.Mu.TryLock() {
+		return nil
+	}
+	observer.setPhase("waiting")
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			if workspace.Mu.TryLock() {
+				return nil
+			}
+		}
+	}
+}
+
+type verifiedKeeper struct {
+	path string
+	info fs.FileInfo
+}
+
+func verifyRemovals(ctx context.Context, root *os.Root, groups []removalGroup, observer *duplicateMoveObserver, keeper *verifiedKeeper) ([]trashEntry, error) {
 	var verified []fs.FileInfo
 	var entries []trashEntry
 	buffer := make([]byte, 256<<10)
 	now := time.Now().UTC()
 	for _, group := range groups {
 		for index, name := range append([]string{group.Keep}, group.Remove...) {
-			digest, info, err := digestFile(ctx, root, name, buffer)
+			var info fs.FileInfo
+			var err error
+			if index == 0 && keeper != nil && keeper.path == name && changeTime(keeper.info) != 0 {
+				// Reuse the hash only while the inode, size and timestamps still match.
+				info, err = statPath(root, name)
+				if err == nil && (!sameVersion(info, keeper.info) || hardlinked(info)) {
+					return nil, errFileChanged
+				}
+			} else {
+				var digest string
+				digest, info, err = digestFile(ctx, root, name, buffer, observer)
+				if err == nil && !strings.EqualFold(digest, group.Hash) {
+					return nil, errFileChanged
+				}
+			}
 			if err != nil {
 				return nil, err
-			}
-			if !strings.EqualFold(digest, group.Hash) {
-				return nil, errFileChanged
 			}
 			for _, other := range verified {
 				if os.SameFile(info, other) {
@@ -220,12 +261,20 @@ func verifyRemovals(ctx context.Context, root *os.Root, groups []removalGroup) (
 				}
 			}
 			verified = append(verified, info)
-			if index != 0 {
-				item, err := newTrashEntry(name, info, now)
-				if err != nil {
-					return nil, err
+			if index == 0 {
+				if keeper != nil {
+					*keeper = verifiedKeeper{path: name, info: info}
 				}
-				entries = append(entries, item)
+				continue
+			}
+			item, err := newTrashEntry(name, info, now)
+			if err != nil {
+				return nil, err
+			}
+			entries = append(entries, item)
+			if observer != nil {
+				observer.Verified++
+				observer.reportProgress()
 			}
 		}
 	}
@@ -236,7 +285,8 @@ func trashDirectory(id string) string { return "trash/" + id }
 
 var errPrepareTrash = errors.New("prepare Trash")
 
-func moveToTrash(ctx context.Context, workspace *storage.Workspace, entries []trashEntry) (int, error) {
+func moveToTrash(ctx context.Context, workspace *storage.Workspace, entries []trashEntry, observer *duplicateMoveObserver) (int, error) {
+	observer.setPhase("preparing")
 	root := workspace.Root
 	if err := checkFolder(root, "trash"); err != nil {
 		return 0, fmt.Errorf("%w: %w", errPrepareTrash, err)
@@ -264,6 +314,7 @@ func moveToTrash(ctx context.Context, workspace *storage.Workspace, entries []tr
 			return 0, fmt.Errorf("%w: %w", errPrepareTrash, err)
 		}
 	}
+	observer.setPhase("moving")
 	for _, item := range entries {
 		if err := ctx.Err(); err != nil {
 			return moved, err
@@ -276,6 +327,10 @@ func moveToTrash(ctx context.Context, workspace *storage.Workspace, entries []tr
 			return moved, err
 		}
 		moved++
+		if observer != nil {
+			observer.Moved++
+			observer.reportProgress()
+		}
 	}
 	return moved, nil
 }

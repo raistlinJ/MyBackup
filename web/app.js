@@ -1386,7 +1386,7 @@ function recordField(label, value, className = '') {
 }
 
 function shareLinkTable(records) {
-  return `<div class="surface table-panel"><table class="data-table record-table" role="table" aria-label="One-time share links">
+  return `<div class="surface table-panel"><table class="data-table record-table one-time-links" role="table" aria-label="One-time share links">
     <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Shared item</th><th role="columnheader" scope="col">Status</th><th role="columnheader" scope="col" class="optional-cell">Link expires</th><th role="columnheader" scope="col" class="actions">Actions</th></tr></thead>
     <tbody role="rowgroup">${records.map((share) => {
       const status = shareStatus(share);

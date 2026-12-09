@@ -14,6 +14,7 @@ import (
 	_ "image/png"
 	"io"
 	"io/fs"
+	"mybackup/internal/storage"
 	"net/http"
 	"os"
 	"os/exec"
@@ -94,9 +95,18 @@ func (h *handler) thumbnail(w http.ResponseWriter, r *http.Request) {
 	h.serveJPEG(w, r, file, info, name, 480)
 }
 
-func (h *handler) serveJPEG(w http.ResponseWriter, r *http.Request, file *os.File, info fs.FileInfo, name string, edge int) {
+func (h *handler) serveJPEG(w http.ResponseWriter, r *http.Request, file storage.File, info fs.FileInfo, name string, edge int) {
 	key := thumbnailKey{file: file.Name(), edge: edge}
-	data := h.cache.get(key, info)
+	root := h.workspace(r).Root
+	catalog, id := root.Catalog()
+	generation := root.Generation()
+	lookup := func() []byte {
+		if catalog != nil {
+			return catalog.Thumbnail(r.Context(), id, name, edge, info)
+		}
+		return h.cache.get(key, info)
+	}
+	data := lookup()
 	if data == nil {
 		select {
 		case <-r.Context().Done():
@@ -104,7 +114,7 @@ func (h *handler) serveJPEG(w http.ResponseWriter, r *http.Request, file *os.Fil
 		case h.workers <- struct{}{}:
 		}
 		defer func() { <-h.workers }()
-		data = h.cache.get(key, info)
+		data = lookup()
 		if data == nil {
 			data = h.renderJPEG(r.Context(), file, mediaFor(name), edge)
 		}
@@ -113,7 +123,11 @@ func (h *handler) serveJPEG(w http.ResponseWriter, r *http.Request, file *os.Fil
 			return
 		}
 		if current, err := file.Stat(); err == nil && sameVersion(current, info) {
-			h.cache.add(key, info, data)
+			if catalog == nil {
+				h.cache.add(key, info, data)
+			} else {
+				_ = root.CacheIfCurrent(generation, func() error { return catalog.SaveThumbnail(r.Context(), id, name, edge, info, data) })
+			}
 		}
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
@@ -121,7 +135,36 @@ func (h *handler) serveJPEG(w http.ResponseWriter, r *http.Request, file *os.Fil
 	http.ServeContent(w, r, "preview.jpg", info.ModTime(), bytes.NewReader(data))
 }
 
-func (h *handler) renderJPEG(ctx context.Context, file *os.File, media mediaFormat, edge int) []byte {
+func (h *handler) renderJPEG(ctx context.Context, file storage.File, media mediaFormat, edge int) []byte {
+	if localHandle(file) == nil {
+		if media.kind == "image" {
+			if data := nativeJPEG(file, edge); data != nil {
+				return data
+			}
+		}
+		if h.ffmpeg == "" {
+			return nil
+		}
+		// FFmpeg needs seekable input for formats with an index at the end.
+		// Unlink the private scratch file immediately; even an interrupted
+		// process leaves no cached original.
+		tmp, err := os.CreateTemp("", "mybackup-preview-*")
+		if err != nil {
+			return nil
+		}
+		defer tmp.Close()
+		if err = os.Remove(tmp.Name()); err != nil {
+			defer os.Remove(tmp.Name())
+			return nil
+		}
+		if _, err = file.Seek(0, io.SeekStart); err != nil {
+			return nil
+		}
+		if _, err = io.Copy(tmp, contextReader{ctx: ctx, input: file}); err != nil {
+			return nil
+		}
+		file = tmp
+	}
 	if h.ffmpeg != "" {
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
@@ -140,7 +183,7 @@ func (h *handler) renderJPEG(ctx context.Context, file *os.File, media mediaForm
 	return nil
 }
 
-func ffmpegJPEG(ctx context.Context, ffmpeg string, file *os.File, source string, edge int) []byte {
+func ffmpegJPEG(ctx context.Context, ffmpeg string, file storage.File, source string, edge int) []byte {
 	// A seekable descriptor supports ordinary MP4 files without exposing the disk path to FFmpeg.
 	// Exclude demuxers that accept manifests or reference other input sources.
 	demuxers := "asf,avi,bmp_pipe,flv,gif,gif_pipe,jpeg_pipe,matroska,webm,mjpeg,mpeg,mpegts,mov,mp4,m4a,3gp,3g2,mj2,ogg,png_pipe,tiff_pipe,webp_pipe"
@@ -173,7 +216,7 @@ func (b *boundedBuffer) Write(data []byte) (int, error) {
 	return b.data.Write(data)
 }
 
-func nativeJPEG(file *os.File, edge int) []byte {
+func nativeJPEG(file storage.File, edge int) []byte {
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return nil
 	}
@@ -208,5 +251,5 @@ func nativeJPEG(file *os.File, edge int) []byte {
 }
 
 func sameVersion(left, right fs.FileInfo) bool {
-	return os.SameFile(left, right) && left.Size() == right.Size() && left.ModTime().Equal(right.ModTime()) && changeTime(left) == changeTime(right)
+	return storage.SameFile(left, right) && left.Size() == right.Size() && left.ModTime().Equal(right.ModTime()) && changeTime(left) == changeTime(right)
 }

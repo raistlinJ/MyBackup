@@ -39,10 +39,12 @@ type sftpDetails struct {
 }
 
 type browserSession struct {
-	username string
-	id       string
-	revision uint64
-	expires  time.Time
+	hostAdmin   bool
+	hostBinding string
+	username    string
+	id          string
+	revision    uint64
+	expires     time.Time
 }
 
 type loginLimit struct {
@@ -51,6 +53,8 @@ type loginLimit struct {
 }
 
 type webApp struct {
+	runtime           *vaultRuntime
+	external          *externalSFTP
 	users             *accounts.Store
 	shares            *shares.Store
 	disconnect        func(string)
@@ -73,6 +77,9 @@ type requestWorkspace struct{}
 
 func (app *webApp) handler(webRoot fs.FS) http.Handler {
 	api := http.NewServeMux()
+	if app.runtime != nil {
+		api.Handle("GET "+upstreamPath, requireAdmin(http.HandlerFunc(app.runtime.settings)))
+	}
 	api.HandleFunc("GET /api/session", app.session)
 	api.HandleFunc("POST /api/logout", app.logout)
 	api.HandleFunc("PATCH /api/account", app.updateAccount)
@@ -85,20 +92,53 @@ func (app *webApp) handler(webRoot fs.FS) http.Handler {
 	api.Handle("PUT /api/media", app.vaultWrite(library.UploadMedia))
 
 	files := http.NewServeMux()
-	app.stopDuplicateMoves = library.Register(files, func(r *http.Request) *storage.Workspace {
+	var visit func(context.Context, func(*storage.Workspace))
+	if app.users != nil && app.users.RemoteStorage() {
+		visit = func(ctx context.Context, index func(*storage.Workspace)) {
+			for _, user := range app.users.List() {
+				if ctx.Err() != nil {
+					return
+				}
+				if !user.Disabled {
+					w, err := app.users.Workspace(user.Username, "")
+					if err == nil {
+						index(w)
+					} else if !errors.Is(err, accounts.ErrNotFound) {
+						log.Printf("open SFTP library for indexing: %v", err)
+					}
+				}
+			}
+		}
+	}
+	app.stopDuplicateMoves = library.RegisterWithIndex(files, func(r *http.Request) *storage.Workspace {
 		workspace, _ := r.Context().Value(requestWorkspace{}).(*storage.Workspace)
 		return workspace
 	}, func(r *http.Request) func() bool {
 		owner := currentUser(r)
 		return func() bool {
-			_, err := app.users.Workspace(owner.Username, owner.ID)
+			_, err := app.workspace(owner.Username, owner.ID)
 			return err == nil
 		}
-	})
+	}, visit)
 	api.Handle("/api/", app.withWorkspace(files))
 
 	root := http.NewServeMux()
 	root.HandleFunc("POST /api/login", app.login)
+	if app.external != nil {
+		root.HandleFunc("POST /api/sftp/login", app.externalLogin)
+		root.HandleFunc("GET /api/sftp/service", func(w http.ResponseWriter, r *http.Request) {
+			response := map[string]any{"host": app.external.Host, "port": app.external.Port, "fingerprint": app.external.Fingerprint}
+			if name := r.URL.Query().Get("username"); name != "" {
+				binding := app.external.binding(name)
+				if binding == nil {
+					writeError(w, 404, "no vault is configured for this SFTP user")
+					return
+				}
+				response["remoteWorkspace"] = binding.RemoteWorkspace
+			}
+			writeJSON(w, 200, response)
+		})
+	}
 	root.Handle("/api/", app.requireSession(api))
 	static := http.FileServerFS(webRoot)
 	root.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -145,8 +185,27 @@ func (app *webApp) signedInUser(r *http.Request) (accounts.User, bool) {
 	if !exists || !time.Now().Before(session.expires) {
 		return accounts.User{}, false
 	}
+	if strings.HasPrefix(session.id, "openssh:") {
+		b := app.external.binding(session.username)
+		if b == nil || b.user().ID != session.id {
+			return accounts.User{}, false
+		}
+		return b.user(), true
+	}
 	user, exists := app.users.Lookup(session.username)
-	return user, exists && !user.Disabled && user.ID == session.id && user.Revision == session.revision
+	if !exists || user.Disabled || user.ID != session.id || user.Revision != session.revision {
+		return accounts.User{}, false
+	}
+	if session.hostBinding != "" {
+		b := app.external.binding(session.hostBinding)
+		if b == nil || b.delegateID != user.ID || !user.Admin {
+			return accounts.User{}, false
+		}
+		user.Admin = session.hostAdmin
+	} else if app.hostManaged() {
+		user.Admin = false
+	}
+	return user, true
 }
 
 func (app *webApp) vaultWrite(write func(http.ResponseWriter, *http.Request, *storage.Workspace, func() bool)) http.Handler {
@@ -163,7 +222,7 @@ func (app *webApp) vaultWrite(write func(http.ResponseWriter, *http.Request, *st
 func (app *webApp) withWorkspace(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user := currentUser(r)
-		workspace, err := app.users.Workspace(user.Username, user.ID)
+		workspace, err := app.workspace(user.Username, user.ID)
 		if err != nil {
 			accountError(w, err)
 			return
@@ -209,10 +268,33 @@ func (app *webApp) login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (app *webApp) session(w http.ResponseWriter, r *http.Request) {
-	app.writeSession(w, r, currentUser(r))
+	user := currentUser(r)
+	if session := app.requestSession(r); session.hostBinding != "" {
+		app.writeExternalSession(w, app.external.binding(session.hostBinding), session.hostAdmin)
+		return
+	}
+	app.writeSession(w, r, user)
+}
+
+// In OS-admin mode, ordinary vault passwords can only start member sessions.
+func (app *webApp) hostManaged() bool {
+	return app.external != nil && len(app.external.Users) == 1 && app.external.Users[0].delegateID != ""
+}
+
+func (app *webApp) requestSession(r *http.Request) browserSession {
+	cookie, err := r.Cookie(sessionCookie)
+	if err != nil {
+		return browserSession{}
+	}
+	app.sessionMu.Lock()
+	defer app.sessionMu.Unlock()
+	return app.sessions[cookie.Value]
 }
 
 func (app *webApp) writeSession(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	if app.hostManaged() {
+		user.Admin = false
+	}
 	details := app.sftp
 	if details.Host == "" {
 		details.Host = r.Host
@@ -221,16 +303,35 @@ func (app *webApp) writeSession(w http.ResponseWriter, r *http.Request, user acc
 		}
 		details.Host = strings.Trim(details.Host, "[]")
 	}
+	type directEndpoint struct {
+		sftpDetails
+		clientLogin
+	}
+	var direct *directEndpoint
+	if app.runtime != nil {
+		cfg := app.runtime.saved
+		if login, ok := cfg.Clients[user.ID]; ok {
+			direct = &directEndpoint{sftpDetails{Host: cfg.Host, Port: cfg.Port, Fingerprint: cfg.Fingerprint}, login}
+		}
+	}
 	writeJSON(w, http.StatusOK, struct {
-		AccountID string      `json:"accountId"`
-		Username  string      `json:"username"`
-		Admin     bool        `json:"admin"`
-		SSHKeys   []string    `json:"sshKeys"`
-		SFTP      sftpDetails `json:"sftp"`
-	}{user.ID, user.Username, user.Admin, user.SSHKeys, details})
+		Direct        *directEndpoint `json:"directSFTP,omitempty"`
+		RemoteStorage bool            `json:"remoteStorage,omitempty"`
+		AccountID     string          `json:"accountId"`
+		Username      string          `json:"username"`
+		Admin         bool            `json:"admin"`
+		SSHKeys       []string        `json:"sshKeys"`
+		SFTP          sftpDetails     `json:"sftp"`
+	}{direct, app.users.RemoteStorage(), user.ID, user.Username, user.Admin, user.SSHKeys, details})
 }
 
 func (app *webApp) newSession(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	app.issueSession(w, r, user, false)
+}
+func (app *webApp) issueSession(w http.ResponseWriter, r *http.Request, user accounts.User, hostAdmin bool) {
+	app.issueSessionAs(w, r, user, hostAdmin, "")
+}
+func (app *webApp) issueSessionAs(w http.ResponseWriter, r *http.Request, user accounts.User, hostAdmin bool, binding string) {
 	var token [32]byte
 	rand.Read(token[:])
 	value := hex.EncodeToString(token[:])
@@ -244,7 +345,7 @@ func (app *webApp) newSession(w http.ResponseWriter, r *http.Request, user accou
 			delete(app.sessions, key)
 		}
 	}
-	app.sessions[value] = browserSession{user.Username, user.ID, user.Revision, now.Add(sessionLifetime)}
+	app.sessions[value] = browserSession{username: user.Username, id: user.ID, revision: user.Revision, expires: now.Add(sessionLifetime), hostAdmin: hostAdmin, hostBinding: binding}
 	app.sessionMu.Unlock()
 	app.setCookie(w, value, int(sessionLifetime.Seconds()))
 }
@@ -314,6 +415,10 @@ func (app *webApp) takeLoginAttempt(r *http.Request) bool {
 }
 
 func (app *webApp) updateAccount(w http.ResponseWriter, r *http.Request) {
+	if app.requestSession(r).hostBinding != "" || strings.HasPrefix(currentUser(r).ID, "openssh:") {
+		writeError(w, 403, "this account is managed by the OpenSSH host")
+		return
+	}
 	var input struct {
 		CurrentPassword string    `json:"currentPassword"`
 		Password        *string   `json:"password"`
@@ -357,15 +462,20 @@ func (app *webApp) listUsers(w http.ResponseWriter, _ *http.Request) {
 
 func (app *webApp) createUser(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Username string   `json:"username"`
-		Password string   `json:"password"`
-		Admin    bool     `json:"admin"`
-		SSHKeys  []string `json:"sshKeys"`
+		StorageFolder string   `json:"storageFolder"`
+		Username      string   `json:"username"`
+		Password      string   `json:"password"`
+		Admin         bool     `json:"admin"`
+		SSHKeys       []string `json:"sshKeys"`
 	}
 	if !readJSON(w, r, &input) {
 		return
 	}
-	user, err := app.users.Create(currentUser(r), strings.TrimSpace(input.Username), input.Password, input.Admin, input.SSHKeys)
+	if app.hostManaged() && input.Admin {
+		writeError(w, 400, "administrator access uses the configured OpenSSH account")
+		return
+	}
+	user, err := app.users.CreateWithFolder(currentUser(r), strings.TrimSpace(input.Username), input.Password, input.Admin, input.SSHKeys, input.StorageFolder)
 	if err != nil {
 		accountError(w, err)
 		return
@@ -380,6 +490,17 @@ func (app *webApp) updateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	username := r.PathValue("username")
 	actor := currentUser(r)
+	if app.hostManaged() && username == app.external.Users[0].delegateName && change.Disabled != nil && *change.Disabled {
+		writeError(w, 400, "change the configured vaultAdmin before disabling this account")
+		return
+	}
+	if app.hostManaged() && change.Admin != nil {
+		target, ok := app.users.Lookup(username)
+		if ok && target.Admin != *change.Admin {
+			writeError(w, 400, "administrator access uses the configured OpenSSH account")
+			return
+		}
+	}
 	updated, err := app.users.Update(actor, username, change, true)
 	if err != nil {
 		accountError(w, err)
@@ -396,6 +517,10 @@ func (app *webApp) updateUser(w http.ResponseWriter, r *http.Request) {
 
 func (app *webApp) deleteUser(w http.ResponseWriter, r *http.Request) {
 	username := r.PathValue("username")
+	if app.hostManaged() && username == app.external.Users[0].delegateName {
+		writeError(w, 400, "change the configured vaultAdmin before removing this account")
+		return
+	}
 	if err := app.users.Delete(currentUser(r), username); err != nil {
 		accountError(w, err)
 		return

@@ -230,7 +230,7 @@ type verifiedKeeper struct {
 	info fs.FileInfo
 }
 
-func verifyRemovals(ctx context.Context, root *os.Root, groups []removalGroup, observer *duplicateMoveObserver, keeper *verifiedKeeper) ([]trashEntry, error) {
+func verifyRemovals(ctx context.Context, root *storage.Root, groups []removalGroup, observer *duplicateMoveObserver, keeper *verifiedKeeper) ([]trashEntry, error) {
 	var verified []fs.FileInfo
 	var entries []trashEntry
 	buffer := make([]byte, 256<<10)
@@ -256,7 +256,7 @@ func verifyRemovals(ctx context.Context, root *os.Root, groups []removalGroup, o
 				return nil, err
 			}
 			for _, other := range verified {
-				if os.SameFile(info, other) {
+				if storage.SameFile(info, other) {
 					return nil, errFileChanged
 				}
 			}
@@ -295,7 +295,13 @@ func moveToTrash(ctx context.Context, workspace *storage.Workspace, entries []tr
 	// Each record is written before the rename. An interrupted batch still leaves recoverable records.
 	defer func() {
 		for _, item := range entries[moved:staged] {
-			_ = root.RemoveAll(trashDirectory(item.ID))
+			directory := trashDirectory(item.ID)
+			// With a network filesystem a failed rename response can mean the move
+			// succeeded. Never discard a possibly moved original during cleanup.
+			if _, err := root.Lstat(directory + "/file"); errors.Is(err, fs.ErrNotExist) {
+				_ = root.Remove(directory + "/info.json")
+				_ = root.Remove(directory)
+			}
 		}
 		if moved != 0 {
 			workspace.MarkChanged()
@@ -385,7 +391,7 @@ func trashMoveProblem(err error) (int, string) {
 	}
 }
 
-func writeTrashRecord(root *os.Root, directory string, item trashEntry) error {
+func writeTrashRecord(root *storage.Root, directory string, item trashEntry) error {
 	file, err := root.OpenFile(directory+"/info.json", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
@@ -397,7 +403,7 @@ func writeTrashRecord(root *os.Root, directory string, item trashEntry) error {
 	return errors.Join(err, file.Close())
 }
 
-func readTrashRecord(root *os.Root, id string) (trashEntry, error) {
+func readTrashRecord(root *storage.Root, id string) (trashEntry, error) {
 	directory := trashDirectory(id)
 	info, err := statPath(root, directory+"/file")
 	if err != nil {
@@ -619,7 +625,7 @@ func (h *handler) restore(w http.ResponseWriter, r *http.Request) {
 	}{restored, message})
 }
 
-func restoreTrashEntry(ctx context.Context, root *os.Root, item trashEntry) error {
+func restoreTrashEntry(ctx context.Context, root *storage.Root, item trashEntry) error {
 	if _, err := ensureFolder(ctx, root, path.Dir(item.Path)); err != nil {
 		return errTrashOriginalFolder
 	}
@@ -631,8 +637,11 @@ func restoreTrashEntry(ctx context.Context, root *os.Root, item trashEntry) erro
 	return nil
 }
 
-func restoreTrashItem(root *os.Root, directory, destination, kind string) error {
+func restoreTrashItem(root *storage.Root, directory, destination, kind string) error {
 	source := directory + "/file"
+	if root.IsRemote() {
+		return root.RemoteRename(source, destination, false)
+	}
 	if kind == "folder" {
 		from, err := openTrashFolder(root, directory)
 		if err != nil {
@@ -644,7 +653,7 @@ func restoreTrashItem(root *os.Root, directory, destination, kind string) error 
 			return err
 		}
 		defer to.Close()
-		return renameTrashFolder(from, "file", to, path.Base(destination))
+		return renameTrashFolder(from.(*os.File), "file", to.(*os.File), path.Base(destination))
 	}
 	if err := root.Link(source, destination); err != nil {
 		return err
@@ -656,7 +665,7 @@ func restoreTrashItem(root *os.Root, directory, destination, kind string) error 
 	return nil
 }
 
-func openTrashFolder(root *os.Root, name string) (*os.File, error) {
+func openTrashFolder(root *storage.Root, name string) (storage.File, error) {
 	info, err := shareInfo(root, name, "folder")
 	if err != nil {
 		return nil, err

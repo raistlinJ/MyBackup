@@ -19,7 +19,7 @@ import (
 )
 
 type filesystem struct {
-	root      *os.Root
+	root      *storage.Root
 	workspace *storage.Workspace
 	handles   chan struct{}
 }
@@ -107,7 +107,7 @@ func (f *filesystem) open(r *sftp.Request, mode int, permission os.FileMode, dir
 }
 
 type fileHandle struct {
-	*os.File
+	storage.File
 	append     bool
 	writable   bool
 	filesystem *filesystem
@@ -342,7 +342,12 @@ func (f *filesystem) rename(name, destination string, replace bool) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := f.root.Rename(name, target); err != nil {
+	if f.root.IsRemote() {
+		err = f.root.RemoteRename(name, target, replace)
+	} else {
+		err = f.root.Rename(name, target)
+	}
+	if err != nil {
 		return clientError(err)
 	}
 	f.workspace.MarkChanged()

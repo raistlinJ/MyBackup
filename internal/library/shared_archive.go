@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
-	"os"
 	"path"
 	"slices"
 	"strings"
@@ -56,7 +55,7 @@ func DownloadShareArchive(w http.ResponseWriter, r *http.Request, workspace *sto
 	writeArchive(w, r, workspace.Root, filename, targets)
 }
 
-func writeArchive(w http.ResponseWriter, r *http.Request, vault *os.Root, filename string, targets []archiveTarget) {
+func writeArchive(w http.ResponseWriter, r *http.Request, vault *storage.Root, filename string, targets []archiveTarget) {
 	ctx := r.Context()
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Content-Type", "application/zip")
@@ -78,7 +77,7 @@ func writeArchive(w http.ResponseWriter, r *http.Request, vault *os.Root, filena
 	}
 }
 
-func sharedArchiveTargets(ctx context.Context, vault *os.Root, share shares.Share, folder shares.Folder, paths []string) ([]archiveTarget, error) {
+func sharedArchiveTargets(ctx context.Context, vault *storage.Root, share shares.Share, folder shares.Folder, paths []string) ([]archiveTarget, error) {
 	if len(paths) == 0 || (share.Kind != "folder" && share.Kind != "collection") {
 		return nil, ErrInvalidSharePath
 	}
@@ -151,7 +150,7 @@ func sharedArchiveTargets(ctx context.Context, vault *os.Root, share shares.Shar
 	}), nil
 }
 
-func writeArchiveTarget(ctx context.Context, vault *os.Root, archive *zip.Writer, target archiveTarget, buffer []byte) error {
+func writeArchiveTarget(ctx context.Context, vault *storage.Root, archive *zip.Writer, target archiveTarget, buffer []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -215,13 +214,13 @@ func writeArchiveTarget(ctx context.Context, vault *os.Root, archive *zip.Writer
 	})
 }
 
-func writeArchiveFile(ctx context.Context, archive *zip.Writer, root *os.Root, relative, name string, expected fs.FileInfo, buffer []byte) error {
+func writeArchiveFile(ctx context.Context, archive *zip.Writer, root *storage.Root, relative, name string, expected fs.FileInfo, buffer []byte) error {
 	file, info, err := openRegular(root, relative)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	if expected != nil && !os.SameFile(expected, info) {
+	if expected != nil && !storage.SameFile(expected, info) {
 		return fs.ErrNotExist
 	}
 	writer, err := createArchiveEntry(archive, name, info)

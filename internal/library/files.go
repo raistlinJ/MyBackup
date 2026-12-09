@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"mime"
+	"mybackup/internal/storage"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -128,7 +130,7 @@ func sortFolder(items []entry, field string, descending bool) {
 	})
 }
 
-func (h *handler) folderListingRoot(w http.ResponseWriter, r *http.Request) (*os.Root, string, bool) {
+func (h *handler) folderListingRoot(w http.ResponseWriter, r *http.Request) (*storage.Root, string, bool) {
 	name, valid := relativePath(r.URL.Query().Get("path"), true)
 	if !valid {
 		errorJSON(w, http.StatusBadRequest, "Select a valid folder.")
@@ -152,7 +154,7 @@ func validFolderSelection(folder string, paths []string) bool {
 	return true
 }
 
-func listFolder[T any](ctx context.Context, root *os.Root, name string, matches func(string) bool, item func(string, fs.FileInfo) T) ([]T, error) {
+func listFolder[T any](ctx context.Context, root *storage.Root, name string, matches func(string) bool, item func(string, fs.FileInfo) T) ([]T, error) {
 	if err := checkFolder(root, name); err != nil {
 		return nil, err
 	}
@@ -231,7 +233,7 @@ func (h *handler) media(w http.ResponseWriter, r *http.Request) {
 	paginated(w, r, items, revision)
 }
 
-func checkFolder(root *os.Root, name string) error {
+func checkFolder(root *storage.Root, name string) error {
 	info, err := statPath(root, name)
 	if err != nil {
 		return err
@@ -242,7 +244,7 @@ func checkFolder(root *os.Root, name string) error {
 	return nil
 }
 
-func walkFiles(ctx context.Context, root *os.Root, start string, visit func(string, fs.DirEntry) error) error {
+func walkFiles(ctx context.Context, root *storage.Root, start string, visit func(string, fs.DirEntry) error) error {
 	if err := checkFolder(root, start); err != nil {
 		return err
 	}
@@ -320,7 +322,7 @@ func mediaFor(name string) mediaFormat {
 	return mediaFormats[strings.ToLower(path.Ext(name))]
 }
 
-func (h *handler) mediaFile(w http.ResponseWriter, r *http.Request) (*os.File, fs.FileInfo, string, bool) {
+func (h *handler) mediaFile(w http.ResponseWriter, r *http.Request) (storage.File, fs.FileInfo, string, bool) {
 	name, valid := relativePath(r.URL.Query().Get("path"), false)
 	if !valid {
 		errorJSON(w, http.StatusBadRequest, "Select a valid file.")
@@ -339,6 +341,18 @@ func (h *handler) mediaFile(w http.ResponseWriter, r *http.Request) (*os.File, f
 	return file, info, name, true
 }
 
+func (h *handler) fileInfo(w http.ResponseWriter, r *http.Request) {
+	file, info, name, ok := h.mediaFile(w, r)
+	if !ok {
+		return
+	}
+	defer file.Close()
+	jsonResponse(w, struct {
+		entry
+		Created *time.Time `json:"created,omitempty"`
+	}{h.entry(name, info), creationTime(localHandle(file), info)})
+}
+
 func (h *handler) download(w http.ResponseWriter, r *http.Request) {
 	file, info, name, ok := h.mediaFile(w, r)
 	if !ok {
@@ -348,7 +362,7 @@ func (h *handler) download(w http.ResponseWriter, r *http.Request) {
 	serveOriginal(w, r, file, info, path.Base(name))
 }
 
-func serveOriginal(w http.ResponseWriter, r *http.Request, file *os.File, info fs.FileInfo, name string) {
+func serveOriginal(w http.ResponseWriter, r *http.Request, file storage.File, info fs.FileInfo, name string) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 	http.ServeContent(w, r, name, info.ModTime(), file)
@@ -399,3 +413,5 @@ func textPreviewSupported(name string) bool {
 		return false
 	}
 }
+
+func localHandle(file storage.File) *os.File { f, _ := file.(*os.File); return f }

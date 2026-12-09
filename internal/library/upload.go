@@ -122,7 +122,7 @@ func createFolder(w http.ResponseWriter, r *http.Request, workspace *storage.Wor
 	return true
 }
 
-func mkdirInExistingFolder(vault *os.Root, name string) error {
+func mkdirInExistingFolder(vault *storage.Root, name string) error {
 	parent := path.Join("files", path.Dir(name))
 	info, err := shareInfo(vault, parent, "folder")
 	if err != nil {
@@ -138,7 +138,7 @@ func mkdirInExistingFolder(vault *os.Root, name string) error {
 
 // ensureFolder creates missing parents under the files directory without following links.
 // The caller holds the workspace mutation lock.
-func ensureFolder(ctx context.Context, vault *os.Root, name string) (bool, error) {
+func ensureFolder(ctx context.Context, vault *storage.Root, name string) (bool, error) {
 	info, err := shareInfo(vault, "files", "folder")
 	if err != nil {
 		return false, err
@@ -176,7 +176,7 @@ func ensureFolder(ctx context.Context, vault *os.Root, name string) (bool, error
 	return created, nil
 }
 
-func (target uploadTarget) destination(vault *os.Root) (uploadDestination, error) {
+func (target uploadTarget) destination(vault *storage.Root) (uploadDestination, error) {
 	scope, err := shareInfo(vault, target.scope, target.kind)
 	if err != nil {
 		return uploadDestination{}, err
@@ -251,11 +251,16 @@ func stageUpload(w http.ResponseWriter, r *http.Request, workspace *storage.Work
 		return false
 	}
 	current, err := target.destination(vault)
-	if err != nil || !os.SameFile(before.scope, current.scope) || !os.SameFile(before.parent, current.parent) || (target.replace && !sameVersion(before.file, current.file)) {
+	if err != nil || !storage.SameFile(before.scope, current.scope) || !storage.SameFile(before.parent, current.parent) || (target.replace && !sameVersion(before.file, current.file)) {
 		uploadConflict(w, target.shared)
 		return false
 	}
-	if err := publishUpload(vault, stage, target.name, current.parent, target.replace, target.afterPublish); err != nil {
+	if vault.IsRemote() {
+		err = publishRemoteUpload(r.Context(), workspace, vault, stage, target)
+	} else {
+		err = publishUpload(vault, stage, target.name, current.parent, target.replace, target.afterPublish)
+	}
+	if err != nil {
 		if errors.Is(err, fs.ErrExist) || errors.Is(err, errFileChanged) {
 			uploadConflict(w, target.shared)
 		} else {
@@ -276,7 +281,7 @@ func uploadConflict(w http.ResponseWriter, shared bool) {
 	errorJSON(w, http.StatusConflict, "The destination changed during the upload. Refresh the folder and try again.")
 }
 
-func receiveUpload(w http.ResponseWriter, r *http.Request, temp *os.File, existing fs.FileInfo) bool {
+func receiveUpload(w http.ResponseWriter, r *http.Request, temp storage.File, existing fs.FileInfo) bool {
 	defer temp.Close()
 	// Give a large upload enough time while limiting the lifetime of a slow request.
 	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Minute))
@@ -314,7 +319,31 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, temp *os.File, existi
 	return true
 }
 
-func publishUpload(vault *os.Root, stage, name string, expectedParent fs.FileInfo, replace bool, afterPublish func() error) error {
+func publishRemoteUpload(ctx context.Context, workspace *storage.Workspace, vault *storage.Root, stage string, target uploadTarget) error {
+	if err := vault.RemoteRename(stage, target.name, target.replace); err != nil {
+		return err
+	}
+	if target.afterPublish == nil {
+		return nil
+	}
+	commitErr := target.afterPublish()
+	if commitErr == nil {
+		return nil
+	}
+	// Leave a recoverable original if the sharing registry could not commit.
+	// Releasing the target path also lets a subsequent upload retry normally.
+	info, err := vault.Lstat(target.name)
+	if err != nil {
+		return errors.Join(commitErr, err)
+	}
+	item, err := newTrashEntry(strings.TrimPrefix(target.name, "files/"), info, time.Now().UTC())
+	if err != nil {
+		return errors.Join(commitErr, err)
+	}
+	_, err = moveToTrash(context.WithoutCancel(ctx), workspace, []trashEntry{item}, nil)
+	return errors.Join(commitErr, err)
+}
+func publishUpload(vault *storage.Root, stage, name string, expectedParent fs.FileInfo, replace bool, afterPublish func() error) error {
 	// Keep the verified parent open so a concurrently changed path cannot redirect publication.
 	destination, err := vault.Open(path.Dir(name))
 	if err != nil {
@@ -322,7 +351,7 @@ func publishUpload(vault *os.Root, stage, name string, expectedParent fs.FileInf
 	}
 	defer destination.Close()
 	parent, err := destination.Stat()
-	if err != nil || !os.SameFile(expectedParent, parent) {
+	if err != nil || !storage.SameFile(expectedParent, parent) {
 		return errFileChanged
 	}
 	source, err := vault.Open(".")
@@ -330,7 +359,7 @@ func publishUpload(vault *os.Root, stage, name string, expectedParent fs.FileInf
 		return err
 	}
 	defer source.Close()
-	sourceFD, destinationFD := int(source.Fd()), int(destination.Fd())
+	sourceFD, destinationFD := int(source.(*os.File).Fd()), int(destination.(*os.File).Fd())
 	basename := path.Base(name)
 	if replace {
 		return unix.Renameat(sourceFD, stage, destinationFD, basename)

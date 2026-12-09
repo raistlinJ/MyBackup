@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"mybackup/internal/storage"
 	"net/http"
-	"os"
 	"path"
 	"slices"
 )
@@ -74,7 +74,7 @@ func (h *handler) downloadFiles(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer file.Close()
-		if !os.SameFile(target.info, info) {
+		if !storage.SameFile(target.info, info) {
 			fileError(w, fs.ErrNotExist)
 			return
 		}

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"mybackup/internal/library"
@@ -71,7 +72,7 @@ func (app *webApp) createShare(w http.ResponseWriter, r *http.Request) {
 		writeShareLink(w, share, token)
 		return
 	}
-	workspace, err := app.users.Workspace(user.Username, user.ID)
+	workspace, err := app.workspace(user.Username, user.ID)
 	if err != nil {
 		accountError(w, err)
 		return
@@ -132,6 +133,10 @@ func (app *webApp) claimShare(w http.ResponseWriter, r *http.Request) {
 }
 
 func (app *webApp) shareOwnerAvailable(share shares.Share) bool {
+	if strings.HasPrefix(share.UserID, "openssh:") {
+		_, err := app.workspace(share.Username, share.UserID)
+		return err == nil
+	}
 	owner, exists := app.users.Lookup(share.Username)
 	return exists && !owner.Disabled && owner.ID == share.UserID
 }
@@ -147,7 +152,7 @@ func (app *webApp) guestShare(w http.ResponseWriter, r *http.Request) (shares.Sh
 		shareError(w, err)
 		return shares.Share{}, nil, false
 	}
-	workspace, err := app.users.Workspace(share.Username, share.UserID)
+	workspace, err := app.workspace(share.Username, share.UserID)
 	if err != nil {
 		shareError(w, shares.ErrUnavailable)
 		return shares.Share{}, nil, false

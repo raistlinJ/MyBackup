@@ -48,6 +48,43 @@ func request(t *testing.T, mux http.Handler, method, url, body string, status in
 	return result
 }
 
+func TestNonMediaFileInfo(t *testing.T) {
+	workspace, mux := testLibrary(t)
+	const name = "files/archive.bin"
+	if err := workspace.Root.WriteFile(name, []byte{0, 1, 2}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	modified := time.Date(2022, 3, 4, 5, 6, 7, 0, time.UTC)
+	if err := workspace.Root.Chtimes(name, modified, modified); err != nil {
+		t.Fatal(err)
+	}
+	result := request(t, mux, "GET", "/api/file/info?path=archive.bin", "", http.StatusOK)
+	var details struct {
+		entry
+		Created *time.Time
+	}
+	if err := json.Unmarshal(result.Body.Bytes(), &details); err != nil {
+		t.Fatal(err)
+	}
+	if details.Path != "archive.bin" || details.Size != 3 || !details.Modified.Equal(modified) {
+		t.Fatalf("unexpected file metadata: %+v", details)
+	}
+	file, err := workspace.Root.Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := creationTime(localHandle(file), info)
+	if (want == nil) != (details.Created == nil) || (want != nil && !want.Equal(*details.Created)) {
+		t.Fatalf("created = %v, want %v", details.Created, want)
+	}
+	request(t, mux, "GET", "/api/file/info?path=../archive.bin", "", http.StatusBadRequest)
+}
+
 func TestLibraryTracksRevisionsAndFileVersions(t *testing.T) {
 	workspace, mux := testLibrary(t)
 	modified := time.Date(2025, 1, 3, 14, 15, 16, 0, time.UTC)

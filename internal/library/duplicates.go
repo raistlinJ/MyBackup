@@ -9,8 +9,8 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"mybackup/internal/storage"
 	"net/http"
-	"os"
 	"sort"
 	"time"
 )
@@ -90,7 +90,7 @@ type candidate struct {
 	info fs.FileInfo
 }
 
-func (h *handler) scanDuplicates(ctx context.Context, root *os.Root, scope duplicateScope) (duplicateResults, error) {
+func (h *handler) scanDuplicates(ctx context.Context, root *storage.Root, scope duplicateScope) (duplicateResults, error) {
 	result := duplicateResults{Groups: make([]duplicateGroup, 0)}
 	bySize := make(map[int64][]candidate)
 	err := walkFiles(ctx, root, scope.folder, func(name string, file fs.DirEntry) error {
@@ -119,7 +119,20 @@ func (h *handler) scanDuplicates(ctx context.Context, root *os.Root, scope dupli
 		}
 		byHash := make(map[string][]entry)
 		for _, candidate := range candidates {
-			digest, info, err := digestFile(ctx, root, candidate.name, buffer, nil)
+			info := candidate.info
+			var digest string
+			var err error
+			catalog, id := root.Catalog()
+			generation := root.Generation()
+			if catalog != nil {
+				digest, err = catalog.Hash(ctx, id, candidate.name, info)
+			}
+			if digest == "" && err == nil {
+				digest, info, err = digestFile(ctx, root, candidate.name, buffer, nil)
+				if err == nil && catalog != nil {
+					err = root.CacheIfCurrent(generation, func() error { return catalog.SaveHash(ctx, id, candidate.name, digest, info) })
+				}
+			}
 			if ctx.Err() != nil {
 				return result, ctx.Err()
 			}
@@ -157,7 +170,7 @@ func (h *handler) scanDuplicates(ctx context.Context, root *os.Root, scope dupli
 
 var errFileChanged = errors.New("file changed during hashing")
 
-func digestFile(ctx context.Context, root *os.Root, name string, buffer []byte, observer *duplicateMoveObserver) (string, fs.FileInfo, error) {
+func digestFile(ctx context.Context, root *storage.Root, name string, buffer []byte, observer *duplicateMoveObserver) (string, fs.FileInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}

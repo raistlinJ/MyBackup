@@ -13,7 +13,7 @@ import (
 )
 
 type Workspace struct {
-	Root *os.Root
+	Root *Root
 
 	// Mu serializes changes to paths. Writers counts open SFTP write handles.
 	Mu       sync.Mutex
@@ -59,7 +59,7 @@ func OpenVault(base *os.Root, name string) (*Workspace, error) {
 			return nil, err
 		}
 	}
-	return &Workspace{Root: root}, nil
+	return &Workspace{Root: &Root{local: root}}, nil
 }
 
 func checkDirectory(root *os.Root, name string) error {

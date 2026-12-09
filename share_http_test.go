@@ -422,4 +422,22 @@ func testSharedFolderRoutes(t *testing.T, vault *storage.Workspace, owner, membe
 	if _, err := vault.Root.Stat("files/Photos"); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("a collection upload created a Photos directory: %v", err)
 	}
+
+	call(member, "DELETE", ownerFolder+"/items", `{"path":"Shared"}`, "", 404)
+	call(guest, "DELETE", ownerFolder+"/items", `{"path":"Shared"}`, "", 401)
+	call(owner, "DELETE", ownerFolder+"/items", `{"path":""}`, "", 400)
+	for _, name := range []string{"Trips/notes.txt", "Shared", "Shared"} {
+		body, _ := json.Marshal(map[string]string{"path": name})
+		call(owner, "DELETE", ownerFolder+"/items", string(body), "", 204)
+	}
+	call(guest, "GET", readLink+"/file?path=notes.txt", "", "", 404)
+	call(otherGuest, "GET", writeLink+"/file?path=Shared%2Fphoto.txt", "", "", 404)
+	if got := call(guest, "GET", readLink+"/file?path="+url.QueryEscape("notes (2).txt"), "", "", 200); string(got) != "Archive" {
+		t.Fatalf("sibling alias changed after removal: %q", got)
+	}
+	for name, want := range map[string]string{"Trips/notes.txt": "Trips", "Shared/photo.txt": "shared photo"} {
+		if data, err := vault.Root.ReadFile("files/" + name); err != nil || string(data) != want {
+			t.Fatalf("removing reference changed vault file %s: %q, %v", name, data, err)
+		}
+	}
 }

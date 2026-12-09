@@ -176,6 +176,25 @@ func (s *Store) AddFolderItems(userID, id string, items []Reference) (Folder, er
 	return s.addFolderItems(entry, items)
 }
 
+// RemoveFolderItem unlinks one vault path from an owned collection.
+func (s *Store) RemoveFolderItem(userID, id, name string) (Folder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, exists := s.folders[id]
+	if !exists || entry.OwnerID != userID || entry.RemovedAt != nil {
+		return Folder{}, ErrUnavailable
+	}
+	if !validReferencePath(name) {
+		return Folder{}, ErrInvalid
+	}
+	index := slices.IndexFunc(entry.Items, func(item Reference) bool { return item.Path == name })
+	if index < 0 {
+		return entry.snapshot(), nil
+	}
+	entry.Items = slices.Delete(slices.Clone(entry.Items), index, index+1)
+	return s.saveFolder(entry)
+}
+
 // AddFolderItemsFromLink validates a writable link session and appends its references
 // under the same lock, so a revoked session cannot publish into a restored folder.
 func (s *Store) AddFolderItemsFromLink(id, secret string, items []Reference) (Folder, error) {

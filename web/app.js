@@ -1579,10 +1579,20 @@ async function revokeShare(id) {
 }
 
 function connectionDetails() {
-  const {host, port, fingerprint} = session.sftp;
+  const primary = endpointDetails(session.sftp, session.transferUser || session.username, session.filesRoot);
+  const direct = session.directSFTP;
+  if (!direct) return primary;
+  return `<h3>MyBackup member access</h3>${primary}<details><summary>Standalone SFTP access</summary>${endpointDetails(direct, direct.username, direct.folder)}</details>`;
+}
+
+function endpointDetails({host, port, fingerprint}, username, folder) {
+  if (!host || !port) return '<p>Upstream SFTP is not configured.</p>';
+  if (session.standaloneSFTP && !session.transferUser && session.provider !== 'openssh') {
+    return `<p>Direct transfers use a separate login on ${escape(host)}. Ask your administrator to assign your SFTP login and folder.</p>`;
+  }
   const hostname = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
-  const command = `sftp -P ${port} ${session.username}@${hostname}`;
-  return `<div class="stack"><dl class="connection-details"><dt>Host</dt><dd>${escape(host)}</dd><dt>Port</dt><dd>${escape(port)}</dd><dt>Username</dt><dd>${escape(session.username)}</dd><dt>Host key</dt><dd><code>${escape(fingerprint)}</code></dd></dl><code class="command">${escape(command)}</code></div>`;
+  const command = `sftp -P ${port} ${username}@${hostname}`;
+  return `<div class="stack"><dl class="connection-details"><dt>Host</dt><dd>${escape(host)}</dd><dt>Port</dt><dd>${escape(port)}</dd><dt>Username</dt><dd>${escape(username)}</dd>${folder ? `<dt>Library folder</dt><dd>${escape(folder)}</dd>` : ''}<dt>Host key</dt><dd><code>${escape(fingerprint)}</code></dd></dl><code class="command">${escape(command)}</code></div>`;
 }
 
 function connection() {
@@ -2023,8 +2033,62 @@ function publicKeys(fields) {
   return String(fields.get('sshKeys') || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
 }
 
+async function upstreamForm() {
+  const {settings, members, hasKey} = await api('/api/admin/upstream');
+  function input(name, label, value, attrs = '') {
+    return `<label>${label}<input name="${escape(name)}" value="${escape(value)}" autocomplete="off" spellcheck="false" ${attrs}></label>`;
+  }
+  showDialog('Upstream SFTP', `<form id="upstream-form" class="stack">
+    <fieldset class="stack"><legend>Server connection</legend>
+    ${input('host', 'Hostname', settings.host, 'required')}
+    ${input('port', 'Port', settings.port || 22, 'type="number" min="1" max="65535" required')}
+    ${input('fingerprint','Verified SSH host key fingerprint',settings.fingerprint,'placeholder="SHA256:…" required')}
+    ${input('username','Storage account username',settings.username,'required')}
+    <label>Storage account private key<textarea name="privateKey" rows="3" autocomplete="off" spellcheck="false" ${hasKey ? 'placeholder="Leave blank to keep the saved key"' : 'placeholder="Paste the dedicated SSH private key" required'}></textarea></label></fieldset>
+    <fieldset class="stack"><legend>Storage folders</legend>
+    ${input('membersRoot','Members directory',settings.membersRoot,'placeholder="/backups/members" required')}
+    ${input('stateRoot','Private state directory',settings.stateRoot,'placeholder="/backups/mybackup-private" required')}
+    <p class="quiet">Use existing directories on the same filesystem. The state directory must be private to the storage account (0700).</p></fieldset>
+    <details><summary>Member libraries and direct transfers</summary><p>Choose existing libraries as seen by the storage account. Members can use their MyBackup password or registered key for camera backup. If a member also has a standalone SFTP login, enter its username and library path here.</p>
+    ${members.map(({id, username, folder}) => {
+      const client = settings.clients?.[id];
+      return `<fieldset class="stack" data-member="${escape(id)}"><legend>${escape(username)}</legend>
+        ${folder ? `<p>Library under members directory: ${escape(folder)}</p>` : input('library-' + id, 'Existing library (optional)', settings.libraries?.[id], 'placeholder="Default private folder"')}
+        ${input('login-' + id,'Direct SFTP username (optional)',client?.username)}
+        ${input('root-' + id,'Library path for this login',client?.folder,'placeholder="/ or /backup"')}</fieldset>`;
+    }).join('')}</details>
+    <details><summary>OpenSSH administrator sign-in</summary><div class="stack">
+    ${input('vaultAdmin','MyBackup administrator to bind (optional)',settings.vaultAdmin)}
+    ${input('accountsURL','HTTPS system accounts console (optional)',settings.accountsURL,'type="url"')}
+    </div></details>
+    <p>Applying signs everyone out and disconnects active MyBackup SFTP transfers. Switching libraries leaves originals in place and starts a separate set of shares.</p>
+    <p class="form-error" role="alert" hidden></p><div class="row end">${button('Cancel','close',{appearance:'plain'})}<button type="submit" class="button primary">Verify and apply</button></div>
+    </form>`, true);
+}
+
+async function saveUpstream(fields, form) {
+  const body = {};
+  for (const name of ['host','username','fingerprint','membersRoot','stateRoot','vaultAdmin','accountsURL','privateKey']) {
+    body[name] = fields.get(name).trim();
+  }
+  if (body.privateKey) body.privateKey += '\n';
+  body.port = Number(fields.get('port'));
+  body.libraries = {};
+  body.clients = {};
+  for (const row of form.querySelectorAll('[data-member]')) {
+    const id = row.dataset.member;
+    const library = fields.get('library-' + id)?.trim();
+    const username = fields.get('login-' + id).trim();
+    const folder = fields.get('root-' + id).trim();
+    if (library) body.libraries[id] = library;
+    if (username || folder) body.clients[id] = {username, folder};
+  }
+  await api('/api/admin/upstream', {method:'PUT', body});
+  location.reload();
+}
+
 async function usersView(signal) {
-  main.innerHTML = `${header('Users', 'Manage who can sign in and connect over SFTP.', button('Add user', 'add-user', {appearance: 'primary', glyph: 'plus'}))}<div id="items">${loading()}</div>`;
+  main.innerHTML = `${header('Users', 'Manage vault accounts and storage.', button('Upstream SFTP', 'upstream-settings') + button('Add user', 'add-user', {appearance: 'primary', glyph: 'plus'}))}<div id="items">${loading()}</div>`;
   const result = await api('/api/users', {signal});
   if (signal.aborted) return;
   const records = result.users || [];
@@ -2045,8 +2109,9 @@ function userForm(user) {
   showDialog(edit ? `Manage ${user.username}` : 'Add user', `<form id="user-form" class="stack" data-username="${escape(user?.username)}">
     ${edit ? '' : '<label>Username<input name="username" autocomplete="off" spellcheck="false" autocapitalize="none" required></label>'}
     <label>${edit ? 'New password' : 'Password'}<input type="password" name="password" autocomplete="new-password" ${edit ? 'placeholder="Leave blank to keep the current password"' : 'required'}></label>
+    ${session.remoteStorage && !edit ? '<label>SFTP folder (optional)<input name="storageFolder" autocomplete="off" placeholder="New private folder"></label><p class="quiet">Choose a folder under the members directory. This user will have access to its existing contents.</p>' : ''}
     ${publicKeysLabel(user?.sshKeys || [])}
-    <div class="row"><label class="choose-label"><input type="checkbox" name="admin"${user?.admin ? ' checked' : ''}>Admin access</label>${edit ? `<label class="choose-label"><input type="checkbox" name="disabled"${user.disabled ? ' checked' : ''}>Disable account</label>` : ''}</div>
+    <div class="row">${session.hostManagedAdmin ? '' : `<label class="choose-label"><input type="checkbox" name="admin"${user?.admin ? ' checked' : ''}>Admin access</label>`}${edit ? `<label class="choose-label"><input type="checkbox" name="disabled"${user.disabled ? ' checked' : ''}>Disable account</label>` : ''}</div>
     <p class="form-error" role="alert" hidden></p>
     <div class="row end">${button('Cancel', 'close', {appearance: 'plain'})}<button type="submit" class="button primary">${edit ? 'Save changes' : 'Add user'}</button></div>
   </form>`);
@@ -2054,13 +2119,16 @@ function userForm(user) {
 
 async function saveUser(fields, username) {
   const password = fields.get('password');
-  const body = {admin: fields.has('admin'), sshKeys: publicKeys(fields)};
+  const body = {};
+  body.sshKeys = publicKeys(fields);
+  if (!session.hostManagedAdmin) body.admin = fields.has('admin');
   if (password) body.password = password;
   if (username) {
     body.disabled = fields.has('disabled');
     await api(`/api/users/${encodeURIComponent(username)}`, {method: 'PATCH', body});
   } else {
     body.username = fields.get('username');
+    if (fields.get('storageFolder')) body.storageFolder = fields.get('storageFolder');
     await api('/api/users', {method: 'POST', body});
   }
   dialog.close();
@@ -2081,17 +2149,23 @@ async function deleteUser(username) {
 }
 
 function accountView() {
+  if (session.provider === 'openssh') {
+    main.innerHTML = header('Account', escape(session.username), button('Sign out', 'signout')) +
+      (session.systemAccountsURL ? `<p><a class="button" href="${escape(session.systemAccountsURL)}" target="_blank" rel="noopener noreferrer">Manage system users</a></p>` : '') +
+      `<section class="surface panel stack"><h2>SFTP connection</h2>${connectionDetails()}</section>`;
+    return;
+  }
   main.innerHTML = `${header('Account', `Signed in as ${escape(session.username)}.`, button('Sign out', 'signout'))}
-    <div class="account-grid"><section class="surface panel preferences"><h2>Password</h2><p class="subtle">Update the password for web and SFTP access.</p>
+    <div class="account-grid"><section class="surface panel preferences"><h2>Password</h2><p class="subtle">Update your MyBackup sign-in password.</p>
       <form id="password-form" class="stack"><label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required></label>
         <label>New password<input name="password" type="password" autocomplete="new-password" required></label>
         <label>Confirm new password<input name="confirm" type="password" autocomplete="new-password" required></label>
         <p class="form-error" role="alert" hidden></p><button type="submit" class="button primary">Change password</button></form>
-    </section><section class="surface panel preferences"><h2>SSH keys</h2><p class="subtle">Use a public key to sign in through your SFTP client.</p>
+    </section>${session.standaloneSFTP ? '' : `<section class="surface panel preferences"><h2>SSH keys</h2><p class="subtle">Use a public key to sign in through your SFTP client.</p>
       <form id="keys-form" class="stack">${publicKeysLabel(session.sshKeys || [])}
         <label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required></label>
         <p class="form-error" role="alert" hidden></p><button type="submit" class="button primary">Save SSH keys</button></form>
-    </section></div>
+    </section>`}</div>
     <section class="surface panel stack"><h2>SFTP connection</h2>${connectionDetails()}</section>`;
 }
 
@@ -2203,6 +2277,7 @@ const actions = {
   'restore-selected-trash': () => confirmTrashSelection('restore'),
   'purge-selected-trash': () => confirmTrashSelection('purge'),
   'add-user': () => userForm(),
+  'upstream-settings': upstreamForm,
   'manage-user': (username) => { if (users.has(username)) userForm(users.get(username)); },
   'remove-user': removeUser,
   signout,
@@ -2222,7 +2297,11 @@ const confirmations = {
 
 const forms = {
   'signin-form': async (fields) => {
-    const account = await api('/api/login', {method: 'POST', body: {username: fields.get('username'), password: fields.get('password')}});
+    const openssh = fields.has('openssh');
+    const body = {username: fields.get('username'), password: fields.get('password')};
+    if (openssh) body.admin = fields.has('hostAdmin');
+    const account = await api(openssh ? '/api/sftp/login' : '/api/login', {method: 'POST', body});
+    el('#openssh-admin').hidden = true;
     el('#signin-form').reset();
     showWorkspace(account);
   },
@@ -2234,6 +2313,7 @@ const forms = {
   'share-form': createShare,
   'shared-folder-form': saveSharedFolder,
   'confirm-form': (_, form) => confirmations[form.dataset.operation](form.dataset.value, form),
+  'upstream-form': saveUpstream,
   'user-form': (fields, form) => saveUser(fields, form.dataset.username),
   'password-form': (fields, form) => savePassword(form, fields),
   'keys-form': (fields, form) => saveKeys(form, fields),
@@ -2391,4 +2471,10 @@ mobileLayout.addEventListener('change', ({matches}) => {
 });
 
 for (const node of document.querySelectorAll('[data-icon]')) node.innerHTML = svg(node.dataset.icon);
+fetch('/api/sftp/service').then(async response => {
+  if (response.ok && (await response.json()).fingerprint) el('#sftp-login-options').hidden = false;
+}).catch(() => {});
+el('#signin-form').elements.openssh.addEventListener('change', event => {
+  el('#openssh-admin').hidden = !event.target.checked;
+});
 api('/api/session').then(showWorkspace).catch(() => showSignin());

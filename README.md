@@ -1,8 +1,8 @@
 # MyBackup
 
-MyBackup is a self-hosted file vault with an SFTP server and a responsive web client. A desktop, phone, or scheduled backup job can upload with a standard SFTP client. The web app reads the same vault and picks up changes made over SFTP or directly on the server.
+MyBackup is a self-hosted file vault with a responsive web client and support for standalone SFTP storage. A desktop, phone, or scheduled backup job can upload with a standard SFTP client. The web app reads the same vault and picks up changes made over SFTP or directly on the server.
 
-- **Accounts** give each person a private vault. Administrators manage users. Users can sign in over SFTP with a password or SSH key.
+- **Accounts** give each person a private vault. Administrators manage users. Direct SFTP clients authenticate to the storage host with accounts provisioned there.
 - **Files** supports uploads, folder creation, sorting, filename search with optional regex, and multi-select actions for sharing, ZIP downloads, and recoverable deletion.
 - **Media** shows photos and videos by capture month with thumbnails, previews, and a timeline for jumping between months.
 - **Duplicates** finds exact copies by content and lets you choose a keeper before moving extras to Trash.
@@ -27,28 +27,81 @@ Edit `.env` and set `MYBACKUP_ADMIN_PASSWORD` to a password of at least 12 chara
 
 Docker Compose, `go run .`, and the standalone binary read `.env` in the working directory. Exported environment variables take precedence. The example groups settings by where they apply. Git ignores `.env`.
 
+## Store originals on an SFTP server
+
+1. On the standalone SFTP server, give a dedicated storage account a key and read/write access to the existing libraries. Prepare a members directory and a separate private state directory (mode `0700`) on the same filesystem. MyBackup uses the latter for staging, Trash, and login proofs.
+2. Sign in to the MyBackup web app as administrator and open **Users → Upstream SFTP**. Enter the hostname, port, verified SHA256 host-key fingerprint, storage username, its unencrypted private key, and both directory paths as seen by that account. Use HTTPS when administering a remote installation.
+3. Under **Member libraries and direct transfers**, select each existing account’s library by absolute path. Leaving it blank uses its assigned folder under the members directory, or creates a private account-ID folder for an existing local user. Future members can adopt an existing folder through **Users → Add user → SFTP folder**.
+4. For camera backup, vault members can connect to **MyBackup’s SFTP endpoint** with their MyBackup password or registered SSH key. Each login starts at the root of its assigned library. MyBackup uses the storage account to write upstream. To offer direct transfers as well, provision a separate login on the standalone server with permission to the member’s library. Under **Member libraries and direct transfers**, enter its **Direct SFTP username** and the library path as that login sees it. For example, the storage account might see `/backups/members/maya` while Maya sees `/library`. Keep state, library roots, and their ancestors under trusted control. For untrusted direct writers use an SFTP-only account confined to its library and prohibit creating symbolic or hard links and alternate shell access to the managed tree.
+5. Optionally bind the storage OS login to an existing MyBackup administrator under **OpenSSH administrator sign-in**. That administrator then uses **Sign in with OpenSSH → Admin mode**. The optional HTTPS system accounts console can be used to provision real OS accounts.
+6. Choose **Verify and apply**. MyBackup checks the SSH host key, service login, and library paths before switching. Active web sessions sign out and member SFTP clients must reconnect. The service keeps originals in place and isolates guest links when the storage location or library mappings change. Clients connected directly to the standalone host can continue transferring while MyBackup is offline.
+
+MyBackup serves HTTP(S) and member SFTP. Both endpoints use the same library-relative paths. With a standalone library root of `/library`, a member upload to `/Photos/2026-12/clip.mov` is the same original as `/library/Photos/2026-12/clip.mov` on the standalone connection. The member listener defaults to `127.0.0.1:2022` and reuses the SSH host key in the data directory. Configure a reachable interface and hostname for phone access. The admin configuration and private key are saved under `MYBACKUP_DATA/upstream-sftp.json` with owner-only permissions. Existing installations using `MYBACKUP_SFTP_STORAGE_CONFIG` can import their previous configuration automatically. Saving from the admin page takes precedence on subsequent starts.
+
+- **Index and thumbnails.** The service keeps its SQLite catalog, duplicate hashes, and generated thumbnails under `MYBACKUP_DATA/sftp-cache/`. It checks libraries at startup, about once a minute after each background pass, and on demand. Files opens the live remote folder. The gallery reuses metadata for files whose size and modification time match. A manual Media refresh rebuilds derived data for that library, including when an external tool has preserved both size and timestamp. Originals download over SFTP as needed. Some video previews temporarily stage a private seekable file on the MyBackup machine.
+
+## Use OpenSSH with a mounted workspace
+
+Run the MyBackup HTTPS service on the OpenSSH host to give its users Files, Media, Duplicate Scan, Trash, shared folders, and guest links over the files they already store there. The service must stay online for guests to open links. The initial MyBackup administrator performs the server setup. SFTP users sign in with their existing host accounts.
+
+1. Give each mapped user a dedicated workspace. Its `files/` directory holds everything visible in the library. Its sibling `trash/` holds recoverable deletions. Keep both on the same filesystem with hard-link and atomic rename support. To use an existing library in place, choose its parent if the directory is named `files`, or arrange the filesystem layout so that the service sees it at `files/` and can move items to `trash/` on that same mount.
+2. Create a third sibling directory named `.mybackup-login/`. The mapped SFTP user must be able to create proof files there. MyBackup must be able to read and remove them. Restrict the directory and its ancestors so **only that identity and trusted service administrators** can write, replace, or redirect it. Use a private owner or dedicated per-user group and inherited ACLs as appropriate. Make files and Trash readable and writable by both the account and the unprivileged MyBackup service. The mapping delegates access to the whole library through that service.
+3. Save the following configuration outside the writable workspaces. Set `MYBACKUP_EXTERNAL_SFTP_CONFIG` to its absolute path and restart MyBackup. Replace the example fingerprint with the SHA256 fingerprint of the SSH host key used by clients. For example, on the OpenSSH host, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256` for an Ed25519 key.
+4. Serve the gateway at an HTTPS address reachable from the phone and from people opening links. For an admin account, set `allowAdmin` and point `accountsURL` at the host’s HTTPS Cockpit console. Cockpit authenticates the operator and enforces the host’s privileges for account changes. [Cockpit account management](https://cockpit-project.org/guide/latest/features.html)
+
+```json
+{
+  "host": "sftp.example.com",
+  "port": 22,
+  "fingerprint": "SHA256:REPLACE_WITH_THE_HOST_KEY_FINGERPRINT",
+  "accountsURL": "https://sftp.example.com:9090",
+  "users": [
+    {
+      "username": "maya",
+      "id": "maya-001",
+      "workspace": "/srv/sftp/maya/backup",
+      "remoteWorkspace": "/backup",
+      "allowAdmin": true
+    },
+    {
+      "username": "sam",
+      "id": "sam-001",
+      "workspace": "/srv/sftp/sam/backup",
+      "remoteWorkspace": "/backup",
+      "allowAdmin": false
+    }
+  ]
+}
+```
+
+Here, each account sees its own `/backup` inside its SFTP chroot, and backs up to `/backup/files/Photos`. `workspace` is the actual path MyBackup can open. A container needs that workspace mounted read-write and the configuration mounted read-only, with the environment variable pointing to the container path. If MyBackup runs on another machine, it needs a filesystem mount with the same storage and rename semantics. An SFTP hostname alone suffices for direct iOS camera backup.
+
+Use a stable, unique `id` for each identity. Adding a Linux user in Cockpit gives them a host account. To give that account vault features, provision its workspace, add its mapping and restart the service. When retiring an identity, remove its mapping and restart to end its MyBackup sessions and disable its guest links. Never reuse its ID for another person. Locking a host account affects new SSH authentications according to the host’s SSH policy. Existing MyBackup sessions last up to 12 hours, and guest links have their own revocation and expiration.
+
+In the browser, select **Sign in with OpenSSH** to sign in with a host password. On iPhone or iPad, choose **Back up to SFTP** and enter the **Vault service URL**. The phone verifies the SSH host key and writes a single-use proof over SFTP, so the vault service receives neither the SSH password nor the private key. **Admin mode** requests the system account console for the session.
+
 ## Run with Docker Compose
 
 ```sh
 docker compose up -d --build
 ```
 
-Compose builds `mybackup:local` with FFmpeg. By default, it stores accounts, backups, Trash, and the SSH host key in the `mybackup-data` named volume. The web app is at [http://127.0.0.1:8080](http://127.0.0.1:8080). SFTP is available at `127.0.0.1:2022`.
+Compose builds `mybackup:local` with FFmpeg. By default, it stores accounts, local backups, Trash, and upstream settings in the `mybackup-data` named volume. The web app is at [http://127.0.0.1:8080](http://127.0.0.1:8080).
 
 After verifying the first sign-in, clear `MYBACKUP_ADMIN_PASSWORD` in `.env` and unset any exported value. Recreate the service with `docker compose up -d --force-recreate mybackup` to remove the bootstrap password from the container configuration. Use the same Compose files you used to start the service. `docker compose down` stops the service and keeps the volume.
 
 | Compose setting | Default or purpose |
 | --- | --- |
 | `MYBACKUP_DATA_HOST_DIR` | Host directory for `/data`, including accounts, the SSH host key, and the default vaults. Uses the named volume when unset. |
-| `MYBACKUP_HTTP_BIND`, `MYBACKUP_SFTP_BIND` | Host interfaces for the published ports. Both default to `127.0.0.1`. |
-| `MYBACKUP_HTTP_PORT`, `MYBACKUP_SFTP_PORT` | Host ports, defaulting to `8080` and `2022`. |
-| `MYBACKUP_SFTP_HOST`, `MYBACKUP_SFTP_ADVERTISED_PORT` | Optional public connection details shown in the browser. Useful behind a port forward. |
+| `MYBACKUP_HTTP_BIND` | Web listener interface. Defaults to `127.0.0.1`. |
+| `MYBACKUP_HTTP_PORT` | Web port, defaulting to `8080`. |
+| `MYBACKUP_SFTP_BIND`, `MYBACKUP_SFTP_PORT` | Published member SFTP interface and port. Defaults to `127.0.0.1:2022`. |
 | `MYBACKUP_SECURE_COOKIES` | Set to `1` when serving the web app through an HTTPS reverse proxy. |
 | `MYBACKUP_TRUST_PROXY_HEADERS` | Set to `1` when only a reverse proxy that sets `X-Real-IP` can reach the app's HTTP port. |
 
 ### Add HTTPS with Nginx
 
-Use the Compose HTTPS override with Docker Compose v2.24.4 or later to publish the web app through Nginx. It enables secure web and guest cookies and keeps the app's HTTP listener inside Docker. SFTP keeps its separate host port and bind address.
+Use the Compose HTTPS override with Docker Compose v2.24.4 or later to publish the web app through Nginx. It enables secure web and guest cookies and keeps the app's HTTP listener inside Docker.
 
 Create `nginx/ssl/` and place `fullchain.pem` and `privkey.pem` there. Compose bind-mounts that directory read-only at `/etc/nginx/ssl` in the Nginx container. Use a certificate that covers the hostname recipients will use. If your certificates live elsewhere, set `MYBACKUP_TLS_DIR` in `.env`. Existing installs can keep using `MYBACKUP_TLS_DIR=./tls`.
 
@@ -56,7 +109,7 @@ Create `nginx/ssl/` and place `fullchain.pem` and `privkey.pem` there. Compose b
 docker compose -f compose.yaml -f compose.https.yaml up -d --build
 ```
 
-Open `https://localhost` for the default loopback binding with a certificate for `localhost`. For remote access, open the hostname on your certificate and set `MYBACKUP_HTTPS_BIND` to a reachable host address, or `0.0.0.0` for all IPv4 interfaces. Use `MYBACKUP_HTTPS_PORT` to change the default port `443`. Remote SFTP uses its own `MYBACKUP_SFTP_BIND` and `MYBACKUP_SFTP_PORT` settings.
+Open `https://localhost` for the default loopback binding with a certificate for `localhost`. For remote access, open the hostname on your certificate and set `MYBACKUP_HTTPS_BIND` to a reachable host address, or `0.0.0.0` for all IPv4 interfaces. Use `MYBACKUP_HTTPS_PORT` to change the default port `443`.
 
 Include `-f compose.vaults.yaml` if you mount the vaults separately, and keep the same Compose flags for subsequent commands. After renewing the PEM files, reload them with `docker compose -f compose.yaml -f compose.https.yaml exec nginx nginx -s reload`.
 
@@ -102,7 +155,7 @@ For a local run on a different web port, set `MYBACKUP_HTTP_ADDR=127.0.0.1:8081`
 4. Open **Files** and browse to the destination. Choose **New folder** to create an empty folder, or **Upload files** or **Upload folder** to copy items from your device. Browser uploads accept up to 2 GiB per file and skip existing filenames. For a folder backup that includes empty directories, use SFTP.
 
 ```sh
-sftp -P 2022 admin@127.0.0.1
+sftp -P 2022 maya@mybackup.example.com
 ```
 
 At the `sftp>` prompt, run `put -pR /path/to/Photos` to upload a directory and preserve file modification times. Duplicate scans use those timestamps to match a date range.
@@ -153,7 +206,7 @@ After the copy succeeds, set `MYBACKUP_DATA_HOST_DIR=./data` and run `docker com
 
 ### Store only the vaults in a host directory
 
-MyBackup creates a private `<username>--<id>` directory when you create an account. It contains `files/`, which is the root of that user's SFTP session and web library, and `trash/` for items moved to Trash. The default base directory is `vaults/` inside `MYBACKUP_DATA`.
+MyBackup creates a private `<username>--<id>` directory when you create an account. It contains `files/`, which is the root of that user's local web library, and `trash/` for items moved to Trash. The default base directory is `vaults/` inside `MYBACKUP_DATA`.
 
 For a standalone deployment, set `MYBACKUP_VAULTS_DIR` in `.env` to the desired base directory. The process must be able to create or write to that directory.
 
@@ -225,7 +278,7 @@ In **Shares**, choose **Remove** to permanently delete a shared folder's collect
 
 ## Configure hosting
 
-Both listeners default to loopback. For network access, expose the SFTP listener on the intended interface and serve the web app over HTTPS. You can configure a certificate in MyBackup or run it behind a TLS reverse proxy pointed at the loopback web listener. Pass the external `Host` header through the proxy and enable secure cookies there.
+The HTTP listener defaults to loopback. For network access, serve the web app over HTTPS. You can configure a certificate in MyBackup or run it behind a TLS reverse proxy pointed at the loopback web listener. Pass the external `Host` header through the proxy and enable secure cookies there.
 
 | Environment variable | Default or purpose |
 | --- | --- |
@@ -234,14 +287,13 @@ Both listeners default to loopback. For network access, expose the SFTP listener
 | `MYBACKUP_ADMIN_USER` | `admin`. Applies during first startup. |
 | `MYBACKUP_ADMIN_PASSWORD`, `MYBACKUP_ADMIN_PASSWORD_FILE` | Bootstrap password or file containing it. |
 | `MYBACKUP_HTTP_ADDR` | `127.0.0.1:8080` |
-| `MYBACKUP_SFTP_ADDR` | `127.0.0.1:2022` |
-| `MYBACKUP_SFTP_HOST` | Public SFTP hostname shown in the web client. Defaults to the web hostname. |
-| `MYBACKUP_SFTP_ADVERTISED_PORT` | Public SFTP port shown in the web client. Defaults to the listener port. The standalone app also accepts `MYBACKUP_SFTP_PORT` for compatibility. |
+| `MYBACKUP_SFTP_ADDR` | Standalone executable’s member listener, default `127.0.0.1:2022`. |
+| `MYBACKUP_SFTP_HOST`, `MYBACKUP_SFTP_ADVERTISED_PORT` | Member endpoint shown to clients. Defaults to the web request hostname and listener port. |
 | `MYBACKUP_TLS_CERT`, `MYBACKUP_TLS_KEY` | Paths to a PEM certificate and key for built-in HTTPS. |
 | `MYBACKUP_SECURE_COOKIES` | Set to `1` behind an HTTPS reverse proxy. Built-in HTTPS enables secure cookies automatically. |
 | `MYBACKUP_TRUST_PROXY_HEADERS` | Set to `1` when the HTTP listener is accessible only through a reverse proxy that sets `X-Real-IP`. This preserves per-client sign-in rate limits. The Nginx override sets it automatically. |
 
-Use one MyBackup process per data directory and vault base. Store the vault base on a filesystem with enough capacity for active files and Trash. Disabling or removing an account revokes access and keeps its vault under the configured base directory. To recover the data into another account, copy it from the preserved vault as the server operator. For a recoverable copy of the server, back up `MYBACKUP_DATA`, including `accounts.json` and `ssh_host_ed25519_key`, as well as any separately configured vault directory.
+Use one MyBackup process per data directory and vault base. Store the vault base on a filesystem with enough capacity for active files and Trash. Disabling or removing a MyBackup account revokes its MyBackup access and preserves its library. Revoke any direct SFTP login separately on the storage host. To recover the data into another account, copy it from the preserved vault as the server operator. For a recoverable copy of the server, back up `MYBACKUP_DATA`, including `accounts.json`, `ssh_host_ed25519_key`, and any saved upstream configuration, as well as any separately configured vault directory.
 
 ## Development
 

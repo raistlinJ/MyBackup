@@ -19,11 +19,6 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-
-	"mybackup/internal/accounts"
-	"mybackup/internal/shares"
-	"mybackup/internal/storage"
-	"mybackup/internal/transfer"
 )
 
 //go:embed web
@@ -71,45 +66,12 @@ func run() error {
 			return err
 		}
 	}
-	users, err := accounts.Open(dataDir, vaultDir, username, password)
-	if err != nil {
-		return err
-	}
-	defer users.Close()
-	shareStore, err := shares.Open(dataDir)
-	if err != nil {
-		return err
-	}
-
-	sshServer, err := transfer.New(dataDir, func(username, password string) bool {
-		_, ok := users.Authenticate(username, password)
-		return ok
-	}, users.AllowsKey, func(username string) (*storage.Workspace, error) {
-		return users.Workspace(username, "")
-	})
-	if err != nil {
-		return err
-	}
-	defer sshServer.Close()
-
-	sshListener, err := net.Listen("tcp", settings.or("MYBACKUP_SFTP_ADDR", "127.0.0.1:2022"))
-	if err != nil {
-		return fmt.Errorf("listen for SFTP: %w", err)
-	}
-	defer sshListener.Close()
 	webListener, err := net.Listen("tcp", settings.or("MYBACKUP_HTTP_ADDR", "127.0.0.1:8080"))
 	if err != nil {
 		return fmt.Errorf("listen for web access: %w", err)
 	}
 	defer webListener.Close()
 
-	port := sshListener.Addr().(*net.TCPAddr).Port
-	if publicPort := settings.or("MYBACKUP_SFTP_ADVERTISED_PORT", settings.get("MYBACKUP_SFTP_PORT")); publicPort != "" {
-		port, err = strconv.Atoi(publicPort)
-		if err != nil || port < 1 || port > 65535 {
-			return errors.New("the advertised SFTP port must be between 1 and 65535")
-		}
-	}
 	webRoot, err := fs.Sub(webFiles, "web")
 	if err != nil {
 		return err
@@ -118,27 +80,35 @@ func run() error {
 	if (cert == "") != (key == "") {
 		return errors.New("set both MYBACKUP_TLS_CERT and MYBACKUP_TLS_KEY for HTTPS")
 	}
-	app := &webApp{
-		users:             users,
-		shares:            shareStore,
-		disconnect:        sshServer.Disconnect,
-		secure:            cert != "" || settings.get("MYBACKUP_SECURE_COOKIES") == "1",
-		trustProxyHeaders: settings.get("MYBACKUP_TRUST_PROXY_HEADERS") == "1",
-		sftp:              sftpDetails{Host: settings.get("MYBACKUP_SFTP_HOST"), Port: port, Fingerprint: sshServer.Fingerprint()},
-		sessions:          make(map[string]browserSession),
-		loginLimits:       make(map[string]loginLimit),
+	memberListener, err := net.Listen("tcp", settings.or("MYBACKUP_SFTP_ADDR", "127.0.0.1:2022"))
+	if err != nil {
+		return fmt.Errorf("listen for member SFTP: %w", err)
 	}
+	defer memberListener.Close()
+	port := memberListener.Addr().(*net.TCPAddr).Port
+	if public := settings.or("MYBACKUP_SFTP_ADVERTISED_PORT", settings.get("MYBACKUP_SFTP_PORT")); public != "" {
+		port, err = strconv.Atoi(public)
+		if err != nil || port < 1 || port > 65535 {
+			return errors.New("the advertised SFTP port must be between 1 and 65535")
+		}
+	}
+	runtime := &vaultRuntime{memberEndpoint: sftpDetails{Host: settings.get("MYBACKUP_SFTP_HOST"), Port: port}, data: dataDir, vaultDir: vaultDir, assets: webRoot, mountedConfig: settings.get("MYBACKUP_EXTERNAL_SFTP_CONFIG"),
+		secure: cert != "" || settings.get("MYBACKUP_SECURE_COOKIES") == "1", proxy: settings.get("MYBACKUP_TRUST_PROXY_HEADERS") == "1"}
+	if err = runtime.start(settings.get("MYBACKUP_SFTP_STORAGE_CONFIG"), username, password); err != nil {
+		return err
+	}
+	defer func() { runtime.mu.Lock(); defer runtime.mu.Unlock(); runtime.close() }()
 	httpServer := &http.Server{
-		Handler:           app.handler(webRoot),
+		Handler:           runtime,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       time.Minute,
 	}
-	defer app.stopDuplicateMoves()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	serverErrors := make(chan error, 2)
-	go func() { serverErrors <- sshServer.Serve(sshListener) }()
+	memberFingerprint := runtime.app.sftp.Fingerprint
+	go func() { serverErrors <- runtime.serveMembers(memberListener) }()
 	go func() {
 		if cert != "" {
 			serverErrors <- httpServer.ServeTLS(webListener, cert, key)
@@ -151,7 +121,7 @@ func run() error {
 		scheme = "https"
 	}
 	log.Printf("Web %s://%s", scheme, webListener.Addr())
-	log.Printf("SFTP %s (%s)", sshListener.Addr(), sshServer.Fingerprint())
+	log.Printf("Member SFTP %s (%s)", memberListener.Addr(), memberFingerprint)
 	log.Printf("Data %s", dataDir)
 	log.Printf("Vaults %s", vaultDir)
 
@@ -159,17 +129,11 @@ func run() error {
 	case err = <-serverErrors:
 	case <-ctx.Done():
 	}
-	sshStopped := make(chan struct{})
-	go func() {
-		sshServer.Close()
-		close(sshStopped)
-	}()
 	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if shutdownErr := httpServer.Shutdown(shutdown); shutdownErr != nil {
 		httpServer.Close()
 	}
-	<-sshStopped
 	if errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
 		return nil
 	}

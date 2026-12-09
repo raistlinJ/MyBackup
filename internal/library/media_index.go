@@ -7,7 +7,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
-	"os"
+	"maps"
 	"sort"
 	"strconv"
 	"sync"
@@ -30,9 +30,10 @@ type datedMedia struct {
 }
 
 type mediaRecord struct {
-	item  datedMedia
-	month string
-	info  fs.FileInfo
+	checksum atomic.Pointer[string]
+	item     datedMedia
+	month    string
+	info     fs.FileInfo
 }
 
 type mediaMonth struct {
@@ -44,6 +45,7 @@ type mediaMonth struct {
 // A published snapshot and its records are immutable, so a month can be read
 // while a new snapshot is being built.
 type mediaSnapshot struct {
+	inventoryChanged  bool
 	revision          string
 	workspaceRevision uint64
 	checked           time.Time
@@ -132,9 +134,18 @@ func (state *mediaWorkspace) snapshot(ctx context.Context, h *handler, force boo
 		return nil, err
 	}
 	defer root.Close()
-	snapshot, err := h.scanMedia(ctx, root, current)
+	if force && root.IsRemote() {
+		if err := root.ResetCatalog(); err != nil {
+			return nil, err
+		}
+	}
+	snapshot, err := h.scanMedia(ctx, root, current, force)
 	if err != nil {
 		return nil, err
+	}
+	if snapshot.inventoryChanged && state.workspace.Revision() == sourceRevision {
+		state.workspace.MarkChanged()
+		sourceRevision = state.workspace.Revision()
 	}
 	snapshot.workspaceRevision = sourceRevision
 	snapshot.checked = time.Now()
@@ -156,7 +167,18 @@ type pendingMedia struct {
 	record *mediaRecord
 }
 
-func (h *handler) scanMedia(ctx context.Context, root *os.Root, previous *mediaSnapshot) (*mediaSnapshot, error) {
+func (h *handler) scanMedia(ctx context.Context, root *storage.Root, previous *mediaSnapshot, force bool) (*mediaSnapshot, error) {
+	catalog, id := root.Catalog()
+	generation := root.Generation()
+	var disk, mapNow map[string]storage.CatalogEntry
+	if catalog != nil {
+		var err error
+		disk, err = catalog.Entries(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		mapNow = make(map[string]storage.CatalogEntry, len(disk))
+	}
 	var known map[string]*mediaRecord
 	if previous != nil {
 		known = previous.records
@@ -164,7 +186,7 @@ func (h *handler) scanMedia(ctx context.Context, root *os.Root, previous *mediaS
 	records := make(map[string]*mediaRecord, len(known))
 	var pending []pendingMedia
 	err := walkFiles(ctx, root, ".", func(name string, file fs.DirEntry) error {
-		if mediaFor(name).kind == "" {
+		if catalog == nil && mediaFor(name).kind == "" {
 			return nil
 		}
 		info, err := file.Info()
@@ -174,7 +196,22 @@ func (h *handler) scanMedia(ctx context.Context, root *os.Root, previous *mediaS
 		if !info.Mode().IsRegular() {
 			return nil
 		}
-		if record := known[name]; record != nil && sameVersion(record.info, info) {
+		kind := mediaFor(name).kind
+		if catalog != nil {
+			item := storage.CatalogEntry{Size: info.Size(), Modified: info.ModTime().UnixNano(), Kind: kind}
+			mapNow[name] = item
+			if kind == "" {
+				return nil
+			}
+			if cached, ok := disk[name]; ok && cached.Matches(info) && !force {
+				if date, err := time.Parse(time.RFC3339Nano, cached.Date); err == nil {
+					records[name] = &mediaRecord{item: datedMedia{h.entry(name, info), date}, month: date.Format("2006-01"), info: info}
+					mapNow[name] = cached
+					return nil
+				}
+			}
+		}
+		if record := known[name]; catalog == nil && record != nil && sameVersion(record.info, info) {
 			records[name] = record
 		} else {
 			pending = append(pending, pendingMedia{name: name, info: info})
@@ -184,7 +221,7 @@ func (h *handler) scanMedia(ctx context.Context, root *os.Root, previous *mediaS
 	if err != nil {
 		return nil, err
 	}
-	if previous != nil && len(pending) == 0 && len(records) == len(known) {
+	if previous != nil && len(pending) == 0 && len(records) == len(known) && (catalog == nil || maps.Equal(disk, mapNow)) {
 		return &mediaSnapshot{revision: previous.revision, records: previous.records, months: previous.months}, nil
 	}
 
@@ -205,16 +242,28 @@ func (h *handler) scanMedia(ctx context.Context, root *os.Root, previous *mediaS
 	for _, job := range pending {
 		if job.record != nil {
 			records[job.name] = job.record
+			if catalog != nil {
+				row := mapNow[job.name]
+				row.Date = job.record.item.Date.Format(time.RFC3339Nano)
+				mapNow[job.name] = row
+			}
+		}
+	}
+	changed := catalog != nil && !maps.Equal(disk, mapNow)
+	if changed {
+		if err := root.CacheIfCurrent(generation, func() error { return catalog.Reconcile(ctx, id, disk, mapNow) }); err != nil {
+			return nil, err
 		}
 	}
 	return &mediaSnapshot{
-		revision: strconv.FormatUint(h.mediaIndex.revision.Add(1), 10),
-		records:  records,
-		months:   groupMedia(records),
+		inventoryChanged: changed,
+		revision:         strconv.FormatUint(h.mediaIndex.revision.Add(1), 10),
+		records:          records,
+		months:           groupMedia(records),
 	}, nil
 }
 
-func (h *handler) readMediaRecord(ctx context.Context, root *os.Root, name string, info fs.FileInfo) *mediaRecord {
+func (h *handler) readMediaRecord(ctx context.Context, root *storage.Root, name string, info fs.FileInfo) *mediaRecord {
 	select {
 	case <-ctx.Done():
 		return nil

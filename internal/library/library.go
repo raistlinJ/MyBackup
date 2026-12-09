@@ -3,12 +3,13 @@
 package library
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
+	"log"
 	"net/http"
-	"os"
 	"os/exec"
 	"path"
 	"strconv"
@@ -32,6 +33,11 @@ type handler struct {
 // Register adds the library routes to a mux behind the caller's authentication middleware.
 // The returned function stops queued moves before the caller closes its workspaces.
 func Register(mux *http.ServeMux, workspace func(*http.Request) *storage.Workspace, moveAccess func(*http.Request) func() bool) func() {
+	return RegisterWithIndex(mux, workspace, moveAccess, nil)
+}
+
+// RegisterWithIndex also reconciles SFTP libraries while browsers and phones are offline.
+func RegisterWithIndex(mux *http.ServeMux, workspace func(*http.Request) *storage.Workspace, moveAccess func(*http.Request) func() bool, visit func(context.Context, func(*storage.Workspace))) func() {
 	ffmpeg, _ := exec.LookPath("ffmpeg")
 	h := &handler{
 		workspace: workspace, ffmpeg: ffmpeg, workers: make(chan struct{}, 2), scans: make(chan struct{}, 2),
@@ -44,9 +50,11 @@ func Register(mux *http.ServeMux, workspace func(*http.Request) *storage.Workspa
 	mux.HandleFunc("GET /api/media", h.media)
 	mux.HandleFunc("GET /api/media/timeline", h.mediaTimeline)
 	mux.HandleFunc("GET /api/media/month", h.mediaMonth)
+	mux.HandleFunc("POST /api/media/matches", h.mediaMatches)
 	mux.HandleFunc("GET /api/media/selection", h.mediaMonthSelection)
 	mux.HandleFunc("GET /api/changes", h.changes)
 	mux.HandleFunc("GET /api/file", h.download)
+	mux.HandleFunc("GET /api/file/info", h.fileInfo)
 	mux.HandleFunc("GET /api/preview", h.preview)
 	mux.HandleFunc("GET /api/thumb", h.thumbnail)
 	mux.HandleFunc("GET /api/duplicates", h.duplicates)
@@ -57,7 +65,29 @@ func Register(mux *http.ServeMux, workspace func(*http.Request) *storage.Workspa
 	mux.HandleFunc("GET /api/trash", h.trash)
 	mux.HandleFunc("POST /api/trash/restore", h.restore)
 	mux.HandleFunc("DELETE /api/trash", h.purge)
-	return h.trashQueue.stop
+	if visit == nil {
+		return h.trashQueue.stop
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			visit(ctx, func(w *storage.Workspace) {
+				if _, err := h.mediaIndex.forWorkspace(w).snapshot(ctx, h, false); err != nil && ctx.Err() == nil {
+					log.Printf("refresh SFTP library index: %v", err)
+				}
+			})
+			timer := time.NewTimer(time.Minute)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
+	}()
+	return func() { cancel(); <-done; h.trashQueue.stop() }
 }
 
 type entry struct {
@@ -77,6 +107,9 @@ type pathSelection struct {
 
 func (h *handler) entry(name string, info fs.FileInfo) entry {
 	version := strconv.FormatInt(info.ModTime().UnixNano(), 36) + "-" + strconv.FormatInt(changeTime(info), 36)
+	if storage.RemoteFileInfo(info) {
+		version += "-" + strconv.FormatInt(info.Size(), 36)
+	}
 	item := entry{Path: name, Name: path.Base(name), Kind: "file", Size: info.Size(), Modified: info.ModTime().UTC(), Version: version}
 	if info.IsDir() {
 		item.Kind = "folder"
@@ -97,6 +130,12 @@ func (h *handler) changes(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, http.StatusUnauthorized, "Sign in to access your files.")
 		return
 	}
+	if workspace.Root.IsRemote() {
+		if _, err := h.mediaIndex.forWorkspace(workspace).snapshot(r.Context(), h, false); err != nil {
+			fileError(w, err)
+			return
+		}
+	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	jsonResponse(w, struct {
 		Revision string `json:"revision"`
@@ -107,7 +146,7 @@ func workspaceRevision(workspace *storage.Workspace) string {
 	return strconv.FormatUint(workspace.Revision(), 10)
 }
 
-func (h *handler) withFiles(w http.ResponseWriter, r *http.Request) (*os.Root, bool) {
+func (h *handler) withFiles(w http.ResponseWriter, r *http.Request) (*storage.Root, bool) {
 	workspace := h.workspace(r)
 	if workspace == nil {
 		errorJSON(w, http.StatusUnauthorized, "Sign in to access your files.")
@@ -130,7 +169,10 @@ func relativePath(value string, rootAllowed bool) (string, bool) {
 }
 
 // statPath excludes symbolic links and non-file entries, including in parent directories.
-func statPath(root *os.Root, name string) (fs.FileInfo, error) {
+func statPath(root *storage.Root, name string) (fs.FileInfo, error) {
+	if root.IsRemote() {
+		return root.Lstat(name)
+	} // The SFTP adapter already checks each ancestor.
 	parts := strings.Split(name, "/")
 	for index := range parts {
 		part := strings.Join(parts[:index+1], "/")
@@ -151,7 +193,7 @@ func statPath(root *os.Root, name string) (fs.FileInfo, error) {
 	return nil, fs.ErrNotExist
 }
 
-func openRegular(root *os.Root, name string) (*os.File, fs.FileInfo, error) {
+func openRegular(root *storage.Root, name string) (storage.File, fs.FileInfo, error) {
 	before, err := statPath(root, name)
 	if err != nil {
 		return nil, nil, err
@@ -164,7 +206,7 @@ func openRegular(root *os.Root, name string) (*os.File, fs.FileInfo, error) {
 		return nil, nil, err
 	}
 	info, err := file.Stat()
-	if err == nil && !os.SameFile(before, info) {
+	if err == nil && !storage.SameFile(before, info) {
 		err = fs.ErrNotExist
 	}
 	if err != nil {

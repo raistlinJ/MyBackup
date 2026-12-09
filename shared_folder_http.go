@@ -21,6 +21,7 @@ func (app *webApp) registerSharedFolders(api *http.ServeMux) {
 	api.HandleFunc("DELETE /api/shared-folders/{id}", app.removeSharedFolder)
 	api.HandleFunc("POST /api/shared-folders/{id}/restore", app.restoreSharedFolder)
 	api.Handle("POST /api/shared-folders/{id}/items", app.withWorkspace(http.HandlerFunc(app.addSharedFolderItems)))
+	api.HandleFunc("DELETE /api/shared-folders/{id}/items", app.removeSharedFolderItem)
 	api.Handle("PUT /api/shared-folders/{id}/file", app.vaultWrite(app.uploadOwnSharedFolder))
 }
 
@@ -96,6 +97,21 @@ func (app *webApp) addSharedFolderItems(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, folder)
+}
+
+func (app *webApp) removeSharedFolderItem(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Path string `json:"path"`
+	}
+	if !readJSON(w, r, &input) {
+		return
+	}
+	folder, err := app.shares.RemoveFolderItem(currentUser(r).ID, r.PathValue("id"), input.Path)
+	if err := sharedFolderCommitError(folder, err); err != nil {
+		sharedFolderError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func sharedFolderReferences(r *http.Request, paths []string) ([]shares.Reference, error) {

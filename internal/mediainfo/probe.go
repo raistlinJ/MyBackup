@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -22,7 +21,7 @@ var (
 	probeSlots = make(chan struct{}, 2)
 )
 
-func probeDate(ctx context.Context, file *os.File) time.Time {
+func probeDate(ctx context.Context, file MediaFile) time.Time {
 	ffprobe := ffprobePath()
 	if ffprobe == "" {
 		return time.Time{}
@@ -57,7 +56,7 @@ func probeDate(ctx context.Context, file *os.File) time.Time {
 	return probeMetadataDate(data)
 }
 
-func runProbe(ctx context.Context, executable string, file *os.File, source string) ([]byte, string) {
+func runProbe(ctx context.Context, executable string, file MediaFile, source string) ([]byte, string) {
 	// Restrict demuxers so user files cannot refer to playlists or other inputs.
 	const demuxers = "asf,avi,flv,matroska,webm,mpeg,mpegts,mov,mp4,m4a,3gp,3g2,mj2,ogg"
 	const tags = "com.apple.quicktime.creationdate,creation_time,date,DATE,DATE_RECORDED,date_recorded"

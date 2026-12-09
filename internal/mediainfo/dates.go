@@ -5,6 +5,7 @@ package mediainfo
 
 import (
 	"context"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -12,9 +13,15 @@ import (
 	"time"
 )
 
+type MediaFile interface {
+	io.ReaderAt
+	io.ReadSeeker
+	Stat() (fs.FileInfo, error)
+}
+
 // Taken returns the capture time from embedded media metadata, or the zero time.
 // Camera metadata without a timezone is interpreted as UTC.
-func Taken(ctx context.Context, file *os.File, filename string) time.Time {
+func Taken(ctx context.Context, file MediaFile, filename string) time.Time {
 	if ctx.Err() != nil {
 		return time.Time{}
 	}
@@ -47,8 +54,9 @@ func Taken(ctx context.Context, file *os.File, filename string) time.Time {
 // Uploaded uses the file's creation time when the filesystem records it.
 // On filesystems that do not, inode change time approximates the upload time
 // even when the transfer preserved the original modification time.
-func Uploaded(file *os.File, info fs.FileInfo) time.Time {
-	if date := storedAt(file, info); !date.IsZero() {
+func Uploaded(file MediaFile, info fs.FileInfo) time.Time {
+	local, _ := file.(*os.File)
+	if date := storedAt(local, info); !date.IsZero() {
 		return date.UTC()
 	}
 	return info.ModTime().UTC()

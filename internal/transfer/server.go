@@ -143,18 +143,23 @@ func (s *Server) Serve(listener net.Listener) error {
 		if err != nil {
 			return err
 		}
-		s.mu.Lock()
-		if s.closed || len(s.connections) >= maxConnections || s.handshakes >= maxHandshakes {
-			s.mu.Unlock()
-			connection.Close()
-			continue
-		}
-		s.connections[connection] = connectionState{handshaking: true}
-		s.handshakes++
-		s.done.Add(1)
-		s.mu.Unlock()
-		go s.handle(connection)
+		s.Accept(connection)
 	}
+}
+
+// Accept takes ownership of a socket and tracks it until all its SFTP sessions finish.
+func (s *Server) Accept(connection net.Conn) {
+	s.mu.Lock()
+	if s.closed || len(s.connections) >= maxConnections || s.handshakes >= maxHandshakes {
+		s.mu.Unlock()
+		connection.Close()
+		return
+	}
+	s.connections[connection] = connectionState{handshaking: true}
+	s.handshakes++
+	s.done.Add(1)
+	s.mu.Unlock()
+	go s.handle(connection)
 }
 
 func (s *Server) Close() error {

@@ -40,11 +40,12 @@ type ValidationError string
 func (e ValidationError) Error() string { return string(e) }
 
 type Profile struct {
-	Username  string    `json:"username"`
-	Admin     bool      `json:"admin"`
-	Disabled  bool      `json:"disabled"`
-	SSHKeys   []string  `json:"sshKeys"`
-	CreatedAt time.Time `json:"createdAt"`
+	StorageFolder string    `json:"storageFolder,omitempty"`
+	Username      string    `json:"username"`
+	Admin         bool      `json:"admin"`
+	Disabled      bool      `json:"disabled"`
+	SSHKeys       []string  `json:"sshKeys"`
+	CreatedAt     time.Time `json:"createdAt"`
 }
 
 type User struct {
@@ -66,6 +67,7 @@ type Store struct {
 	mu         sync.Mutex
 	directory  string
 	vaults     *os.Root
+	remote     *storage.RemoteStore
 	users      map[string]User
 	workspaces map[string]*storage.Workspace
 	dummyHash  []byte
@@ -73,32 +75,52 @@ type Store struct {
 }
 
 func Open(directory, vaultDirectory, adminUsername, adminPassword string) (*Store, error) {
-	if err := os.MkdirAll(vaultDirectory, 0700); err != nil {
-		return nil, fmt.Errorf("prepare vault base: %w", err)
-	}
-	vaults, err := os.OpenRoot(vaultDirectory)
-	if err != nil {
-		return nil, fmt.Errorf("open vault base: %w", err)
+	return OpenWithRemote(directory, vaultDirectory, adminUsername, adminPassword, nil)
+}
+
+func OpenWithRemote(directory, vaultDirectory, adminUsername, adminPassword string, remote *storage.RemoteStore) (*Store, error) {
+	return openStore(directory, vaultDirectory, adminUsername, adminPassword, remote, false)
+}
+
+// Resume a verified remote vault even when its storage host is temporarily offline.
+func ResumeRemote(directory string, remote *storage.RemoteStore) (*Store, error) {
+	return openStore(directory, "", "", "", remote, true)
+}
+
+func openStore(directory, vaultDirectory, adminUsername, adminPassword string, remote *storage.RemoteStore, resume bool) (*Store, error) {
+	var vaults *os.Root
+	var err error
+	if remote == nil {
+		if err = os.MkdirAll(vaultDirectory, 0700); err != nil {
+			return nil, fmt.Errorf("prepare vault base: %w", err)
+		}
+		vaults, err = os.OpenRoot(vaultDirectory)
+		if err != nil {
+			return nil, fmt.Errorf("open vault base: %w", err)
+		}
 	}
 	store := &Store{
 		directory:  directory,
 		vaults:     vaults,
+		remote:     remote,
 		users:      make(map[string]User),
 		workspaces: make(map[string]*storage.Workspace),
 		passwords:  make(chan struct{}, 8),
 	}
 	store.dummyHash, err = bcrypt.GenerateFromPassword([]byte("invalid credentials"), bcrypt.DefaultCost)
 	if err == nil {
-		err = store.load(adminUsername, adminPassword)
+		err = store.load(adminUsername, adminPassword, resume)
 	}
 	if err != nil {
-		vaults.Close()
+		if vaults != nil {
+			vaults.Close()
+		}
 		return nil, err
 	}
 	return store, nil
 }
 
-func (s *Store) load(adminUsername, adminPassword string) error {
+func (s *Store) load(adminUsername, adminPassword string, resume bool) error {
 	data, err := os.ReadFile(s.databasePath())
 	switch {
 	case err == nil:
@@ -120,12 +142,15 @@ func (s *Store) load(adminUsername, adminPassword string) error {
 		if !hasAdmin(s.users) {
 			return errors.New("account database needs an enabled administrator")
 		}
+		if resume {
+			return nil
+		}
 		return s.prepareVaults()
 	case errors.Is(err, fs.ErrNotExist):
 		if adminPassword == "" {
 			return errors.New("set MYBACKUP_ADMIN_PASSWORD to create the first administrator (at least 12 characters)")
 		}
-		if _, err := s.create(nil, adminUsername, adminPassword, true, nil); err != nil {
+		if _, err := s.create(nil, adminUsername, adminPassword, true, nil, ""); err != nil {
 			return fmt.Errorf("create first administrator: %w", err)
 		}
 		return nil
@@ -139,6 +164,16 @@ func (s *Store) databasePath() string {
 }
 
 func (s *Store) prepareVaults() error {
+	if s.remote != nil {
+		for _, user := range s.users {
+			// Existing accounts must already have their assigned upstream folder.
+			if _, err := s.remote.Open(user.ID, user.StorageFolder); err != nil {
+				return fmt.Errorf("open SFTP library for %q (map account ID %s to its existing folder): %w", user.Username, user.ID, err)
+			}
+		}
+		return nil
+	}
+
 	var missing []User
 	upgraded := false
 	for username, user := range s.users {
@@ -242,10 +277,18 @@ func (s *Store) List() []Profile {
 }
 
 func (s *Store) Create(actor User, username, password string, admin bool, keys []string) (User, error) {
-	return s.create(&actor, username, password, admin, keys)
+	return s.create(&actor, username, password, admin, keys, "")
 }
 
-func (s *Store) create(actor *User, username, password string, admin bool, keys []string) (User, error) {
+func (s *Store) CreateWithFolder(actor User, username, password string, admin bool, keys []string, folder string) (User, error) {
+	return s.create(&actor, username, password, admin, keys, folder)
+}
+func (s *Store) RemoteStorage() bool { return s.remote != nil }
+
+func (s *Store) create(actor *User, username, password string, admin bool, keys []string, folder string) (User, error) {
+	if folder != "" && (s.remote == nil || !storage.ValidMemberFolder(folder)) {
+		return User{}, ValidationError("choose a single folder name under the configured SFTP members directory")
+	}
 	if !usernameRE.MatchString(username) {
 		return User{}, ValidationError("use up to 32 lowercase letters, digits, underscores, or hyphens, starting with a letter")
 	}
@@ -262,7 +305,7 @@ func (s *Store) create(actor *User, username, password string, admin bool, keys 
 		return User{}, err
 	}
 	user := User{
-		Profile:          Profile{Username: username, Admin: admin, SSHKeys: keys, CreatedAt: time.Now().UTC()},
+		Profile:          Profile{StorageFolder: folder, Username: username, Admin: admin, SSHKeys: keys, CreatedAt: time.Now().UTC()},
 		ID:               username + "--" + hex.EncodeToString(id[:]),
 		PasswordHash:     hash,
 		Revision:         1,
@@ -279,12 +322,27 @@ func (s *Store) create(actor *User, username, password string, admin bool, keys 
 	if _, exists := s.users[username]; exists {
 		return User{}, ErrConflict
 	}
-	workspace, err := storage.CreateVault(s.vaults, user.ID)
+	if folder != "" {
+		for _, u := range s.users {
+			if storage.SameMemberFolder(u.StorageFolder, folder) {
+				return User{}, ValidationError("that folder is already assigned")
+			}
+		}
+	}
+	var workspace *storage.Workspace
+	if s.remote != nil {
+		workspace, err = s.remote.Create(user.ID, user.StorageFolder)
+	} else {
+		workspace, err = storage.CreateVault(s.vaults, user.ID)
+	}
 	if err != nil {
 		return User{}, fmt.Errorf("provision vault for %q: %w", username, err)
 	}
 	workspace.Root.Close()
 	if err := s.saveLocked(username, &user); err != nil {
+		if s.remote != nil {
+			return User{}, errors.Join(err, s.remote.RemoveEmpty(user.ID, user.StorageFolder))
+		}
 		return User{}, errors.Join(err, storage.RemoveEmptyVault(s.vaults, user.ID))
 	}
 	return user, nil
@@ -437,7 +495,12 @@ func (s *Store) Workspace(username, expectedID string) (*storage.Workspace, erro
 	if workspace != nil {
 		return workspace, nil
 	}
-	workspace, err := storage.OpenVault(s.vaults, user.ID)
+	var err error
+	if s.remote != nil {
+		workspace, err = s.remote.Open(user.ID, user.StorageFolder)
+	} else {
+		workspace, err = storage.OpenVault(s.vaults, user.ID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -451,7 +514,9 @@ func (s *Store) Close() {
 	for _, workspace := range s.workspaces {
 		workspace.Root.Close()
 	}
-	s.vaults.Close()
+	if s.vaults != nil {
+		s.vaults.Close()
+	}
 }
 
 func passwordHash(password string) ([]byte, error) {

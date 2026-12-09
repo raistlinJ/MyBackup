@@ -22,6 +22,10 @@
       <form id="signin-form" class="stack">
         <label>Username<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
         <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+        <div id="sftp-login-options" hidden>
+          <label class="choose-label"><input type="checkbox" name="openssh">Sign in with OpenSSH</label>
+          <label class="choose-label" id="openssh-admin" hidden><input type="checkbox" name="hostAdmin">Admin mode</label>
+        </div>
         <p id="signin-error" class="form-error" role="alert" hidden></p>
         <button type="submit" class="button primary">Sign in</button>
       </form>

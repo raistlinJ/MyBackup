@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
-	"os"
 	"path"
 	"time"
 
@@ -66,7 +65,7 @@ func ShareKind(workspace *storage.Workspace, ownerPath string) (string, error) {
 	return sharedItemFrom("", info).Kind, nil
 }
 
-func shareInfo(root *os.Root, vaultPath, kind string) (fs.FileInfo, error) {
+func shareInfo(root *storage.Root, vaultPath, kind string) (fs.FileInfo, error) {
 	info, err := statPath(root, vaultPath)
 	if err != nil {
 		return nil, err
@@ -77,13 +76,13 @@ func shareInfo(root *os.Root, vaultPath, kind string) (fs.FileInfo, error) {
 	return nil, fs.ErrNotExist
 }
 
-func openVerifiedFolder(vault *os.Root, name string, before fs.FileInfo) (*os.Root, error) {
+func openVerifiedFolder(vault *storage.Root, name string, before fs.FileInfo) (*storage.Root, error) {
 	root, err := vault.OpenRoot(name)
 	if err != nil {
 		return nil, err
 	}
 	info, err := root.Stat(".")
-	if err != nil || !os.SameFile(before, info) {
+	if err != nil || !storage.SameFile(before, info) {
 		root.Close()
 		return nil, fs.ErrNotExist
 	}
@@ -128,7 +127,7 @@ func ListShare(w http.ResponseWriter, r *http.Request, workspace *storage.Worksp
 	})
 }
 
-func listSharedFolder(r *http.Request, root *os.Root, relative string) ([]sharedItem, error) {
+func listSharedFolder(r *http.Request, root *storage.Root, relative string) ([]sharedItem, error) {
 	if err := checkFolder(root, relative); err != nil {
 		return nil, err
 	}
@@ -192,7 +191,7 @@ func downloadShare(w http.ResponseWriter, r *http.Request, workspace *storage.Wo
 		return
 	}
 	defer file.Close()
-	if kind == "file" && !os.SameFile(shared, info) {
+	if kind == "file" && !storage.SameFile(shared, info) {
 		fileError(w, fs.ErrNotExist)
 		return
 	}

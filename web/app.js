@@ -598,7 +598,7 @@ function setMobileSelection(enabled) {
 main.addEventListener('click', (event) => {
   if (!mobileLayout.matches || !workspace.classList.contains('mobile-selecting') ||
       event.defaultPrevented || event.target.closest('.share-select')) return;
-  const item = event.target.closest('.file-table tbody tr, .media-tile, .trash-table tbody tr');
+  const item = event.target.closest('.file-table tbody tr, .media-tile');
   const checkbox = item?.querySelector('[data-share-select], [data-select-trash]');
   if (!checkbox) return;
   event.preventDefault();
@@ -1735,7 +1735,7 @@ async function trashView(signal) {
   const clear = search.q || search.regex ? button('Clear search', 'clear-trash-filter', {appearance: 'plain small trash-mobile-clear'}) : '';
   main.innerHTML = `${header('Trash', 'Restore files and folders or delete them permanently to free space.', refresh + clear)}
     ${listingSearchControls('trash', search, sort, order)}<div id="items">${loading()}</div>
-    <div id="trash-selection-bar" class="row spread share-selection-bar" hidden>
+    <div id="trash-selection-bar" class="row spread share-selection-bar files-selection-bar" hidden>
       <strong id="trash-selection-count" role="status"></strong>
       <div class="row selection-actions" id="selection-actions">
         ${button('Restore', 'restore-selected-trash', {appearance: 'secondary small', glyph: 'refresh', disabled: true})}
@@ -1772,13 +1772,12 @@ async function trashView(signal) {
   const totalSize = items.some((item) => item.kind === 'folder') ? '' : ` · ${size(result.totalBytes)}`;
   const count = search.q ? plural(items.length, 'match', 'matches') : plural(items.length, 'item');
   const selectLabel = search.q ? 'Select all matching Trash items' : 'Select all Trash items';
-  const prefix = `<label class="share-select trash-select-header" title="${selectLabel}"><input type="checkbox" data-select-all-trash aria-label="${selectLabel}"></label>`;
+  const prefix = `<label class="share-select" title="${selectLabel}"><input type="checkbox" id="trash-select-all" aria-label="${selectLabel}"></label>`;
   const action = 'sort-trash';
-  container.innerHTML = `<div class="toolbar"><p class="muted-text">${count}${totalSize} in Trash</p>
-    <label class="choose-label trash-select-all"><input type="checkbox" id="trash-select-all" data-select-all-trash aria-label="${selectLabel}">Select all</label></div>
-    <div class="surface table-panel"><table class="data-table record-table trash-table" role="table" aria-label="Trashed items">
+  container.innerHTML = `<div class="toolbar"><p class="muted-text">${count}${totalSize} in Trash</p></div>
+    <div class="surface table-panel"><table class="data-table file-table trash-table" role="table" aria-label="Trashed items">
     <thead role="rowgroup"><tr role="row">
-      ${listingSortHeader('name', 'Original item', sort, order, {prefix, action})}
+      ${listingSortHeader('name', 'Name', sort, order, {prefix, action})}
       ${listingSortHeader('trashed', 'Moved to Trash', sort, order, {className: 'optional-cell', action})}
       ${listingSortHeader('size', 'Size', sort, order, {className: 'secondary-cell', action})}
       <th role="columnheader" scope="col" class="actions">Actions</th>
@@ -1796,14 +1795,19 @@ function filterTrash(fields) {
 
 function trashRow(item) {
   const id = escape(item.id);
+  const path = escape(item.path);
+  const originalPath = item.path === item.name ? '' : `<span class="path-label">${path}</span>`;
   return `<tr role="row" data-swipe-item data-trash-id="${id}">
     <td role="cell" data-swipe-content><div class="file-select-name">
-      <label class="share-select"><input type="checkbox" data-select-trash value="${id}" aria-label="Select ${escape(item.path)}"></label>
-      <div><strong class="break">${escape(item.name)}</strong><span class="path-label">${escape(item.path)}</span></div>
+      <label class="share-select" title="Select ${path}"><input type="checkbox" data-select-trash value="${id}" aria-label="Select ${path}"></label>
+      <div class="item">${icon(item.kind)}<div>${escape(item.name)}${originalPath}</div></div>
     </div></td>
-    ${recordField('Moved to Trash', escape(date(item.trashed)), 'optional-cell nowrap')}
-    ${recordField('Size', item.kind === 'folder' ? '—' : size(item.size), 'secondary-cell nowrap')}
-    <td role="cell" class="actions"><div class="row">${button('Restore', 'restore', {value: item.id, appearance: 'secondary small'})}${button('Delete', 'purge', {value: item.id, appearance: 'danger-text small'})}</div>
+    <td role="cell" class="optional-cell file-modified nowrap" data-swipe-content>${escape(date(item.trashed))}</td>
+    <td role="cell" class="secondary-cell file-size nowrap" data-swipe-content>${item.kind === 'folder' ? '—' : size(item.size)}</td>
+    <td role="cell" class="actions"><div class="row">
+      <button type="button" class="button plain small icon-only" data-action="restore" data-value="${id}" aria-label="Restore ${path}" title="Restore">${icon('refresh')}</button>
+      <button type="button" class="button danger-text small icon-only" data-action="purge" data-value="${id}" aria-label="Permanently delete ${path}" title="Delete permanently">${icon('trash')}</button>
+    </div>
     ${rowSwipeActions('Restore', 'restore', item.id, 'refresh', 'Delete')}</td></tr>`;
 }
 
@@ -1815,7 +1819,8 @@ function updateTrashSelection() {
   bar.hidden = count === 0;
   bar.querySelector('#trash-selection-count').textContent = `${plural(count, 'item')} selected`;
   for (const control of el('#selection-actions').querySelectorAll('button')) control.disabled = count === 0;
-  for (const all of main.querySelectorAll('[data-select-all-trash]')) {
+  const all = el('#trash-select-all');
+  if (all) {
     all.checked = count === trashItems.size;
     all.indeterminate = count > 0 && !all.checked;
   }
@@ -2146,7 +2151,7 @@ document.addEventListener('change', (event) => {
     setListingSort(field, order, `#${input.id}`).catch((error) => showToast(error.message));
   }
   if (input.matches('[data-file-folder-select]')) selectFolderItems(input.checked).catch((error) => showToast(error.message));
-  if (input.matches('[data-select-all-trash]')) {
+  if (input.id === 'trash-select-all') {
     trashSelection.clear();
     if (input.checked) for (const id of trashItems.keys()) trashSelection.add(id);
     updateTrashSelection();

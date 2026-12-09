@@ -442,6 +442,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
   }
   .mobile-selection-header > .button:first-child { justify-self: start; }
   #mobile-selection-actions { justify-self: end; }
+  .workspace.mobile-selecting .files-toolbar [data-menu-target="page-more-actions"] { display: none; }
   .workspace:not(.mobile-selecting) :is(.file-table, .trash-table, .media-month) .share-select,
   .workspace:not(.mobile-selecting) .trash-select-all { display: none; }
   .workspace:not(.mobile-selecting) .media-tile:has(.share-select :checked) .media-card { outline: none; }

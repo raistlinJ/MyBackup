@@ -109,7 +109,7 @@ Tap a filename to open its preview. Supported media plays in the browser, and co
 
 Use the checkbox to the left of **Name** to select every file and folder in the current listing, including items on other pages. The selection bar offers **Download**, **Move to Trash**, and **Share selected**. One file downloads in its original format. A folder or multiple items download as one ZIP streamed by the server. When you search, **Download** and **Move to Trash** apply to selected matches. **Move to Trash** asks for confirmation. Open **Trash** to restore items or delete them permanently.
 
-On mobile, tap **Select** to enter selection mode. The **⋯** button opens a dropdown beside the selection count. In **Files**, the **⋯** beside the folder path opens folder actions, and the search bar stays at the bottom.
+On mobile, tap **Select** to enter selection mode. The **⋯** button opens a dropdown beside the selection count. While browsing **Files**, the **⋯** beside the folder path opens folder actions, and the search bar stays at the bottom.
 
 In **Trash**, select individual items or use **Select all**, then confirm **Delete permanently** to delete the selection. On mobile, tap **Select** and open the ellipsis for this action. Swipe left on a Trash row to reveal **Restore**, or swipe right to open the permanent-delete confirmation for that item.
 

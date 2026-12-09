@@ -1,6 +1,7 @@
 /data/
 /dist/
 /tls/
+/nginx/ssl/
 /mybackup
 /.env
 /.DS_Store

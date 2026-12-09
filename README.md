@@ -44,10 +44,9 @@ After verifying the first sign-in, run `docker compose up -d --force-recreate` w
 
 Use the Compose HTTPS override with Docker Compose v2.24.4 or later to publish the web app through Nginx. It enables secure web and guest cookies and keeps the app's HTTP listener inside Docker. SFTP keeps its separate host port and bind address.
 
-Put your PEM certificate chain in `fullchain.pem` and its private key in `privkey.pem` in a directory readable by Nginx. Use a certificate that covers the hostname recipients will use. The default certificate directory is `./tls`. For a fresh install, use the first-run password prompt above with the Compose command below.
+Create `nginx/ssl/` and place `fullchain.pem` and `privkey.pem` there. Compose bind-mounts that directory read-only at `/etc/nginx/ssl` in the Nginx container. Use a certificate that covers the hostname recipients will use. If your certificates live elsewhere, set `MYBACKUP_TLS_DIR` to that directory. Existing installs can keep using `MYBACKUP_TLS_DIR=./tls`. For a fresh install, use the first-run password prompt above with the Compose command below.
 
 ```sh
-export MYBACKUP_TLS_DIR=/path/to/certificates
 docker compose -f compose.yaml -f compose.https.yaml up -d --build
 ```
 
@@ -58,13 +57,13 @@ For a local test, create a self-signed certificate with `localhost` and `127.0.0
 ```sh
 (
   umask 077
-  mkdir -p tls
+  mkdir -p nginx/ssl
   openssl req -x509 -newkey rsa:2048 -nodes -days 30 \
-    -keyout tls/privkey.pem -out tls/fullchain.pem -subj '/CN=localhost' \
+    -keyout nginx/ssl/privkey.pem -out nginx/ssl/fullchain.pem -subj '/CN=localhost' \
     -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1'
 )
-MYBACKUP_TLS_DIR=./tls docker compose -f compose.yaml -f compose.https.yaml up -d --build
-curl --cacert tls/fullchain.pem https://localhost/
+docker compose -f compose.yaml -f compose.https.yaml up -d --build
+curl --cacert nginx/ssl/fullchain.pem https://localhost/
 ```
 
 ## Run the standalone executable

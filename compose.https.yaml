@@ -25,8 +25,8 @@ services:
         bind:
           create_host_path: false
       - type: bind
-        source: ${MYBACKUP_TLS_DIR:-./tls}
-        target: /etc/nginx/tls
+        source: ${MYBACKUP_TLS_DIR:-./nginx/ssl}
+        target: /etc/nginx/ssl
         read_only: true
         bind:
           create_host_path: false

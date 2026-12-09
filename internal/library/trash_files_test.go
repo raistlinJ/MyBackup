@@ -5,10 +5,52 @@ import (
 	"errors"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"slices"
 	"testing"
 	"time"
 )
+
+func TestSearchAndSortTrash(t *testing.T) {
+	workspace, mux := testLibrary(t)
+	for name, content := range map[string]string{"alpha.txt": "ab", "beta.txt": "c", "photo.png": "def"} {
+		if err := workspace.Root.WriteFile("files/"+name, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request(t, mux, "POST", "/api/files/trash", `{"paths":["alpha.txt","beta.txt"]}`, http.StatusOK)
+	request(t, mux, "POST", "/api/files/trash", `{"paths":["photo.png"]}`, http.StatusOK)
+
+	for _, test := range []struct {
+		query url.Values
+		want  []string
+		bytes int64
+	}{
+		{nil, []string{"photo.png", "alpha.txt", "beta.txt"}, 6},
+		{url.Values{"q": {"TXT"}, "sort": {"name"}, "order": {"desc"}}, []string{"beta.txt", "alpha.txt"}, 3},
+		{url.Values{"q": {`^(alpha|beta)\.txt$`}, "regex": {"1"}, "sort": {"size"}, "order": {"desc"}}, []string{"alpha.txt", "beta.txt"}, 3},
+		{url.Values{"sort": {"trashed"}, "order": {"asc"}}, []string{"alpha.txt", "beta.txt", "photo.png"}, 6},
+		{url.Values{"q": {"absent"}}, nil, 0},
+	} {
+		response := request(t, mux, "GET", "/api/trash?"+test.query.Encode(), "", http.StatusOK)
+		var listing struct {
+			Items      []trashEntry
+			TotalBytes int64
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &listing); err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, item := range listing.Items {
+			names = append(names, item.Name)
+		}
+		if !slices.Equal(names, test.want) || listing.TotalBytes != test.bytes {
+			t.Errorf("Unexpected Trash results for %s: %s", test.query.Encode(), response.Body)
+		}
+	}
+	request(t, mux, "GET", "/api/trash?q=%5B&regex=1", "", http.StatusBadRequest)
+	request(t, mux, "GET", "/api/trash?sort=invalid", "", http.StatusBadRequest)
+}
 
 func TestPurgeTrashSelection(t *testing.T) {
 	workspace, mux := testLibrary(t)

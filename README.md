@@ -111,7 +111,7 @@ Use the checkbox to the left of **Name** to select every file and folder in the 
 
 On mobile, tap **Select** to enter selection mode. The **⋯** button opens a dropdown beside the selection count. While browsing **Files**, the **⋯** beside the folder path opens folder actions, and the search bar stays at the bottom.
 
-In **Trash**, select individual items or use **Select all**, then choose **Restore** or **Delete permanently**. On mobile, tap **Select** and open the ellipsis for these actions. Restoring returns items to their original locations. If a location is occupied, the item stays in Trash. Swipe left on a Trash row to reveal **Restore**, or swipe right to open the permanent-delete confirmation for that item.
+In **Trash**, search by filename with optional **Regex** and sort by original name, date moved to Trash, or size. Select individual items or use the header checkbox to select every match, then choose **Restore** or **Delete permanently**. On mobile, tap **Select** and open the ellipsis for bulk actions. Restoring returns items to their original locations. If a location is occupied, the item stays in Trash. Swipe left on a Trash row to reveal **Restore**, or swipe right to open the permanent-delete confirmation for that item.
 
 Use **Upload media** in **Media** to file photos, videos, and audio in `Photos/<month-year>`, such as `Photos/December-2026`. The server uses the upload date in UTC and creates the folder as needed. Existing filenames in that folder are skipped.
 

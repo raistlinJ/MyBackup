@@ -32,7 +32,7 @@ func (h *handler) files(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, http.StatusBadRequest, "Select ascending or descending order.")
 		return
 	}
-	matches, ok := folderFilter(w, query)
+	matches, ok := filenameFilter(w, query)
 	if !ok {
 		return
 	}
@@ -56,7 +56,7 @@ func (h *handler) files(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) fileSelection(w http.ResponseWriter, r *http.Request) {
-	matches, ok := folderFilter(w, r.URL.Query())
+	matches, ok := filenameFilter(w, r.URL.Query())
 	if !ok {
 		return
 	}
@@ -75,7 +75,7 @@ func (h *handler) fileSelection(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, pathSelection{Paths: paths})
 }
 
-func folderFilter(w http.ResponseWriter, query url.Values) (func(string) bool, bool) {
+func filenameFilter(w http.ResponseWriter, query url.Values) (func(string) bool, bool) {
 	const maxLength = 512
 	filter := query.Get("q")
 	if len(filter) > maxLength*utf8.UTFMax || utf8.RuneCountInString(filter) > maxLength {

@@ -619,9 +619,8 @@ function breadcrumbs(path) {
 
 async function filesView(signal) {
   const path = route.params.get('path') || '';
-  const filter = {q: route.params.get('q') || '', regex: route.params.get('regex') === '1' ? '1' : ''};
-  const sort = route.params.get('sort') || 'name';
-  const order = route.params.get('order') || 'asc';
+  const filter = listingSearch(route.params);
+  const [sort, order] = listingSort();
   const scope = {signal, path, filter};
   fileSelectionScope = scope;
   const upload = button('Upload files', 'upload-files', {value: path, appearance: 'primary', glyph: 'upload'});
@@ -633,7 +632,7 @@ async function filesView(signal) {
   const share = path ? button('Share folder', 'create-share', {value: path, glyph: 'link'}) : '';
   main.innerHTML = `${header('Files', 'Upload, browse, and download files in your vault.', upload, `${uploadFolder}${newFolder}${refresh}${galleryLink}${scan}${share}`)}
     <div class="toolbar files-toolbar">${breadcrumbs(path)}<div class="row">${shareSelectionControls('files-count')}${menuButton('', 'page-more-actions', 'Folder actions')}</div></div>
-    ${fileFilterControls(filter, sort, order)}<div id="items">${loading()}</div>${shareSelectionToolbar()}
+    ${listingSearchControls('file', filter, sort, order)}<div id="items">${loading()}</div>${shareSelectionToolbar()}
     <button type="button" class="button file-search-launcher" aria-label="Search files" aria-haspopup="dialog" aria-controls="file-search-dialog">
       ${icon('search')}<span>${escape(filter.q || 'Search files')}</span>
     </button>`;
@@ -643,40 +642,41 @@ async function filesView(signal) {
   await liveFileListing(scope, sort, order);
 }
 
-function fileFilterControls({q, regex}, sort, order) {
+function listingSearchControls(prefix, {q, regex}, sort, order) {
+  const dateColumn = prefix === 'trash' ? 'trashed' : 'modified';
   const options = [
     ['name:asc', 'Name A–Z'], ['name:desc', 'Name Z–A'],
-    ['modified:desc', 'Newest first'], ['modified:asc', 'Oldest first'],
+    [`${dateColumn}:desc`, 'Newest first'], [`${dateColumn}:asc`, 'Oldest first'],
     ['size:desc', 'Largest first'], ['size:asc', 'Smallest first'],
   ];
-  return `<div id="file-controls" class="file-controls">
-    <form id="file-filter-form" class="file-filter">
+  return `<div id="${prefix}-controls" class="file-controls">
+    <form id="${prefix}-filter-form" class="file-filter">
       <div class="row">
-        <label class="file-filter-label" for="file-name-filter">Search by name</label>
-        <input type="search" id="file-name-filter" name="q" value="${escape(q)}" placeholder="Search by name" aria-label="Search by name" maxlength="1024"
-          aria-describedby="file-filter-error" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+        <label class="file-filter-label" for="${prefix}-name-filter">Search by name</label>
+        <input type="search" id="${prefix}-name-filter" name="q" value="${escape(q)}" placeholder="Search by name" aria-label="Search by name" maxlength="1024"
+          aria-describedby="${prefix}-filter-error" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
         <div class="file-search-buttons">
           <label class="choose-label file-search-regex" title="Use a regular expression">
             <input type="checkbox" role="switch" name="regex" value="1"${regex ? ' checked' : ''}><span class="regex-switch" aria-hidden="true"></span>Regex
           </label>
           <button type="submit" class="button secondary small">Search</button>
-          ${q || regex ? button('Clear search', 'clear-file-filter', {appearance: 'plain small'}) : ''}
+          ${q || regex ? button('Clear search', `clear-${prefix}-filter`, {appearance: 'plain small'}) : ''}
         </div>
-        <label class="file-sort-choice">Sort by<select id="file-sort">
+        <label class="file-sort-choice">Sort by<select id="${prefix}-sort">
           ${options.map(([value, label]) => `<option value="${value}"${value === `${sort}:${order}` ? ' selected' : ''}>${label}</option>`).join('')}
         </select></label>
       </div>
-      <p id="file-filter-error" class="form-error" role="alert" hidden></p>
+      <p id="${prefix}-filter-error" class="form-error" role="alert" hidden></p>
     </form>
-    <section id="recent-file-searches" class="recent-file-searches" aria-label="Recent searches"></section>
+    ${prefix === 'file' ? '<section id="recent-file-searches" class="recent-file-searches" aria-label="Recent searches"></section>' : ''}
   </div>`;
 }
 
-function fileSortHeader(field, label, sort, order, {className = '', prefix = ''} = {}) {
+function listingSortHeader(field, label, sort, order, {className = '', prefix = '', action = 'sort-files'} = {}) {
   const active = field === sort;
   const direction = order === 'desc' ? 'descending' : 'ascending';
   const glyph = active ? (order === 'desc' ? 'sort-down' : 'sort-up') : 'sort';
-  const control = `<button type="button" class="file-sort-button" data-action="sort-files" data-value="${field}">${label}${icon(glyph)}</button><span class="file-sort-label">${label}</span>`;
+  const control = `<button type="button" class="file-sort-button" data-action="${action}" data-value="${field}">${label}${icon(glyph)}</button><span class="file-sort-label">${label}</span>`;
   return `<th role="columnheader" scope="col" class="${className}"${active ? ` aria-sort="${direction}"` : ''}>${prefix ? `<div class="file-select-name">${prefix}${control}</div>` : control}</th>`;
 }
 
@@ -687,22 +687,23 @@ function fileListing(items, result, sort, order, filtered) {
   const prefix = `<label class="share-select" title="${selectionLabel}"><input type="checkbox" data-file-folder-select data-total="${result.total}" aria-label="${selectionLabel}"></label>`;
   return `<div class="surface table-panel"><table class="data-table file-table" role="table" aria-label="Files">
     <thead role="rowgroup"><tr role="row">
-      ${fileSortHeader('name', 'Name', sort, order, {prefix})}
-      ${fileSortHeader('modified', 'Modified', sort, order, {className: 'optional-cell'})}
-      ${fileSortHeader('size', 'Size', sort, order, {className: 'secondary-cell'})}
+      ${listingSortHeader('name', 'Name', sort, order, {prefix})}
+      ${listingSortHeader('modified', 'Modified', sort, order, {className: 'optional-cell'})}
+      ${listingSortHeader('size', 'Size', sort, order, {className: 'secondary-cell'})}
       <th role="columnheader" scope="col" class="actions">Actions</th>
     </tr></thead>
     <tbody role="rowgroup">${items.map(fileRow).join('')}</tbody>
     </table></div>${pager(result)}`;
 }
 
-async function changeFileView(params, focusTarget) {
+async function changeListingView(params, focusTarget) {
+  const view = route.name;
   params.delete('offset');
-  const href = withQuery('#files', params);
+  const href = withQuery(`#${view}`, params);
   if (location.hash !== href) history.pushState(null, '', href);
   await navigate();
   if (location.hash !== href) return;
-  const focus = mobileLayout.matches && !searchDialog.open ? '.file-search-launcher' : focusTarget;
+  const focus = view === 'files' && mobileLayout.matches && !searchDialog.open ? '.file-search-launcher' : focusTarget;
   el(focus)?.focus({preventScroll: true});
 }
 
@@ -735,17 +736,26 @@ function renderRecentSearches() {
     ${items.length ? `<ul>${items.map((item) => `<li>${button(`<span class="recent-term">${escape(item.q)}</span>${item.regex ? '<span class="quiet">Regex</span>' : ''}`, 'repeat-file-search', {value: JSON.stringify(item), appearance: 'plain small', glyph: 'search'})}</li>`).join('')}</ul>` : '<p class="quiet">No recent searches.</p>'}`;
 }
 
-async function filterFiles(fields) {
-  const mobileSearch = mobileLayout.matches;
+function listingSearch(params) {
+  return {q: params.get('q') || '', regex: params.get('regex') === '1' ? '1' : ''};
+}
+
+function listingSearchParams(fields) {
   const params = new URLSearchParams(route.params);
-  const q = fields?.get('q') || '';
-  const regex = fields?.get('regex') === '1' ? '1' : '';
+  const {q, regex} = listingSearch(fields || new URLSearchParams());
   params.delete('q');
   params.delete('regex');
   if (q) params.set('q', q);
   if (regex) params.set('regex', regex);
+  return params;
+}
+
+async function filterFiles(fields) {
+  const mobileSearch = mobileLayout.matches;
+  const params = listingSearchParams(fields);
+  const {q, regex} = listingSearch(params);
   const account = session;
-  await changeFileView(params, '#file-name-filter');
+  await changeListingView(params, '#file-name-filter');
   const current = fileSelectionScope;
   if (!mobileSearch || session !== account || !current?.loaded || !q || q !== current.filter.q || regex !== current.filter.regex) return;
   saveRecentSearches([{q, regex}, ...recentSearches().filter((item) => item.q !== q || item.regex !== regex)]);
@@ -756,18 +766,24 @@ function repeatFileSearch(value) {
   return filterFiles(new URLSearchParams({q, regex}));
 }
 
-function setFileSort(field, order, focusTarget) {
+function setListingSort(field, order, focusTarget) {
   const params = new URLSearchParams(route.params);
   params.set('sort', field);
   params.set('order', order);
-  return changeFileView(params, focusTarget);
+  return changeListingView(params, focusTarget);
 }
 
-function sortFiles(field) {
-  const current = route.params.get('sort') || 'name';
-  const order = route.params.get('order') || 'asc';
+function listingSort() {
+  const trash = route.name === 'trash';
+  const field = route.params.get('sort') || (trash ? 'trashed' : 'name');
+  const order = route.params.get('order') || (trash && field !== 'name' ? 'desc' : 'asc');
+  return [field, order];
+}
+
+function sortListing(field, action) {
+  const [current, order] = listingSort();
   const next = field === current ? (order === 'asc' ? 'desc' : 'asc') : (field === 'name' ? 'asc' : 'desc');
-  return setFileSort(field, next, `[data-action="sort-files"][data-value="${field}"]`);
+  return setListingSort(field, next, `[data-action="${action}"][data-value="${field}"]`);
 }
 
 function fileRow(item) {
@@ -1713,8 +1729,12 @@ async function removeCopies() {
 }
 
 async function trashView(signal) {
+  const search = listingSearch(route.params);
+  const [sort, order] = listingSort();
   const refresh = button('Refresh', 'refresh', {glyph: 'refresh'});
-  main.innerHTML = `${header('Trash', 'Restore files and folders or delete them permanently to free space.', refresh)}<div id="items">${loading()}</div>
+  const clear = search.q || search.regex ? button('Clear search', 'clear-trash-filter', {appearance: 'plain small trash-mobile-clear'}) : '';
+  main.innerHTML = `${header('Trash', 'Restore files and folders or delete them permanently to free space.', refresh + clear)}
+    ${listingSearchControls('trash', search, sort, order)}<div id="items">${loading()}</div>
     <div id="trash-selection-bar" class="row spread share-selection-bar" hidden>
       <strong id="trash-selection-count" role="status"></strong>
       <div class="row selection-actions" id="selection-actions">
@@ -1723,27 +1743,55 @@ async function trashView(signal) {
         ${button('Clear', 'clear-trash-selection', {appearance: 'plain small', disabled: true})}
       </div>
     </div>`;
-  const result = await api('/api/trash', {signal});
+  const container = el('#items');
+  let result;
+  try {
+    result = await api(withQuery('/api/trash', {...search, sort, order}), {signal});
+  } catch (error) {
+    if (signal.aborted) return;
+    if (error.status !== 400 || !search.q) throw error;
+    const form = el('#trash-filter-form');
+    errorIn(form, error.message);
+    form.elements.q.setAttribute('aria-invalid', 'true');
+    container.innerHTML = `<p class="form-error trash-mobile-clear" role="alert">${escape(error.message)}</p>`;
+    trashItems.clear();
+    clearTrashSelection();
+    return;
+  }
   if (signal.aborted) return;
   const items = result.items || [];
   trashItems = new Map(items.map((item) => [item.id, item]));
   for (const id of trashSelection) if (!trashItems.has(id)) trashSelection.delete(id);
-  const container = el('#items');
   if (!items.length) {
-    container.innerHTML = empty('trash', 'Trash is empty', 'Files and folders moved to Trash appear here.');
+    container.innerHTML = search.q
+      ? empty('search', 'No matching items', 'Try a different filename search.')
+      : empty('trash', 'Trash is empty', 'Files and folders moved to Trash appear here.');
     updateTrashSelection();
     return;
   }
   const totalSize = items.some((item) => item.kind === 'folder') ? '' : ` · ${size(result.totalBytes)}`;
-  container.innerHTML = `<div class="toolbar"><p class="muted-text">${plural(items.length, 'item')}${totalSize} in Trash</p>
-    <label class="choose-label trash-select-all"><input type="checkbox" id="trash-select-all">Select all</label></div>
+  const count = search.q ? plural(items.length, 'match', 'matches') : plural(items.length, 'item');
+  const selectLabel = search.q ? 'Select all matching Trash items' : 'Select all Trash items';
+  const prefix = `<label class="share-select trash-select-header" title="${selectLabel}"><input type="checkbox" data-select-all-trash aria-label="${selectLabel}"></label>`;
+  const action = 'sort-trash';
+  container.innerHTML = `<div class="toolbar"><p class="muted-text">${count}${totalSize} in Trash</p>
+    <label class="choose-label trash-select-all"><input type="checkbox" id="trash-select-all" data-select-all-trash aria-label="${selectLabel}">Select all</label></div>
     <div class="surface table-panel"><table class="data-table record-table trash-table" role="table" aria-label="Trashed items">
-    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Original item</th><th role="columnheader" scope="col" class="optional-cell">Moved to Trash</th><th role="columnheader" scope="col" class="secondary-cell">Size</th><th role="columnheader" scope="col" class="actions">Actions</th></tr></thead>
+    <thead role="rowgroup"><tr role="row">
+      ${listingSortHeader('name', 'Original item', sort, order, {prefix, action})}
+      ${listingSortHeader('trashed', 'Moved to Trash', sort, order, {className: 'optional-cell', action})}
+      ${listingSortHeader('size', 'Size', sort, order, {className: 'secondary-cell', action})}
+      <th role="columnheader" scope="col" class="actions">Actions</th>
+    </tr></thead>
     <tbody role="rowgroup">${items.map(trashRow).join('')}
     </tbody></table></div>`;
   updateTrashSelection();
   mountRowSwipe(container, signal, () => mobileLayout.matches && !workspace.classList.contains('mobile-selecting'),
     (row) => purge(row.dataset.trashId));
+}
+
+function filterTrash(fields) {
+  return changeListingView(listingSearchParams(fields), '#trash-name-filter');
 }
 
 function trashRow(item) {
@@ -1767,8 +1815,7 @@ function updateTrashSelection() {
   bar.hidden = count === 0;
   bar.querySelector('#trash-selection-count').textContent = `${plural(count, 'item')} selected`;
   for (const control of el('#selection-actions').querySelectorAll('button')) control.disabled = count === 0;
-  const all = el('#trash-select-all');
-  if (all) {
+  for (const all of main.querySelectorAll('[data-select-all-trash]')) {
     all.checked = count === trashItems.size;
     all.indeterminate = count > 0 && !all.checked;
   }
@@ -1986,8 +2033,10 @@ const actions = {
   'upload-media': () => uploadForm('', 'media'),
   'new-folder': newFolderForm,
   'create-share': createShareForm,
-  'sort-files': sortFiles,
+  'sort-files': (field) => sortListing(field, 'sort-files'),
+  'sort-trash': (field) => sortListing(field, 'sort-trash'),
   'clear-file-filter': () => filterFiles(),
+  'clear-trash-filter': () => filterTrash(),
   'repeat-file-search': repeatFileSearch,
   'start-selection': () => setMobileSelection(true),
   'cancel-selection': () => setMobileSelection(false),
@@ -2041,6 +2090,7 @@ const forms = {
   'upload-form': uploadFiles,
   'folder-form': createFolder,
   'file-filter-form': filterFiles,
+  'trash-filter-form': filterTrash,
   'share-form': createShare,
   'shared-folder-form': saveSharedFolder,
   'confirm-form': (_, form) => confirmations[form.dataset.operation](form.dataset.value, form),
@@ -2091,12 +2141,12 @@ document.addEventListener('change', (event) => {
   const input = event.target;
   if (input.matches('#scan-form select[name="scope"]')) updateScope();
   if (input.matches('#shared-folder-form select[name="folderId"]')) selectSharedFolder(input);
-  if (input.matches('#file-sort') && !mobileLayout.matches) {
+  if (input.matches('#file-sort, #trash-sort') && !mobileLayout.matches) {
     const [field, order] = input.value.split(':');
-    setFileSort(field, order, '#file-sort').catch((error) => showToast(error.message));
+    setListingSort(field, order, `#${input.id}`).catch((error) => showToast(error.message));
   }
   if (input.matches('[data-file-folder-select]')) selectFolderItems(input.checked).catch((error) => showToast(error.message));
-  if (input.id === 'trash-select-all') {
+  if (input.matches('[data-select-all-trash]')) {
     trashSelection.clear();
     if (input.checked) for (const id of trashItems.keys()) trashSelection.add(id);
     updateTrashSelection();

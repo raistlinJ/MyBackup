@@ -1,6 +1,7 @@
 package library
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -306,6 +308,22 @@ func (h *handler) trash(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, http.StatusUnauthorized, "Sign in to access your files.")
 		return
 	}
+	query := r.URL.Query()
+	field, order := query.Get("sort"), query.Get("order")
+	switch field {
+	case "", "name", "trashed", "size":
+	default:
+		errorJSON(w, http.StatusBadRequest, "Select a valid Trash sort column.")
+		return
+	}
+	if order != "" && order != "asc" && order != "desc" {
+		errorJSON(w, http.StatusBadRequest, "Select ascending or descending order.")
+		return
+	}
+	matches, ok := filenameFilter(w, query)
+	if !ok {
+		return
+	}
 	workspace.Mu.Lock()
 	defer workspace.Mu.Unlock()
 	revision := workspaceRevision(workspace)
@@ -325,7 +343,7 @@ func (h *handler) trash(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id := directory.Name()
-		if !directory.IsDir() || len(id) != 32 || !isHex(id) {
+		if !directory.IsDir() || !validTrashID(id) {
 			continue
 		}
 		item, err := readTrashRecord(workspace.Root, id)
@@ -336,14 +354,30 @@ func (h *handler) trash(w http.ResponseWriter, r *http.Request) {
 			fileError(w, err)
 			return
 		}
+		if matches != nil && !matches(item.Name) {
+			continue
+		}
 		items = append(items, item)
 		total += item.Size
 	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].Trashed.Equal(items[j].Trashed) {
-			return items[i].Path < items[j].Path
+	descending := order == "desc" || (order == "" && field != "name")
+	slices.SortFunc(items, func(a, b trashEntry) int {
+		var comparison int
+		switch field {
+		case "name":
+			comparison = cmp.Compare(a.Name, b.Name)
+		case "size":
+			comparison = cmp.Compare(a.Size, b.Size)
+		default:
+			comparison = a.Trashed.Compare(b.Trashed)
 		}
-		return items[i].Trashed.After(items[j].Trashed)
+		if comparison == 0 {
+			return cmp.Compare(a.Path, b.Path)
+		}
+		if descending {
+			return -comparison
+		}
+		return comparison
 	})
 	jsonResponse(w, struct {
 		Items      []trashEntry `json:"items"`

@@ -526,7 +526,7 @@ function shareSelectionToolbar() {
     ${button('Move to Trash', 'trash-selected-files', {appearance: 'danger-text small', glyph: 'trash', disabled: true})}` : '';
   return `<div id="share-selection-bar" class="row spread share-selection-bar${files ? ' files-selection-bar' : ''}"${shareSelection.size ? '' : ' hidden'}>
     <strong data-share-selection-count${status}>${plural(shareSelection.size, 'item')} selected</strong>
-    <div class="row selection-actions" id="selection-actions">${fileActions}${button('Clear', 'clear-share-selection', {appearance: 'plain small', disabled})}${button('Share selected', 'share-selected', {appearance: 'primary small', glyph: 'link', disabled})}</div>
+    <div class="row selection-actions" id="selection-actions">${fileActions}${button('Share selected', 'share-selected', {appearance: 'primary small', glyph: 'link', disabled})}${button('Clear', 'clear-share-selection', {appearance: 'plain small', disabled})}</div>
   </div>`;
 }
 

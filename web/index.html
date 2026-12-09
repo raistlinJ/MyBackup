@@ -42,7 +42,7 @@
       <div class="mobile-selection-header">
         <button type="button" class="button plain" data-action="cancel-selection">Cancel</button>
         <strong id="mobile-selection-count" role="status">0 selected</strong>
-        <button type="button" id="mobile-selection-actions" class="button secondary icon-only" data-sheet-target="selection-actions" data-sheet-title="Selection actions" aria-controls="action-sheet" aria-haspopup="dialog" aria-label="Selection actions"><span data-icon="more" aria-hidden="true"></span></button>
+        <button type="button" id="mobile-selection-actions" class="button secondary icon-only" data-menu-target="selection-actions" aria-controls="action-menu" aria-expanded="false" aria-label="Selection actions"><span data-icon="more" aria-hidden="true"></span></button>
       </div>
     </header>
     <aside id="workspace-navigation" class="sidebar">
@@ -65,9 +65,10 @@
   </div>
 
   <dialog id="workspace-drawer" class="workspace-drawer" aria-labelledby="drawer-title"></dialog>
-  <dialog id="action-sheet" class="dialog action-sheet" aria-labelledby="sheet-title">
-    <header class="dialog-header"><h2 id="sheet-title"></h2><button type="button" id="close-sheet" class="button plain icon-only" aria-label="Close actions" autofocus><span data-icon="close" aria-hidden="true"></span></button></header>
-    <div class="dialog-body sheet-body"></div>
+  <div id="action-menu" class="action-menu" role="group" hidden></div>
+  <dialog id="file-search-dialog" class="dialog file-search-dialog" aria-labelledby="file-search-title">
+    <header class="dialog-header"><h2 id="file-search-title">Search files</h2><button type="button" id="close-file-search" class="button plain icon-only" aria-label="Close search" autofocus><span data-icon="close" aria-hidden="true"></span></button></header>
+    <div class="dialog-body file-search-body"></div>
   </dialog>
   <dialog id="dialog" class="dialog" aria-labelledby="dialog-title"></dialog>
   <div id="toast" class="toast" role="status" hidden></div>

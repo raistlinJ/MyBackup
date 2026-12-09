@@ -39,8 +39,9 @@ const workspace = el('#workspace');
 const workspaceMenu = el('#workspace-menu');
 const workspaceNavigation = el('#workspace-navigation');
 const drawer = el('#workspace-drawer');
-const sheet = el('#action-sheet');
-const sheetBody = sheet.querySelector('.sheet-body');
+const actionMenu = el('#action-menu');
+const searchDialog = el('#file-search-dialog');
+const searchBody = searchDialog.querySelector('.file-search-body');
 const visualViewport = window.visualViewport;
 const mobileLayout = window.matchMedia('(max-width: 680px), (pointer: coarse) and (max-height: 500px)');
 const sections = {media: 'Media', files: 'Files', duplicates: 'Duplicates', shares: 'Shares', trash: 'Trash', users: 'Users', account: 'Account'};
@@ -76,7 +77,8 @@ const keepers = new Map();
 const shareSelection = new Set();
 let shareSelectionEpoch = 0;
 let fileSelectionScope;
-let sheetAnchor;
+let activeMenu;
+let searchOrigin;
 
 function escape(value) {
   return String(value ?? '').replace(/[&<>"']/g, (character) => htmlEscapes[character]);
@@ -178,7 +180,8 @@ function showSignin(message) {
   viewRequest?.abort();
   fileSelectionScope = undefined;
   setWorkspaceMenu(false);
-  closeActionSheet();
+  closeActionMenu();
+  closeFileSearch();
   workspace.classList.remove('mobile-selecting');
   if (dialog.open) dialog.close();
   duplicateResults = undefined;
@@ -237,42 +240,93 @@ function readRoute() {
   return {name: allowed ? requested : 'media', params: new URLSearchParams(query)};
 }
 
-function sheetButton(label, target, title = label, glyph = 'more') {
-  const name = label ? '' : ` aria-label="${escape(title)}" title="${escape(title)}"`;
-  return `<button type="button" class="button secondary small sheet-trigger${label ? '' : ' icon-only'}" data-sheet-target="${target}" data-sheet-title="${escape(title)}" aria-haspopup="dialog" aria-controls="action-sheet"${name}>${icon(glyph)}${escape(label)}</button>`;
+function menuButton(label, target, title) {
+  return `<button type="button" class="button secondary small menu-trigger${label ? '' : ' icon-only'}" data-menu-target="${target}" aria-label="${escape(title)}" aria-controls="action-menu" aria-expanded="false">${icon('more')}${escape(label)}</button>`;
 }
 
-function openActionSheet(trigger) {
-  const controls = document.getElementById(trigger.dataset.sheetTarget);
-  if (!controls || sheet.open) return;
-  sheetAnchor = document.createComment('action sheet origin');
-  controls.before(sheetAnchor);
-  sheetBody.append(controls);
-  el('#sheet-title').textContent = trigger.dataset.sheetTitle;
-  sheet.showModal();
-  if (controls.id === 'file-controls') {
-    renderRecentSearches();
-    el('#file-name-filter').focus({preventScroll: true});
+function toggleActionMenu(trigger) {
+  const wasOpen = activeMenu?.trigger === trigger;
+  closeActionMenu(wasOpen);
+  if (wasOpen) return;
+  const controls = document.getElementById(trigger.dataset.menuTarget);
+  if (!controls) return;
+  const origin = document.createComment('action controls');
+  controls.before(origin);
+  activeMenu = {trigger, origin};
+  trigger.after(actionMenu);
+  trigger.setAttribute('aria-expanded', 'true');
+  actionMenu.setAttribute('aria-label', trigger.getAttribute('aria-label'));
+  actionMenu.append(controls);
+  actionMenu.hidden = false;
+  actionMenu.scrollTop = 0;
+  positionActionMenu();
+  actionMenu.querySelector('button:not(:disabled), a[href]')?.focus({preventScroll: true});
+}
+
+function positionActionMenu() {
+  if (!activeMenu) return;
+  const {trigger} = activeMenu;
+  const bounds = trigger.getBoundingClientRect();
+  const top = visualViewport?.offsetTop ?? 0;
+  const left = visualViewport?.offsetLeft ?? 0;
+  const right = left + (visualViewport?.width ?? document.documentElement.clientWidth);
+  const bottom = top + (visualViewport?.height ?? window.innerHeight);
+  const pageTop = trigger.closest('.topbar') ? top : Math.max(top, el('.topbar').getBoundingClientRect().bottom);
+  const inset = 8;
+  const gap = 6;
+  if (bounds.bottom <= pageTop || bounds.top >= bottom || bounds.right <= left || bounds.left >= right) {
+    closeActionMenu();
+    return;
   }
-  fitActionSheet();
+  actionMenu.style.maxWidth = `${right - left - 2 * inset}px`;
+  const below = bottom - bounds.bottom - gap - inset;
+  const above = bounds.top - pageTop - gap - inset;
+  const opensAbove = actionMenu.scrollHeight + 2 > below && above > below;
+  actionMenu.style.maxHeight = `${Math.max(0, opensAbove ? above : below)}px`;
+  actionMenu.style.top = `${opensAbove ? bounds.top - gap - actionMenu.offsetHeight : bounds.bottom + gap}px`;
+  actionMenu.style.left = `${Math.max(left + inset, Math.min(bounds.right, right - inset) - actionMenu.offsetWidth)}px`;
 }
 
-function fitActionSheet() {
-  if (!sheet.open || !visualViewport) return;
+function closeActionMenu(restoreFocus = false) {
+  if (!activeMenu) return;
+  const {trigger, origin} = activeMenu;
+  activeMenu = undefined;
+  origin.replaceWith(actionMenu.firstElementChild);
+  actionMenu.hidden = true;
+  searchDialog.before(actionMenu);
+  trigger.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) trigger.focus({preventScroll: true});
+}
+
+function openFileSearch() {
+  const controls = el('#file-controls');
+  if (!controls || searchDialog.open) return;
+  closeActionMenu();
+  searchOrigin = document.createComment('file search controls');
+  controls.before(searchOrigin);
+  searchBody.append(controls);
+  renderRecentSearches();
+  searchDialog.showModal();
+  el('#file-name-filter').focus({preventScroll: true});
+  fitFileSearch();
+}
+
+function fitFileSearch() {
+  if (!searchDialog.open || !visualViewport) return;
   const bottom = Math.max(0, window.innerHeight - visualViewport.height - visualViewport.offsetTop);
-  sheet.style.setProperty('--sheet-bottom', `${bottom}px`);
-  sheet.style.setProperty('--sheet-viewport-height', `${visualViewport.height}px`);
+  searchDialog.style.setProperty('--search-bottom', `${bottom}px`);
+  searchDialog.style.setProperty('--search-viewport-height', `${visualViewport.height}px`);
 }
 
-function restoreSheetControls() {
-  if (!sheetAnchor) return;
-  sheetAnchor.replaceWith(sheetBody.firstElementChild);
-  sheetAnchor = undefined;
+function restoreFileSearch() {
+  if (!searchOrigin) return;
+  searchOrigin.replaceWith(searchBody.firstElementChild);
+  searchOrigin = undefined;
 }
 
-function closeActionSheet() {
-  if (sheet.open) sheet.close();
-  restoreSheetControls();
+function closeFileSearch() {
+  if (searchDialog.open) searchDialog.close();
+  restoreFileSearch();
 }
 
 function header(title, description, actions = '', moreActions = '') {
@@ -431,7 +485,7 @@ async function liveFileListing(scope, sort, order) {
     form.elements.q.setAttribute('aria-invalid', 'true');
     replaceItems('');
     updateFileSelection();
-    if (mobileLayout.matches) openActionSheet(el('[data-sheet-target="file-controls"]'));
+    if (mobileLayout.matches) openFileSearch();
     return;
   }
   watchChanges(signal, (current, resumed) => {
@@ -530,6 +584,7 @@ function clearShareSelection() {
 }
 
 function setMobileSelection(enabled) {
+  closeActionMenu();
   workspace.classList.toggle('mobile-selecting', enabled);
   if (!enabled) {
     if (route.name === 'trash') clearTrashSelection();
@@ -575,9 +630,9 @@ async function filesView(signal) {
   const scan = path ? linkButton('Find duplicates', withQuery('#duplicates', {folder: path}), 'secondary', 'layers') : '';
   const share = path ? button('Share folder', 'create-share', {value: path, glyph: 'link'}) : '';
   main.innerHTML = `${header('Files', 'Upload, browse, and download files in your vault.', upload, `${uploadFolder}${newFolder}${refresh}${galleryLink}${scan}${share}`)}
-    <div class="toolbar files-toolbar">${breadcrumbs(path)}<div class="row">${shareSelectionControls('files-count')}${sheetButton('', 'page-more-actions', 'Folder actions', 'folder')}</div></div>
+    <div class="toolbar files-toolbar">${breadcrumbs(path)}<div class="row">${shareSelectionControls('files-count')}${menuButton('', 'page-more-actions', 'Folder actions')}</div></div>
     ${fileFilterControls(filter, sort, order)}<div id="items">${loading()}</div>${shareSelectionToolbar()}
-    <button type="button" class="button file-search-launcher" data-sheet-target="file-controls" data-sheet-title="Search files" aria-label="Search files" aria-haspopup="dialog" aria-controls="action-sheet">
+    <button type="button" class="button file-search-launcher" aria-label="Search files" aria-haspopup="dialog" aria-controls="file-search-dialog">
       ${icon('search')}<span>${escape(filter.q || 'Search files')}</span>
     </button>`;
   mountRowSwipe(el('#items'), signal,
@@ -645,7 +700,7 @@ async function changeFileView(params, focusTarget) {
   if (location.hash !== href) history.pushState(null, '', href);
   await navigate();
   if (location.hash !== href) return;
-  const focus = mobileLayout.matches && !sheet.open ? '[data-sheet-target="file-controls"]' : focusTarget;
+  const focus = mobileLayout.matches && !searchDialog.open ? '.file-search-launcher' : focusTarget;
   el(focus)?.focus({preventScroll: true});
 }
 
@@ -1868,7 +1923,8 @@ const views = {media: mediaView, files: filesView, duplicates: duplicateView, sh
 
 async function navigate() {
   if (!session) return;
-  closeActionSheet();
+  closeActionMenu();
+  closeFileSearch();
   viewRequest?.abort();
   stopImageViewer();
   viewRequest = new AbortController();
@@ -1979,9 +2035,13 @@ document.addEventListener('click', async (event) => {
   if (drawer.open && (event.target === drawer || event.target.closest('#close-drawer, #workspace-navigation a, .sidebar-connection'))) {
     setWorkspaceMenu(false);
   }
-  const sheetTrigger = event.target.closest('[data-sheet-target]');
-  if (sheetTrigger) {
-    openActionSheet(sheetTrigger);
+  const menuTrigger = event.target.closest('[data-menu-target]');
+  if (menuTrigger) {
+    toggleActionMenu(menuTrigger);
+    return;
+  }
+  if (event.target.closest('.file-search-launcher')) {
+    openFileSearch();
     return;
   }
   if (event.target.closest('#clear-search-history')) {
@@ -1991,8 +2051,9 @@ document.addEventListener('click', async (event) => {
     return;
   }
   const target = event.target.closest('[data-action]');
-  if (sheet.open && (event.target === sheet || event.target.closest('#close-sheet') ||
-      sheet.contains(event.target) && (target || event.target.closest('a')))) closeActionSheet();
+  if (actionMenu.contains(event.target) && (target || event.target.closest('a'))) closeActionMenu(true);
+  if (searchDialog.open && (event.target === searchDialog || event.target.closest('#close-file-search') ||
+      searchDialog.contains(event.target) && target)) closeFileSearch();
   if (!target || !Object.hasOwn(actions, target.dataset.action)) return;
   try {
     await actions[target.dataset.action](target.dataset.value);
@@ -2077,17 +2138,32 @@ workspaceMenu.addEventListener('click', () => setWorkspaceMenu(true));
 drawer.addEventListener('close', () => {
   if (!drawer.open) setWorkspaceMenu(false);
 });
-sheet.addEventListener('close', () => {
-  if (!sheet.open) restoreSheetControls();
+searchDialog.addEventListener('close', () => {
+  if (!searchDialog.open) restoreFileSearch();
 });
-visualViewport?.addEventListener('resize', fitActionSheet);
-visualViewport?.addEventListener('scroll', fitActionSheet);
+function dismissMenuOutside(event) {
+  if (activeMenu && !activeMenu.trigger.contains(event.target) && !actionMenu.contains(event.target)) closeActionMenu();
+}
+document.addEventListener('pointerdown', dismissMenuOutside);
+document.addEventListener('focusin', dismissMenuOutside);
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || !activeMenu) return;
+  event.preventDefault();
+  closeActionMenu(true);
+});
+window.addEventListener('scroll', positionActionMenu, {passive: true});
+window.addEventListener('resize', positionActionMenu);
+for (const event of ['resize', 'scroll']) {
+  visualViewport?.addEventListener(event, positionActionMenu);
+  visualViewport?.addEventListener(event, fitFileSearch);
+}
 mobileLayout.addEventListener('change', ({matches}) => {
   updateFileSelection();
   if (matches) return;
   workspace.classList.remove('mobile-selecting');
   setWorkspaceMenu(false);
-  closeActionSheet();
+  closeActionMenu();
+  closeFileSearch();
 });
 
 for (const node of document.querySelectorAll('[data-icon]')) node.innerHTML = svg(node.dataset.icon);

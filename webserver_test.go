@@ -38,6 +38,7 @@ func TestVaultUploadRequiresActiveSession(t *testing.T) {
 	}
 	app := webApp{users: users, sessions: make(map[string]browserSession)}
 	handler := app.handler(assets)
+	t.Cleanup(app.stopDuplicateMoves)
 	session := httptest.NewRecorder()
 	app.newSession(session, httptest.NewRequest("POST", "/api/login", nil), member)
 	cookie := session.Result().Cookies()[0]

@@ -99,7 +99,7 @@ func TestDownloadFileSelectionScope(t *testing.T) {
 	})
 
 	unauthenticated := http.NewServeMux()
-	Register(unauthenticated, func(*http.Request) *storage.Workspace { return nil })
+	t.Cleanup(Register(unauthenticated, func(*http.Request) *storage.Workspace { return nil }, nil))
 	response := requestFileDownload(t, unauthenticated, "", []string{"other.txt"})
 	if response.Code != http.StatusUnauthorized || response.Header().Get("Content-Disposition") != "" {
 		t.Fatalf("download without a workspace returned %d %v", response.Code, response.Header())

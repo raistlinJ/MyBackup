@@ -60,6 +60,7 @@ func TestPublicShares(t *testing.T) {
 	}
 	app := &webApp{users: users, shares: store, sessions: make(map[string]browserSession), loginLimits: make(map[string]loginLimit)}
 	server := httptest.NewServer(app.handler(assets))
+	t.Cleanup(app.stopDuplicateMoves)
 	t.Cleanup(server.Close)
 
 	newClient := func() *http.Client {

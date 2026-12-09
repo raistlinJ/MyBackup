@@ -28,7 +28,7 @@ func TestDuplicateTrashReportsPathLimit(t *testing.T) {
 		Keep:   "keeper.txt",
 		Remove: copies[:len(copies)-1],
 	}
-	if problem := duplicateRemovalProblem([]removalGroup{group}); problem != "" {
+	if problem := duplicateRemovalProblem([]removalGroup{group}, duplicateTrashPathLimit); problem != "" {
 		t.Fatalf("a group at the limit should be valid: %s", problem)
 	}
 	group.Remove = copies

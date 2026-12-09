@@ -34,7 +34,7 @@ func testLibrary(t *testing.T) (*storage.Workspace, *http.ServeMux) {
 	}
 	t.Cleanup(func() { workspace.Root.Close() })
 	mux := http.NewServeMux()
-	Register(mux, func(*http.Request) *storage.Workspace { return workspace })
+	t.Cleanup(Register(mux, func(*http.Request) *storage.Workspace { return workspace }, nil))
 	return workspace, mux
 }
 

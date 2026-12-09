@@ -197,7 +197,7 @@ Use the same Compose files you normally use to start MyBackup. If you use `compo
 
 If the browser detects SFTP changes while you review results, it prompts you to scan again and keeps your current selections.
 
-**Select extra copies** can move a large selection in batches. MyBackup rechecks the chosen keeper in each batch and reports progress as files move to Trash. If a move stops partway through, MyBackup reports the moved count and rescans the remaining files. For errors involving host imports, see [Repair permissions on host-mounted data](#repair-permissions-on-host-mounted-data).
+**Select extra copies** can queue a large move. MyBackup processes the selection in server-side batches and rechecks the chosen keeper each time. You can close the browser once the move is queued. Return to **Duplicates** to see the moved count and any error. The queue lives in server memory. After a restart, scan again to pick up the remaining copies. Files already moved stay in Trash. For errors involving host imports, see [Repair permissions on host-mounted data](#repair-permissions-on-host-mounted-data).
 
 ## Share a file or folder once
 

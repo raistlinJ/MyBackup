@@ -134,6 +134,7 @@ func run() error {
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       time.Minute,
 	}
+	defer app.stopDuplicateMoves()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	serverErrors := make(chan error, 2)

@@ -64,6 +64,8 @@ type webApp struct {
 	loginMu     sync.Mutex
 	loginSweep  time.Time
 	loginLimits map[string]loginLimit
+
+	stopDuplicateMoves func()
 }
 
 type requestUser struct{}
@@ -83,16 +85,26 @@ func (app *webApp) handler(webRoot fs.FS) http.Handler {
 	api.Handle("PUT /api/media", app.vaultWrite(library.UploadMedia))
 
 	files := http.NewServeMux()
-	library.Register(files, func(r *http.Request) *storage.Workspace {
+	app.stopDuplicateMoves = library.Register(files, func(r *http.Request) *storage.Workspace {
 		workspace, _ := r.Context().Value(requestWorkspace{}).(*storage.Workspace)
 		return workspace
+	}, func(r *http.Request) func() bool {
+		owner := currentUser(r)
+		return func() bool {
+			_, err := app.users.Workspace(owner.Username, owner.ID)
+			return err == nil
+		}
 	})
 	api.Handle("/api/", app.withWorkspace(files))
 
 	root := http.NewServeMux()
 	root.HandleFunc("POST /api/login", app.login)
 	root.Handle("/api/", app.requireSession(api))
-	root.Handle("/", http.FileServerFS(webRoot))
+	static := http.FileServerFS(webRoot)
+	root.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		static.ServeHTTP(w, r)
+	})
 	app.registerShares(root, api, webRoot)
 
 	csrf := http.NewCrossOriginProtection()

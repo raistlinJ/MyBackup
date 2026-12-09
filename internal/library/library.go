@@ -25,14 +25,17 @@ type handler struct {
 	scans      chan struct{}
 	cache      thumbnailCache
 	mediaIndex *mediaIndex
+	trashQueue *duplicateTrashQueue
+	moveAccess func(*http.Request) func() bool
 }
 
 // Register adds the library routes to a mux behind the caller's authentication middleware.
-func Register(mux *http.ServeMux, workspace func(*http.Request) *storage.Workspace) {
+// The returned function stops queued moves before the caller closes its workspaces.
+func Register(mux *http.ServeMux, workspace func(*http.Request) *storage.Workspace, moveAccess func(*http.Request) func() bool) func() {
 	ffmpeg, _ := exec.LookPath("ffmpeg")
 	h := &handler{
 		workspace: workspace, ffmpeg: ffmpeg, workers: make(chan struct{}, 2), scans: make(chan struct{}, 2),
-		mediaIndex: newMediaIndex(),
+		mediaIndex: newMediaIndex(), trashQueue: newDuplicateTrashQueue(), moveAccess: moveAccess,
 	}
 	mux.HandleFunc("GET /api/files", h.files)
 	mux.HandleFunc("GET /api/files/selection", h.fileSelection)
@@ -48,9 +51,12 @@ func Register(mux *http.ServeMux, workspace func(*http.Request) *storage.Workspa
 	mux.HandleFunc("GET /api/thumb", h.thumbnail)
 	mux.HandleFunc("GET /api/duplicates", h.duplicates)
 	mux.HandleFunc("POST /api/duplicates/trash", h.trashDuplicates)
+	mux.HandleFunc("GET /api/duplicates/trash/job", h.duplicateTrashStatus)
+	mux.HandleFunc("POST /api/duplicates/trash/job", h.queueDuplicateTrash)
 	mux.HandleFunc("GET /api/trash", h.trash)
 	mux.HandleFunc("POST /api/trash/restore", h.restore)
 	mux.HandleFunc("DELETE /api/trash", h.purge)
+	return h.trashQueue.stop
 }
 
 type entry struct {

@@ -112,7 +112,7 @@ type removalGroup struct {
 
 const duplicateTrashPathLimit = 2000
 
-func duplicateRemovalProblem(groups []removalGroup) string {
+func duplicateRemovalProblem(groups []removalGroup, pathLimit int) string {
 	const invalid = "Select one file to keep and at least one unique copy to move."
 	if len(groups) == 0 {
 		return invalid
@@ -126,8 +126,8 @@ func duplicateRemovalProblem(groups []removalGroup) string {
 			if _, valid := relativePath(name, false); !valid || paths[name] {
 				return invalid
 			}
-			if len(paths) >= duplicateTrashPathLimit {
-				return fmt.Sprintf("A move request can include up to %d paths, including the files to keep. Split this selection into smaller batches.", duplicateTrashPathLimit)
+			if len(paths) >= pathLimit {
+				return fmt.Sprintf("A move request can include up to %d paths, including the files to keep. Split this selection into smaller batches.", pathLimit)
 			}
 			paths[name] = true
 		}
@@ -152,35 +152,52 @@ func (h *handler) trashDuplicates(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &request) {
 		return
 	}
-	if problem := duplicateRemovalProblem(request.Groups); problem != "" {
+	if problem := duplicateRemovalProblem(request.Groups, duplicateTrashPathLimit); problem != "" {
 		errorJSON(w, http.StatusBadRequest, problem)
 		return
 	}
-	workspace.Mu.Lock()
-	defer workspace.Mu.Unlock()
-	if workspace.Writers != 0 {
-		errorJSON(w, http.StatusConflict, "A file transfer is writing to your backup. Try again when it finishes.")
-		return
-	}
-	files, err := workspace.Root.OpenRoot("files")
-	if err != nil {
-		fileError(w, err)
-		return
-	}
-	defer files.Close()
-	entries, err := verifyRemovals(r.Context(), files, request.Groups)
-	if r.Context().Err() != nil {
-		return
-	}
-	if err != nil {
-		errorJSON(w, http.StatusConflict, "A selected file no longer matches the scan. Scan again before removing copies.")
-		return
-	}
-	moved, err := moveToTrash(r.Context(), workspace, entries)
+	entries, moved, err := moveDuplicateBatch(r.Context(), workspace, request.Groups, nil)
 	if r.Context().Err() != nil {
 		return
 	}
 	writeTrashMoveResult(w, entries, moved, err)
+}
+
+var (
+	errDuplicateWrites  = errors.New("a file transfer is writing to the backup")
+	errDuplicateChanged = errors.New("a selected file no longer matches the scan")
+	errDuplicateAccess  = errors.New("the account no longer has vault access")
+)
+
+func moveDuplicateBatch(ctx context.Context, workspace *storage.Workspace, groups []removalGroup, allowed func() bool) ([]trashEntry, int, error) {
+	workspace.Mu.Lock()
+	defer workspace.Mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	if allowed != nil && !allowed() {
+		return nil, 0, errDuplicateAccess
+	}
+	if workspace.Writers != 0 {
+		return nil, 0, errDuplicateWrites
+	}
+	files, err := workspace.Root.OpenRoot("files")
+	if err != nil {
+		return nil, 0, err
+	}
+	defer files.Close()
+	entries, err := verifyRemovals(ctx, files, groups)
+	if ctx.Err() != nil {
+		return nil, 0, ctx.Err()
+	}
+	if err != nil {
+		return nil, 0, errDuplicateChanged
+	}
+	if allowed != nil && !allowed() {
+		return nil, 0, errDuplicateAccess
+	}
+	moved, err := moveToTrash(ctx, workspace, entries)
+	return entries, moved, err
 }
 
 func verifyRemovals(ctx context.Context, root *os.Root, groups []removalGroup) ([]trashEntry, error) {
@@ -279,6 +296,14 @@ func writeTrashMoveResult(w http.ResponseWriter, entries []trashEntry, moved int
 
 func trashMoveProblem(err error) (int, string) {
 	switch {
+	case errors.Is(err, errDuplicateWrites):
+		return http.StatusConflict, "A file transfer is writing to your backup. Try again when it finishes."
+	case errors.Is(err, errDuplicateChanged):
+		return http.StatusConflict, "A selected file no longer matches the scan. Scan again before removing copies."
+	case errors.Is(err, errDuplicateAccess):
+		return http.StatusForbidden, "The account no longer has access to this vault."
+	case errors.Is(err, context.Canceled):
+		return http.StatusServiceUnavailable, "The server stopped the move. Scan again to see the remaining copies."
 	case errors.Is(err, syscall.ENOSPC), errors.Is(err, syscall.EDQUOT):
 		return http.StatusInsufficientStorage, "Trash storage is full or has reached its quota."
 	case errors.Is(err, syscall.EROFS):

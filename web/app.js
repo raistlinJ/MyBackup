@@ -72,6 +72,7 @@ let removedFolders = new Map();
 let trashItems = new Map();
 const trashSelection = new Set();
 let duplicateResults;
+let duplicateJob;
 let lastScan;
 let scanLocation;
 const selections = new Set();
@@ -187,6 +188,7 @@ function showSignin(message) {
   workspace.classList.remove('mobile-selecting');
   if (dialog.open) dialog.close();
   duplicateResults = undefined;
+  duplicateJob = undefined;
   lastScan = undefined;
   scanLocation = undefined;
   selections.clear();
@@ -1589,14 +1591,48 @@ function duplicateView(signal) {
       </form>
       <p id="scope-note" class="quiet scope-note"></p>
     </section>
+    <p id="duplicate-move-status" class="subtle" role="status" hidden></p>
     <p id="duplicate-stale" class="subtle" role="status" hidden>Files changed after this scan. Scan again for the latest results.</p>
     <div id="duplicate-results" class="duplicate-results"></div>`;
   el('#scan-form').elements.scope.value = scope;
   updateScope();
   renderDuplicateResults();
-  watchChanges(signal, (revision) => {
-    el('#duplicate-stale').hidden = revision === duplicateResults?.revision;
-  }, () => duplicateResults?.revision !== undefined);
+  showDuplicateJob(duplicateJob);
+  pollDuplicateJob(signal).catch(() => {});
+  watchChanges(signal, async (revision) => {
+    el('#duplicate-stale').hidden = !duplicateResults || revision === duplicateResults.revision;
+    await pollDuplicateJob(signal);
+  });
+}
+
+function duplicateJobActive(job = duplicateJob) {
+  return job?.state === 'queued' || job?.state === 'running';
+}
+
+function showDuplicateJob(job) {
+  duplicateJob = job;
+  const status = el('#duplicate-move-status');
+  status.hidden = !job;
+  let message = '';
+  if (job?.state === 'queued') message = `Move of ${plural(job.total, 'file')} queued.`;
+  else if (job?.state === 'running') message = `${numberFormat.format(job.moved)} of ${plural(job.total, 'selected file')} moved to Trash.`;
+  else if (job) message = `${plural(job.moved, 'file')} moved to Trash. ${job.error || ''}`.trim();
+  if (status.textContent !== message) status.textContent = message;
+  refreshSelections();
+}
+
+async function pollDuplicateJob(signal) {
+  const previous = duplicateJob;
+  const job = await api('/api/duplicates/trash/job', {signal});
+  if (signal.aborted || duplicateJob !== previous) return;
+  showDuplicateJob(job);
+  if (!job?.moved || job.id !== previous?.id || !duplicateJobActive(previous) || duplicateJobActive(job) || !lastScan) return;
+  const form = el('#scan-form');
+  if (form.querySelector('button[type="submit"]').disabled) return;
+  duplicateResults = undefined;
+  selections.clear();
+  renderDuplicateResults();
+  await submit(form, () => scanDuplicates(lastScan, signal));
 }
 
 function updateScope() {
@@ -1681,7 +1717,7 @@ function renderDuplicateResults() {
 function refreshSelections() {
   const remove = el('[data-action="trash-duplicates"]');
   if (!remove) return;
-  remove.disabled = selections.size === 0;
+  remove.disabled = selections.size === 0 || duplicateJobActive();
   remove.textContent = selections.size ? `Move ${plural(selections.size, 'copy', 'copies')} to Trash` : 'Move to Trash';
 }
 
@@ -1711,6 +1747,7 @@ function confirm(title, message, action, value, danger = false) {
 }
 
 function confirmCopies() {
+  if (!duplicateResults || duplicateJobActive()) return;
   const groups = duplicateResults.groups.map(({hash, files}) => {
     const keep = keepers.get(hash);
     const remove = files.filter((file) => file.path !== keep && selections.has(file.path)).map((file) => file.path);
@@ -1718,99 +1755,17 @@ function confirmCopies() {
   }).filter((group) => group.remove.length);
   const count = groups.reduce((total, group) => total + group.remove.length, 0);
   if (!count) return;
-  confirm('Move to Trash', `Move ${plural(count, 'file')} to Trash? You can restore them until you delete them from Trash.`, 'copies', '');
-  const form = el('#confirm-form');
-  form.duplicateSelection = {groups, count};
-  form.insertAdjacentHTML('afterbegin', '<p class="quiet" role="status" hidden></p>');
-}
-
-function* duplicateTrashBatches(groups) {
-  // The move API limits both the number of paths (including keepers) and the JSON body.
-  const pathLimit = 2000;
-  const bodyLimit = 1 << 20;
-  const encoder = new TextEncoder();
-  const bytes = (value) => encoder.encode(JSON.stringify(value)).length;
-  const emptyBody = bytes({groups: []});
-  let batch = [];
-  let pathsUsed = 0;
-  let bodyUsed = emptyBody;
-  for (const {hash, keep, remove} of groups) {
-    const groupBytes = bytes({hash, keep, remove: []});
-    let group;
-    for (const name of remove) {
-      const pathBytes = bytes(name);
-      if (emptyBody + groupBytes + pathBytes > bodyLimit) throw new Error('A file path is too long to include in a move request.');
-      const addedPaths = group ? 1 : 2;
-      const addedBytes = pathBytes + (group ? 1 : groupBytes + (batch.length ? 1 : 0));
-      if (pathsUsed + addedPaths > pathLimit || bodyUsed + addedBytes > bodyLimit) {
-        yield batch;
-        batch = [];
-        pathsUsed = 0;
-        bodyUsed = emptyBody;
-        group = undefined;
-      }
-      if (!group) {
-        if (batch.length) bodyUsed++;
-        group = {hash, keep, remove: []};
-        batch.push(group);
-        pathsUsed++;
-        bodyUsed += groupBytes;
-      } else {
-        bodyUsed++;
-      }
-      group.remove.push(name);
-      pathsUsed++;
-      bodyUsed += pathBytes;
-    }
-  }
-  if (batch.length) yield batch;
+  confirm('Move to Trash', `Move ${plural(count, 'file')} to Trash? The move continues if you leave this page. You can restore the files from Trash.`, 'copies', '');
+  el('#confirm-form').duplicateSelection = groups;
 }
 
 async function removeCopies(confirmForm) {
   const account = session;
-  const {signal} = viewRequest;
-  const scan = lastScan;
-  const {groups, count} = confirmForm.duplicateSelection;
-  const progress = confirmForm.querySelector('[role="status"]');
-  let moved = 0;
-  let errorMessage = '';
-  progress.hidden = false;
-  try {
-    for (const batch of duplicateTrashBatches(groups)) {
-      if (session !== account || signal.aborted || !confirmForm.isConnected || !dialog.open) break;
-      progress.textContent = `${numberFormat.format(moved)} of ${plural(count, 'selected file')} moved to Trash.`;
-      const result = await api('/api/duplicates/trash', {method: 'POST', body: {groups: batch}});
-      moved += result.moved.length;
-      if (result.error) {
-        errorMessage = result.error;
-        break;
-      }
-    }
-  } catch (error) {
-    if (!moved && confirmForm.isConnected && dialog.open) throw error;
-    errorMessage = error.message;
-  }
+  const job = await api('/api/duplicates/trash/job', {method: 'POST', body: {groups: confirmForm.duplicateSelection}});
   if (session !== account) return;
-  if (!moved) {
-    if (errorMessage) showToast(errorMessage);
-    return;
-  }
-  const summary = `${plural(moved, 'file')} moved to Trash.`;
-  if (signal.aborted) {
-    showToast(errorMessage ? `${summary} ${errorMessage}` : summary);
-    return;
-  }
   if (confirmForm.isConnected && dialog.open) dialog.close();
-  duplicateResults = undefined;
-  selections.clear();
-  renderDuplicateResults();
-  showToast(summary);
-  const form = el('#scan-form');
-  await submit(form, () => scanDuplicates(scan, signal));
-  if (errorMessage && !signal.aborted) {
-    const scanError = form.querySelector('.form-error');
-    errorIn(form, scanError.hidden ? errorMessage : `${errorMessage} ${scanError.textContent}`);
-  }
+  if (el('#duplicate-move-status')) showDuplicateJob(job);
+  else duplicateJob = job;
 }
 
 async function trashView(signal) {

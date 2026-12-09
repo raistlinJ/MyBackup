@@ -118,6 +118,11 @@ function button(text, action, {value, appearance = 'secondary', glyph, disabled 
   return `<button type="button" class="button ${appearance}" data-action="${action}"${value === undefined ? '' : ` data-value="${escape(value)}"`}${disabled ? ' disabled' : ''}>${glyph ? icon(glyph) : ''}${text}</button>`;
 }
 
+function rowSwipeActions(label, action, value, glyph, removeLabel) {
+  return `<span class="row-swipe-remove" aria-hidden="true">${icon('trash')}${removeLabel}</span>
+    <button type="button" class="button row-swipe-reveal" data-action="${action}" data-value="${escape(value)}" hidden>${icon(glyph)}${label}</button>`;
+}
+
 function download(item, compact = false) {
   const url = escape(endpoint('file', item.path, {download: '1'}));
   const label = compact ? ` aria-label="Download ${escape(item.name)}" title="Download ${escape(item.name)}"` : '';
@@ -268,8 +273,8 @@ function closeActionSheet() {
   restoreSheetControls();
 }
 
-function header(title, description, actions = '', moreActions = '', mobileMore = true) {
-  const more = moreActions ? `<div id="page-more-actions" class="page-more-actions">${moreActions}</div>${mobileMore ? sheetButton('More', 'page-more-actions', title + ' actions') : ''}` : '';
+function header(title, description, actions = '', moreActions = '') {
+  const more = moreActions ? `<div id="page-more-actions" class="page-more-actions">${moreActions}</div>` : '';
   return `<header class="page-header"><div><h1>${title}</h1><p class="subtle">${description}</p></div>${actions || more ? `<div class="page-actions">${actions}${more}</div>` : ''}</header>`;
 }
 
@@ -559,15 +564,15 @@ async function filesView(signal) {
   const galleryLink = path ? linkButton('View media', withQuery('#media', {path}), 'secondary', 'image') : '';
   const scan = path ? linkButton('Find duplicates', withQuery('#duplicates', {folder: path}), 'secondary', 'layers') : '';
   const share = path ? button('Share folder', 'create-share', {value: path, glyph: 'link'}) : '';
-  main.innerHTML = `${header('Files', 'Upload, browse, and download files in your vault.', upload, `${uploadFolder}${newFolder}${refresh}${galleryLink}${scan}${share}`, false)}
+  main.innerHTML = `${header('Files', 'Upload, browse, and download files in your vault.', upload, `${uploadFolder}${newFolder}${refresh}${galleryLink}${scan}${share}`)}
     <div class="toolbar files-toolbar">${breadcrumbs(path)}<div class="row">${shareSelectionControls('files-count')}${sheetButton('', 'page-more-actions', 'Folder actions', 'folder')}</div></div>
     ${fileFilterControls(filter, sort, order)}<div id="items">${loading()}</div>${shareSelectionToolbar()}
     <button type="button" class="button file-search-launcher" data-sheet-target="file-controls" data-sheet-title="Search files" aria-label="Search files" aria-haspopup="dialog" aria-controls="action-sheet">
       ${icon('search')}<span>${escape(filter.q || 'Search files')}</span>
     </button>`;
-  mountFileSwipe(el('#items'), signal,
+  mountRowSwipe(el('#items'), signal,
     () => mobileLayout.matches && !workspace.classList.contains('mobile-selecting'),
-    (path) => confirmTrashFiles(path).catch((error) => showToast(error.message)));
+    (row) => confirmTrashFiles(row.dataset.filePath).catch((error) => showToast(error.message)));
   await liveFileListing(scope, sort, order);
 }
 
@@ -702,17 +707,16 @@ function fileRow(item) {
   const path = escape(item.path);
   const name = escape(item.name);
   const folder = item.kind === 'folder';
-  return `<tr role="row" data-file-path="${path}">
-    <td role="cell"><div class="file-select-name">${shareCheckbox(item, '')}${fileItem(item)}</div></td>
-    <td role="cell" class="optional-cell file-modified nowrap">${escape(date(item.modified))}</td>
-    <td role="cell" class="secondary-cell file-size nowrap">${folder ? '—' : size(item.size)}</td>
-    <td role="cell" class="actions"><div class="row file-row-actions">
+  return `<tr role="row" data-swipe-item data-file-path="${path}">
+    <td role="cell" data-swipe-content><div class="file-select-name">${shareCheckbox(item, '')}${fileItem(item)}</div></td>
+    <td role="cell" class="optional-cell file-modified nowrap" data-swipe-content>${escape(date(item.modified))}</td>
+    <td role="cell" class="secondary-cell file-size nowrap" data-swipe-content>${folder ? '—' : size(item.size)}</td>
+    <td role="cell" class="actions"><div class="row file-row-actions" data-swipe-content>
       ${folder ? '' : download(item, true)}
       <button type="button" class="button plain small icon-only" data-action="create-share" data-value="${path}" aria-label="Share ${name}" title="Share ${name}">${icon('link')}</button>
       <button type="button" class="button danger-text small icon-only" data-action="trash-file" data-value="${path}" aria-label="Move ${name} to Trash" title="Move to Trash">${icon('trash')}</button>
     </div>
-    <span class="file-swipe-delete" aria-hidden="true">${icon('trash')}Delete</span>
-    <button type="button" class="button file-swipe-share" data-action="create-share" data-value="${path}" aria-label="Share ${name}" hidden>${icon('link')}Share</button>
+    ${rowSwipeActions('Share', 'create-share', item.path, 'link', 'Delete')}
     </td>
   </tr>`;
 }
@@ -1306,10 +1310,9 @@ function shareStatus(share) {
 
 async function sharesView(signal) {
   const create = button('New shared folder', 'new-shared-folder', {appearance: 'primary', glyph: 'plus'});
-  const browse = linkButton('Browse files', '#files', 'secondary', 'folder');
   const refresh = button('Refresh', 'refresh', {glyph: 'refresh'});
   const removedOpen = el('#removed-shared-folders')?.open;
-  main.innerHTML = `${header('Shares', 'Manage shared folders and one-time links.', create, `${browse}${refresh}`)}<div id="items">${loading()}</div>`;
+  main.innerHTML = `${header('Shares', 'Manage shared folders and one-time links.', `${create}${refresh}`)}<div id="items">${loading()}</div>`;
   const [linkResult, folderResult] = await Promise.all([api('/api/shares', {signal}), api('/api/shared-folders', {signal})]);
   if (signal.aborted) return;
   const folders = folderResult.folders || [];
@@ -1318,7 +1321,8 @@ async function sharesView(signal) {
   removedFolders = new Map(removed.map((folder) => [folder.id, folder]));
   const records = (linkResult.shares || []).filter((share) => !share.folderId || sharedFolders.has(share.folderId));
   shares = new Map(records.map((share) => [share.id, share]));
-  el('#items').innerHTML = `<div class="stack">
+  const items = el('#items');
+  items.innerHTML = `<div class="stack">
     <section class="stack" aria-labelledby="shared-folders-title"><h2 id="shared-folders-title" tabindex="-1">Shared folders</h2>
       ${folders.length ? folders.map(sharedFolderCard).join('') : '<p class="subtle">Select items in Files or Media to share them together.</p>'}
       ${removed.length ? removedSharedFolders(removed, removedOpen) : ''}
@@ -1327,6 +1331,10 @@ async function sharesView(signal) {
       ${records.length ? shareLinkTable(records) : '<p class="subtle">No share links yet.</p>'}
     </section>
   </div>`;
+  mountRowSwipe(items, signal, () => mobileLayout.matches, (row) => {
+    if (row.dataset.shareId) confirmRevokeShare(row.dataset.shareId);
+    else confirmRemoveSharedFolder(row.dataset.sharedFolderId);
+  });
 }
 
 function sharedFolderCard(folder) {
@@ -1336,13 +1344,16 @@ function sharedFolderCard(folder) {
   const files = button('Upload files', 'upload-shared-files', {value: id, glyph: 'upload', appearance: 'secondary small'});
   const directory = button('Upload folder', 'upload-shared-folder', {value: id, glyph: 'folder', appearance: 'secondary small'});
   const remove = removeSharedFolderButton(id, name);
-  return `<article class="surface panel shared-folder">
+  return `<article class="surface panel shared-folder" data-swipe-item data-shared-folder-id="${escape(id)}">
+    <div data-swipe-content>
     <div class="row spread"><div><h3 class="break">${escape(name)}</h3><p class="quiet">${plural(items.length, 'item')}</p></div>
       <div class="row">${link}${files}${directory}${remove}</div></div>
     ${items.length ? `<details><summary>View items</summary><ul>${items.map((item) => {
       const path = item.kind === 'folder' ? item.path : item.path.split('/').slice(0, -1).join('/');
       return `<li><a href="${escape(withQuery('#files', {path}))}">${escape(item.alias)}</a><span class="path-label">${escape(item.path)}</span></li>`;
     }).join('')}</ul></details>` : ''}
+    </div>
+    ${rowSwipeActions('Create link', 'share-folder-link', id, 'link', 'Remove')}
   </article>`;
 }
 
@@ -1355,12 +1366,13 @@ function removeSharedFolderButton(id, name, archived = false) {
 function removedSharedFolders(folders, open) {
   return `<details id="removed-shared-folders" class="surface panel removed-shared-folders"${open ? ' open' : ''}>
     <summary>Removed shared folders <span class="quiet">(${numberFormat.format(folders.length)})</span></summary>
-    <ul class="stack">${folders.map(({id, name, removedAt}) => `<li class="row spread">
+    <ul class="stack">${folders.map(({id, name, removedAt}) => `<li data-swipe-item data-shared-folder-id="${escape(id)}"><div class="row spread" data-swipe-content>
       <div><strong class="break">${escape(name)}</strong><p class="quiet">Removed ${escape(date(removedAt))}</p></div>
       <div class="row">
         <button type="button" class="button secondary small" data-action="restore-shared-folder" data-value="${escape(id)}" aria-label="Restore shared folder ${escape(name)}">Restore</button>
         ${removeSharedFolderButton(id, name, true)}
-      </div>
+      </div></div>
+      ${rowSwipeActions('Restore', 'restore-shared-folder', id, 'refresh', 'Delete')}
     </li>`).join('')}</ul>
   </details>`;
 }
@@ -1379,10 +1391,13 @@ function shareLinkTable(records) {
     <tbody role="rowgroup">${records.map((share) => {
       const status = shareStatus(share);
       const finished = status === 'Expired' || status === 'Session ended';
-      return `<tr role="row"><td role="cell"><strong class="break">${escape(shareLabel(share))}</strong><span class="path-label">${share.mode === 'write' ? 'Read &amp; write' : 'Read-only'}</span></td>
+      return `<tr role="row" data-swipe-item data-share-id="${escape(share.id)}"><td role="cell" data-swipe-content><strong class="break">${escape(shareLabel(share))}</strong><span class="path-label">${share.mode === 'write' ? 'Read &amp; write' : 'Read-only'}</span></td>
         ${recordField('Status', `<span class="pill${finished ? ' disabled' : ''}">${status}</span>`)}
         ${recordField('Link expires', escape(shareDateFormat.format(new Date(share.expiresAt))), 'optional-cell nowrap')}
-        <td role="cell" class="actions">${button('Revoke', 'revoke-share', {value: share.id, appearance: 'danger-text small'})}</td></tr>`;
+        <td role="cell" class="actions"><div class="row" data-swipe-content>
+          ${button('New link', 'new-link-from-share', {value: share.id, appearance: 'secondary small'})}
+          ${button('Revoke', 'revoke-share', {value: share.id, appearance: 'danger-text small'})}
+        </div>${rowSwipeActions('New link', 'new-link-from-share', share.id, 'link', 'Revoke')}</td></tr>`;
     }).join('')}</tbody>
     </table></div>`;
 }
@@ -1436,6 +1451,13 @@ async function restoreSharedFolder(id) {
 function shareFolderLink(id) {
   const folder = sharedFolders.get(id);
   if (folder) createShareForm('', folder);
+}
+
+function newLinkFromShare(id) {
+  const share = shares.get(id);
+  if (!share) return;
+  createShareForm(share.path, sharedFolders.get(share.folderId));
+  el('#share-form').elements.mode.value = share.mode;
 }
 
 function uploadToSharedFolder(id, mode) {
@@ -1830,6 +1852,7 @@ const actions = {
   'share-selected': shareSelected,
   'new-shared-folder': () => sharedFolderForm(),
   'share-folder-link': shareFolderLink,
+  'new-link-from-share': newLinkFromShare,
   'upload-shared-files': (id) => uploadToSharedFolder(id, 'files'),
   'upload-shared-folder': (id) => uploadToSharedFolder(id, 'folder'),
   'copy-share': copyShare,

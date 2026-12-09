@@ -292,7 +292,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
 .record-field-label { display: none; }
 .dupe-file, .dupe-file > div { min-width: 0; }
 .dupe-group h3, .files-toolbar .breadcrumbs a { overflow-wrap: anywhere; }
-.shared-folder > .row > :first-child, .removed-shared-folders li > :first-child, .preferences { min-width: 0; }
+.shared-folder [data-swipe-content] > .row > :first-child, .removed-shared-folders li > :first-child, .preferences { min-width: 0; }
 
 @media (max-width: 860px) {
   .file-table, .file-table thead, .file-table thead tr, .file-table tbody, .record-table, .record-table tbody { display: block; }
@@ -347,7 +347,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
 .text-preview { background: var(--canvas); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
 .text-preview pre { max-height: 54dvh; margin: 0; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 .text-preview .quiet { margin-top: 8px; }
-.file-swipe-delete, .file-swipe-share { display: none; }
+.row-swipe-remove, .row-swipe-reveal { display: none; }
 .preview :is(img, video) { display: block; width: 100%; max-height: 65dvh; object-fit: contain; }
 .preview audio { width: min(450px, 95%); margin: 20px 0; }
 .preview .empty { color: var(--white); min-height: 170px; }
@@ -446,20 +446,20 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
   .file-row-actions :is([data-action="create-share"], [data-action="trash-file"]) { display: none; }
   .workspace.mobile-selecting .file-table tbody .actions { display: none; }
   .workspace.mobile-selecting .file-table tr:has([data-share-select]:checked) { background: var(--green-soft); }
-  .workspace:not(.mobile-selecting) .file-table tr[data-file-path] {
+  [data-swipe-item] {
     position: relative;
     isolation: isolate;
     overflow: hidden;
     touch-action: pan-y pinch-zoom;
   }
-  .file-table tr[data-swipe] > td:not(.actions), .file-table tr[data-swipe] .file-row-actions {
+  [data-swipe] [data-swipe-content], [data-swipe] > .record-field {
     position: relative;
     z-index: 1;
-    transform: translateX(var(--file-swipe-offset, 0px));
+    transform: translateX(var(--row-swipe-offset, 0px));
   }
-  .file-table tr[data-swipe="share"]:not(.swiping) > td:not(.actions),
-  .file-table tr[data-swipe="share"]:not(.swiping) .file-row-actions { transition: transform 140ms ease-out; }
-  .file-table tr[data-swipe="share"] .file-swipe-share, .file-table tr[data-swipe="delete"] .file-swipe-delete {
+  [data-swipe="reveal"]:not(.swiping) [data-swipe-content],
+  [data-swipe="reveal"]:not(.swiping) > .record-field { transition: transform 140ms ease-out; }
+  [data-swipe="reveal"] .row-swipe-reveal, [data-swipe="remove"] .row-swipe-remove {
     position: absolute;
     inset-block: 0;
     display: grid;
@@ -470,8 +470,8 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
     border-radius: 0;
     font-weight: 640;
   }
-  .file-swipe-share { inset-inline-end: 0; clip-path: inset(0 0 0 calc(88px + var(--file-swipe-offset, 0px))); background: var(--green); color: var(--white); }
-  .file-swipe-delete { inset-inline-start: 0; clip-path: inset(0 calc(88px - var(--file-swipe-offset, 0px)) 0 0); background: var(--danger); color: var(--white); pointer-events: none; }
+  .row-swipe-reveal { inset-inline-end: 0; clip-path: inset(0 0 0 calc(88px + var(--row-swipe-offset, 0px))); background: var(--green); color: var(--white); }
+  .row-swipe-remove { inset-inline-start: 0; clip-path: inset(0 calc(88px - var(--row-swipe-offset, 0px)) 0 0); background: var(--danger); color: var(--white); pointer-events: none; }
   .workspace > .sidebar { display: none; }
   .workspace-drawer {
     position: fixed;

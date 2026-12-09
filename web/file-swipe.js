@@ -1,21 +1,21 @@
 'use strict';
 
-function mountFileSwipe(container, signal, enabled, moveToTrash) {
+function mountRowSwipe(container, signal, enabled, confirmRemoval) {
   let gesture;
   let revealed;
   let suppressClick;
-  const rowSelector = 'tr[data-file-path]';
-  const shareSelector = '.file-swipe-share';
+  const rowSelector = '[data-swipe-item]';
+  const revealSelector = '.row-swipe-reveal';
   const revealWidth = 88;
 
   function reset(row) {
-    row.style.removeProperty('--file-swipe-offset');
+    row.style.removeProperty('--row-swipe-offset');
     delete row.dataset.swipe;
     row.classList.remove('swiping');
-    row.querySelector(shareSelector).hidden = true;
+    row.querySelector(revealSelector).hidden = true;
   }
 
-  function dismissShare() {
+  function dismissReveal() {
     if (!revealed) return;
     reset(revealed);
     revealed = undefined;
@@ -23,11 +23,11 @@ function mountFileSwipe(container, signal, enabled, moveToTrash) {
 
   document.addEventListener('pointerdown', (event) => {
     suppressClick = undefined;
-    if (!event.target.closest(shareSelector)) dismissShare();
+    if (!event.target.closest(revealSelector)) dismissReveal();
   }, {capture: true, signal});
 
   container.addEventListener('pointerdown', (event) => {
-    if (!enabled() || !event.isPrimary || event.pointerType !== 'touch' || event.target.closest('.file-swipe-share, .share-select')) return;
+    if (!enabled() || !event.isPrimary || event.pointerType !== 'touch' || event.target.closest('.row-swipe-reveal, .share-select')) return;
     const row = event.target.closest(rowSelector);
     if (row) gesture = {id: event.pointerId, row, startX: event.clientX, startY: event.clientY, offset: 0, active: false};
   }, {signal});
@@ -48,9 +48,9 @@ function mountFileSwipe(container, signal, enabled, moveToTrash) {
     }
     const {row} = gesture;
     gesture.offset = x;
-    row.dataset.swipe = x < 0 ? 'share' : 'delete';
-    row.querySelector(shareSelector).hidden = x >= 0;
-    row.style.setProperty('--file-swipe-offset', `${Math.max(-revealWidth, Math.min(revealWidth, x))}px`);
+    row.dataset.swipe = x < 0 ? 'reveal' : 'remove';
+    row.querySelector(revealSelector).hidden = x >= 0;
+    row.style.setProperty('--row-swipe-offset', `${Math.max(-revealWidth, Math.min(revealWidth, x))}px`);
   }, {signal});
 
   function finish(event) {
@@ -63,11 +63,11 @@ function mountFileSwipe(container, signal, enabled, moveToTrash) {
     if (event.type === 'pointerup' && enabled() && row.isConnected) {
       if (offset < -52) {
         row.classList.remove('swiping');
-        row.style.setProperty('--file-swipe-offset', `-${revealWidth}px`);
+        row.style.setProperty('--row-swipe-offset', `-${revealWidth}px`);
         revealed = row;
         return;
       }
-      if (offset > 64) moveToTrash(row.dataset.filePath);
+      if (offset > 64) confirmRemoval(row);
     }
     reset(row);
   }
@@ -82,6 +82,6 @@ function mountFileSwipe(container, signal, enabled, moveToTrash) {
       suppressClick = undefined;
       return;
     }
-    if (event.target.closest(shareSelector)) dismissShare();
+    if (event.target.closest(revealSelector)) dismissReveal();
   }, {capture: true, signal});
 }

@@ -173,6 +173,8 @@ In **Media**, check the box beside a month to select that month’s items of the
 
 Use **Shares** to find your shared folders, upload files or folders to them, and create additional one-time links for the same collection. A **Read-only** link lets recipients browse and download. A **Read & write** link also lets them add files and folders.
 
+On mobile, swipe a shared folder or one-time link left to create a link for that item. Swipe right to confirm removing the shared folder or revoking the link.
+
 Each shared folder has one upload directory at `Shared uploads/<folder-name>--<folder-id>/` in the owner's vault. Owner and guest uploads go there, preserving any nested folder structure. To find the stored path of an upload, open **Shares** and expand **View items**. Earlier uploads can also be found there at their recorded paths.
 
 In **Shares**, choose **Remove** to permanently delete a shared folder's collection and revoke its links, including redeemed links. The original files and contributed uploads stay in the vault and are available through SFTP. Collections archived by older versions can still be restored or permanently deleted under **Removed shared folders**.

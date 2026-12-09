@@ -590,6 +590,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
   .media-month:not(:first-child):last-child { min-height: calc(100dvh - var(--mobile-header-height, 56px) - var(--media-jump-height) - 8px); }
   .media-timeline { display: none; }
   .media-month-chunks { --media-gap: 5px; }
+  .workspace.mobile-selecting .media-month-chunks { touch-action: pan-y pinch-zoom; }
   .media-month-heading { margin-bottom: 7px; gap: 0 8px; }
   .media-month-heading .quiet { font-size: .8rem; }
   .media-tile > .share-select, .media-month-heading .share-select { min-width: 44px; min-height: 44px; }

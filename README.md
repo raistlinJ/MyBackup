@@ -169,7 +169,7 @@ For recipients outside your machine, create and copy the link while using MyBack
 
 Select the items you want to share and choose **Share selected** in **Files** or **Media**. Create a named shared folder or add the selection to an existing one. Each shared folder stores references to paths in your vault, so existing files stay in place and use no extra file storage. A folder reference includes its current contents. If you move or rename an item over SFTP, add its new path to share it again.
 
-In **Media**, check the box beside a month to select that month’s items of the current media type, or click and drag a box around thumbnails to select a group.
+In **Media**, check the box beside a month to select that month’s items of the current media type. On desktop, drag a box around thumbnails to select a group. On phones, tap **Select** and start dragging sideways across thumbnails to draw the box. A vertical swipe scrolls the gallery.
 
 Use **Shares** to find your shared folders, upload files or folders to them, and create additional one-time links for the same collection. A **Read-only** link lets recipients browse and download. A **Read & write** link also lets them add files and folders.
 

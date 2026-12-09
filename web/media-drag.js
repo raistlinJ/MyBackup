@@ -97,12 +97,14 @@ function mountMediaDragSelection(container, signal) {
   window.addEventListener('pointerdown', (event) => {
     if (drag) return;
     suppressClick = false;
-    if (event.pointerType !== 'mouse' || event.button !== 0) return;
+    if (!event.isPrimary || event.button !== 0) return;
+    if (mobileLayout.matches ? !workspace.classList.contains('mobile-selecting') : event.pointerType !== 'mouse') return;
     const target = event.target;
     if (event.ctrlKey || !gallery.contains(target) || !target.closest('.media-month-chunks') ||
         target.closest('input, label, a, button:not(.media-card)')) return;
     const {pointerId: id, clientX: x, clientY: y} = event;
-    drag = {id, x, y, startX: x + window.scrollX, startY: y + window.scrollY, epoch: shareSelectionEpoch};
+    drag = {id, x, y, startX: x + window.scrollX, startY: y + window.scrollY,
+      epoch: shareSelectionEpoch, directTouch: event.pointerType !== 'mouse'};
   }, {signal});
 
   window.addEventListener('pointermove', (event) => {
@@ -110,7 +112,13 @@ function mountMediaDragSelection(container, signal) {
     drag.x = event.clientX;
     drag.y = event.clientY;
     if (!drag.tiles) {
-      if (Math.hypot(drag.x + window.scrollX - drag.startX, drag.y + window.scrollY - drag.startY) < 5) return;
+      const dx = drag.x + window.scrollX - drag.startX;
+      const dy = drag.y + window.scrollY - drag.startY;
+      if (Math.hypot(dx, dy) < (drag.directTouch ? 10 : 5)) return;
+      if (drag.directTouch && Math.abs(dx) < Math.abs(dy) * 1.3) {
+        finish(false);
+        return;
+      }
       drag.tiles = new Map();
       drag.added = new Set();
       suppressClick = true;
@@ -145,7 +153,7 @@ function mountMediaDragSelection(container, signal) {
     if (event.pointerId === drag?.id) finish(true);
   }, {signal});
   gallery.addEventListener('lostpointercapture', (event) => {
-    if (event.pointerId === drag?.id) finish(true);
+    if (event.target === gallery && event.pointerId === drag?.id) finish(true);
   }, {signal});
   window.addEventListener('blur', () => finish(true), {signal});
   window.addEventListener('resize', () => finish(true), {signal});

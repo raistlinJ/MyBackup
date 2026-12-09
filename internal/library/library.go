@@ -76,6 +76,8 @@ func (h *handler) entry(name string, info fs.FileInfo) entry {
 		item.Kind = media.kind
 		item.MIME = media.mime
 		item.Previewable = media.inline || (h.ffmpeg != "" && media.kind == "image")
+	} else {
+		item.Previewable = textPreviewSupported(name)
 	}
 	return item
 }

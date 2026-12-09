@@ -342,6 +342,10 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
 .dialog-body > .subtle:first-child { margin-bottom: 13px; }
 .dialog-close { flex: none; }
 .preview { background: #182b25; border-radius: 10px; min-height: 72px; display: grid; place-items: center; overflow: hidden; }
+.text-preview { background: var(--canvas); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+.text-preview pre { max-height: 54dvh; margin: 0; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
+.text-preview .quiet { margin-top: 8px; }
+.file-swipe-delete, .file-swipe-share { display: none; }
 .preview :is(img, video) { display: block; width: 100%; max-height: 65dvh; object-fit: contain; }
 .preview audio { width: min(450px, 95%); margin: 20px 0; }
 .preview .empty { color: var(--white); min-height: 170px; }
@@ -439,6 +443,32 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
   .workspace:not(.mobile-selecting) .media-tile:has(.share-select :checked) .media-card { outline: none; }
   .workspace.mobile-selecting .file-table tbody .actions { display: none; }
   .workspace.mobile-selecting .file-table tr:has([data-share-select]:checked) { background: var(--green-soft); }
+  .workspace:not(.mobile-selecting) .file-table tr[data-file-path] {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    touch-action: pan-y pinch-zoom;
+  }
+  .file-table tr[data-swipe] > td:not(.actions), .file-table tr[data-swipe] .file-row-actions {
+    position: relative;
+    z-index: 1;
+    transform: translateX(var(--file-swipe-offset, 0px));
+  }
+  .file-table tr[data-swipe="share"]:not(.swiping) > td:not(.actions),
+  .file-table tr[data-swipe="share"]:not(.swiping) .file-row-actions { transition: transform 140ms ease-out; }
+  .file-table tr[data-swipe="share"] .file-swipe-share, .file-table tr[data-swipe="delete"] .file-swipe-delete {
+    position: absolute;
+    inset-block: 0;
+    display: grid;
+    align-content: center;
+    justify-items: center;
+    gap: 4px;
+    width: 88px;
+    border-radius: 0;
+    font-weight: 640;
+  }
+  .file-swipe-share { inset-inline-end: 0; clip-path: inset(0 0 0 calc(88px + var(--file-swipe-offset, 0px))); background: var(--green); color: var(--white); }
+  .file-swipe-delete { inset-inline-start: 0; clip-path: inset(0 calc(88px - var(--file-swipe-offset, 0px)) 0 0); background: var(--danger); color: var(--white); pointer-events: none; }
   .workspace > .sidebar { display: none; }
   .workspace-drawer {
     position: fixed;

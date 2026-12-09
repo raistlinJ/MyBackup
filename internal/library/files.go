@@ -1,9 +1,11 @@
 package library
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -367,5 +369,31 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request) {
 		h.serveJPEG(w, r, file, info, name, 1920)
 		return
 	}
+	if textPreviewSupported(name) {
+		const limit = 256 << 10
+		content, err := io.ReadAll(io.LimitReader(file, limit+1))
+		if err != nil {
+			fileError(w, err)
+			return
+		}
+		if bytes.IndexByte(content, 0) >= 0 {
+			errorJSON(w, http.StatusUnsupportedMediaType, "This file is available as an original download.")
+			return
+		}
+		jsonResponse(w, struct {
+			Text      string `json:"text"`
+			Truncated bool   `json:"truncated"`
+		}{string(content[:min(len(content), limit)]), len(content) > limit})
+		return
+	}
 	errorJSON(w, http.StatusUnsupportedMediaType, "This file is available as an original download.")
+}
+
+func textPreviewSupported(name string) bool {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".txt", ".md", ".csv", ".tsv", ".json", ".log", ".yaml", ".yml", ".toml", ".ini":
+		return true
+	default:
+		return false
+	}
 }

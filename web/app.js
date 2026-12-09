@@ -432,10 +432,7 @@ function fileItem(item) {
   if (item.kind === 'folder') {
     return `<a class="item" href="${escape(withQuery('#files', {path: item.path}))}">${icon('folder')}${escape(item.name)}</a>`;
   }
-  if (item.kind !== 'file') {
-    return `<button type="button" class="item" data-action="preview" data-value="${escape(item.path)}">${icon(item.kind)}${escape(item.name)}</button>`;
-  }
-  return `<a class="item" href="${escape(endpoint('file', item.path, {download: '1'}))}">${icon('file')}${escape(item.name)}</a>`;
+  return `<button type="button" class="item" data-action="preview" data-value="${escape(item.path)}">${icon(item.kind)}${escape(item.name)}</button>`;
 }
 
 function shareCheckbox(item, purpose = ' for sharing') {
@@ -550,6 +547,9 @@ async function filesView(signal) {
   main.innerHTML = `${header('Files', 'Upload, browse, and download files in your vault.', upload, `${uploadFolder}${newFolder}${refresh}${galleryLink}${scan}${share}`, false)}
     <div class="toolbar files-toolbar">${breadcrumbs(path)}<div class="row">${shareSelectionControls('files-count')}${sheetButton('Filter & sort', 'file-controls', 'Filter and sort')}${sheetButton('', 'page-more-actions', 'Folder actions', 'folder')}</div></div>
     ${fileFilterControls(filter, sort, order)}<div id="items">${loading()}</div>${shareSelectionToolbar()}`;
+  mountFileSwipe(el('#items'), signal,
+    () => mobileLayout.matches && !workspace.classList.contains('mobile-selecting'),
+    (path) => confirmTrashFiles(path).catch((error) => showToast(error.message)));
   await liveFileListing(scope, sort, order);
 }
 
@@ -639,15 +639,18 @@ function fileRow(item) {
   const path = escape(item.path);
   const name = escape(item.name);
   const folder = item.kind === 'folder';
-  return `<tr role="row">
+  return `<tr role="row" data-file-path="${path}">
     <td role="cell"><div class="file-select-name">${shareCheckbox(item, '')}${fileItem(item)}</div></td>
     <td role="cell" class="optional-cell file-modified nowrap">${escape(date(item.modified))}</td>
     <td role="cell" class="secondary-cell file-size nowrap">${folder ? '—' : size(item.size)}</td>
-    <td role="cell" class="actions"><div class="row">
+    <td role="cell" class="actions"><div class="row file-row-actions">
       ${folder ? '' : download(item, true)}
       <button type="button" class="button plain small icon-only" data-action="create-share" data-value="${path}" aria-label="Share ${name}" title="Share ${name}">${icon('link')}</button>
       <button type="button" class="button danger-text small icon-only" data-action="trash-file" data-value="${path}" aria-label="Move ${name} to Trash" title="Move to Trash">${icon('trash')}</button>
-    </div></td>
+    </div>
+    <span class="file-swipe-delete" aria-hidden="true">${icon('trash')}Delete</span>
+    <button type="button" class="button file-swipe-share" data-action="create-share" data-value="${path}" aria-label="Share ${name}" hidden>${icon('link')}Share</button>
+    </td>
   </tr>`;
 }
 
@@ -962,10 +965,32 @@ function preview(path) {
     ${imageButton('previous-image', 'Previous image', 'back')}${imageButton('next-image', 'Next image', 'chevron')}
     <span class="image-announcement" role="status"></span>
   </nav><p class="form-error" data-image-error role="alert" hidden></p>` : '';
-  showDialog(item.name, `<div class="preview">${previewPlayer(item)}</div>${controls}<div class="row spread preview-details">${previewDetails(item)}</div>`, true);
+  const text = item.kind === 'file' && item.previewable;
+  const player = text ? '<section class="text-preview" aria-label="Text preview"><p class="subtle" role="status">Loading preview…</p></section>' : `<div class="preview">${previewPlayer(item)}</div>`;
+  showDialog(item.name, `${player}${controls}<div class="row spread preview-details">${previewDetails(item)}</div>`, true);
   if (item.kind === 'image') startImageViewer(item);
+  if (text) loadTextPreview(item);
 }
 
+async function loadTextPreview(item) {
+  const output = dialog.querySelector('.text-preview');
+  const {signal} = viewRequest;
+  try {
+    const {text, truncated} = await api(endpoint('preview', item.path), {signal});
+    if (signal.aborted || !output.isConnected || !dialog.open) return;
+    const content = document.createElement('pre');
+    content.textContent = text;
+    output.replaceChildren(content);
+    if (truncated) {
+      const notice = document.createElement('p');
+      notice.className = 'quiet';
+      notice.textContent = 'Showing the first 256 KiB. Download the original to read the full file.';
+      output.append(notice);
+    }
+  } catch (error) {
+    if (!signal.aborted && output.isConnected && dialog.open) output.firstElementChild.textContent = error.message;
+  }
+}
 function previewPlayer(item) {
   const path = item.path;
   const src = escape(endpoint('preview', path, {v: item.version || item.modified}));

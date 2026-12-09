@@ -10,6 +10,38 @@ import (
 	"time"
 )
 
+func TestTextPreview(t *testing.T) {
+	workspace, mux := testLibrary(t)
+	const markup = "<script>plain text</script>"
+	const limit = 256 << 10
+	for name, content := range map[string]string{
+		"literal.TXT": markup, "large.log": strings.Repeat("x", limit+8),
+		"opaque.bin": "original only", "binary.txt": "a\x00b",
+	} {
+		if err := workspace.Root.WriteFile("files/"+name, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, text string
+		truncated  bool
+	}{{"literal.TXT", markup, false}, {"large.log", strings.Repeat("x", limit), true}} {
+		response := request(t, mux, http.MethodGet, "/api/preview?path="+tc.name, "", http.StatusOK)
+		var result struct {
+			Text      string
+			Truncated bool
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Text != tc.text || result.Truncated != tc.truncated {
+			t.Fatalf("preview %s returned %d bytes, truncated=%t", tc.name, len(result.Text), result.Truncated)
+		}
+	}
+	request(t, mux, http.MethodGet, "/api/preview?path=opaque.bin", "", http.StatusUnsupportedMediaType)
+	request(t, mux, http.MethodGet, "/api/preview?path=binary.txt", "", http.StatusUnsupportedMediaType)
+}
+
 func TestFilesSortBeforePagination(t *testing.T) {
 	workspace, mux := testLibrary(t)
 	root := workspace.Root

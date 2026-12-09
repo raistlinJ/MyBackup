@@ -106,6 +106,8 @@ Opening **Files** or **Media** reads the current contents of your vault, includi
 
 In **Files**, click **Name**, **Modified**, or **Size** to sort the current folder. Click the same heading again to reverse the order. The filename filter searches across all pages and ignores case by default. Select **Regex** to match a regular expression. Use `(?i)` to ignore case in a regex, as in `(?i)\.(jpg|heic)$`.
 
+Tap a filename to open its preview. Supported media plays in the browser, and common text files show up to the first 256 KiB. You can download the original from the preview. On phones, swipe a row left to reveal **Share** or right to open the **Move to Trash** confirmation.
+
 Use the checkbox to the left of **Name** to select every file and folder in the current listing, including items on other pages. The selection bar offers **Download**, **Move to Trash**, and **Share selected**. One file downloads in its original format. A folder or multiple items download as one ZIP streamed by the server. With a filter active, **Download** and **Move to Trash** apply to selected matches. **Move to Trash** asks for confirmation. Open **Trash** to restore items or delete them permanently.
 
 Use **Upload media** in **Media** to file photos, videos, and audio in `Photos/<month-year>`, such as `Photos/December-2026`. The server uses the upload date in UTC and creates the folder as needed. Existing filenames in that folder are skipped.

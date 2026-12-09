@@ -142,7 +142,7 @@ function mountMediaTimeline(container, path, kind, result, reload) {
       <span>Jump to month</span>
       <button type="button" class="button secondary" data-menu-target="media-month-options" aria-label="Jump to month"
         aria-describedby="media-month-current" aria-controls="action-menu" aria-expanded="false">
-        <span id="media-month-current">${escape(months[0].label)}</span>${icon('chevron')}
+        <span id="media-month-current">${escape(months[0].label)}</span><span class="dropdown-chevron" aria-hidden="true"></span>
       </button>
       <nav id="media-month-options" aria-label="Months by year">${[...years].map(([year, yearMonths]) => `<div>
         <h3>${year}</h3>

@@ -14,6 +14,7 @@
   --danger-soft: #f9efed;
   --shadow: 0 14px 42px #192c2220;
   --radius: 14px;
+  --dropdown-chevron: url("./chevron-down.svg");
   --mobile-header-height: calc(56px + env(safe-area-inset-top, 0px));
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   font-size: 15px;
@@ -257,6 +258,31 @@ input:not([type="checkbox"]):not([type="radio"]), select, textarea {
   background: var(--white);
   color: var(--ink);
   padding: 8px 10px;
+}
+select:not([multiple], [size]) {
+  appearance: none;
+  padding-inline-end: 38px;
+  background: var(--white) var(--dropdown-chevron) right 12px center / 16px 16px no-repeat;
+}
+select:not([multiple], [size]):dir(rtl) { background-position: left 12px center; }
+details > summary { display: flex; align-items: center; gap: 6px; list-style: none; }
+details > summary::-webkit-details-marker { display: none; }
+details > summary::before { content: ""; }
+.dropdown-chevron, details > summary::before {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  background: var(--dropdown-chevron) center / contain no-repeat;
+}
+details:not([open]) > summary::before { transform: rotate(-90deg); }
+details:not([open]) > summary:dir(rtl)::before { transform: rotate(90deg); }
+@media (forced-colors: active) {
+  select:not([multiple], [size]) { appearance: auto; padding-inline-end: 10px; background-image: none; }
+  .dropdown-chevron, details > summary::before {
+    forced-color-adjust: none;
+    background: ButtonText;
+    mask: var(--dropdown-chevron) center / contain no-repeat;
+  }
 }
 textarea { resize: vertical; min-height: 88px; }
 textarea, input::placeholder { overflow-wrap: anywhere; }
@@ -657,7 +683,6 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
   .media-month-jump { position: sticky; top: var(--mobile-header-height, 56px); z-index: 4; display: flex; align-items: center; gap: 10px; padding-block: 6px; margin-bottom: 8px; background: var(--canvas); }
   .media-month-jump > .button { flex: 1; min-width: 0; justify-content: space-between; font-size: 1rem; }
   #media-month-current { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .media-month-jump > .button svg { transform: rotate(90deg); }
   .media-month-jump > #media-month-options { display: none; }
   #media-month-options h3 { padding: 7px 10px 3px; color: var(--muted); font-size: .8rem; }
   #media-month-options .button { width: 100%; }

@@ -237,7 +237,8 @@ func stageUpload(w http.ResponseWriter, r *http.Request, workspace *storage.Work
 		return false
 	}
 	defer vault.Remove(stage)
-	if !receiveUpload(w, r, temp, before.file) {
+	checksum, stagedInfo, ok := receiveUpload(w, r, temp, before.file)
+	if !ok {
 		return false
 	}
 	if target.expectedSHA256 != "" {
@@ -283,6 +284,13 @@ func stageUpload(w http.ResponseWriter, r *http.Request, workspace *storage.Work
 		return false
 	}
 	_ = vault.Remove(stage)
+	if name, ok := strings.CutPrefix(target.name, "files/"); ok && stagedInfo != nil {
+		if info, err := vault.Lstat(target.name); err == nil && info.Mode().IsRegular() &&
+			info.Size() == stagedInfo.Size() && info.ModTime().Equal(stagedInfo.ModTime()) &&
+			(vault.IsRemote() || storage.SameFile(stagedInfo, info)) {
+			workspace.RememberUploadHash(context.WithoutCancel(r.Context()), name, checksum, info)
+		}
+	}
 	workspace.MarkChanged()
 	return true
 }
@@ -295,25 +303,26 @@ func uploadConflict(w http.ResponseWriter, shared bool) {
 	errorJSON(w, http.StatusConflict, "The destination changed during the upload. Refresh the folder and try again.")
 }
 
-func receiveUpload(w http.ResponseWriter, r *http.Request, temp storage.File, existing fs.FileInfo) bool {
+func receiveUpload(w http.ResponseWriter, r *http.Request, temp storage.File, existing fs.FileInfo) (string, fs.FileInfo, bool) {
 	defer temp.Close()
 	// Give a large upload enough time while limiting the lifetime of a slow request.
 	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Minute))
 	defer r.Body.Close()
-	_, err := io.Copy(temp, contextReader{ctx: r.Context(), input: r.Body})
+	digest := sha256.New()
+	_, err := io.Copy(io.MultiWriter(temp, digest), contextReader{ctx: r.Context(), input: r.Body})
 	if r.Context().Err() != nil {
-		return false
+		return "", nil, false
 	}
 	switch {
 	case os.IsTimeout(err):
 		errorJSON(w, http.StatusRequestTimeout, "The upload took too long. Try again.")
-		return false
+		return "", nil, false
 	case errors.Is(err, io.ErrUnexpectedEOF):
 		errorJSON(w, http.StatusBadRequest, "The upload was incomplete. Try again.")
-		return false
+		return "", nil, false
 	case err != nil:
 		fileError(w, err)
-		return false
+		return "", nil, false
 	}
 	if existing != nil {
 		err = temp.Chmod(existing.Mode().Perm())
@@ -321,11 +330,15 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, temp storage.File, ex
 	if err == nil {
 		err = temp.Sync()
 	}
+	var info fs.FileInfo
+	if err == nil {
+		info, _ = temp.Stat()
+	}
 	if err = errors.Join(err, temp.Close()); err != nil {
 		fileError(w, err)
-		return false
+		return "", nil, false
 	}
-	return true
+	return hex.EncodeToString(digest.Sum(nil)), info, true
 }
 
 func publishRemoteUpload(ctx context.Context, workspace *storage.Workspace, vault *storage.Root, stage string, target uploadTarget) error {

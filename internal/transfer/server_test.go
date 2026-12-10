@@ -4,12 +4,16 @@ package transfer
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -31,6 +35,13 @@ func TestSFTPWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { workspace.Root.Close() })
+	catalog, err := storage.OpenCatalog(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { catalog.Close() })
+	workspace.SetUploadCatalog(catalog, "account")
+
 	if err := workspace.Root.WriteFile("trash/private.txt", []byte("private"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -147,6 +158,39 @@ func TestSFTPWorkspace(t *testing.T) {
 	if ok, digest := check("/photos/upload"); !ok || !bytes.Equal(digest, expected[:]) {
 		t.Fatalf("unexpected checksum: %x", digest)
 	}
+	info, err := workspace.Root.Lstat("files/photos/upload")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Use a distinguishable cached result to check fresh scans bypass it.
+	cached := strings.Repeat("a", 64)
+	workspace.RememberUploadHash(context.Background(), "photos/upload", cached, info)
+	cases := []checksumFile{
+		{"/photos/upload", info.Size(), info.ModTime().Unix()},
+		{"/photos/upload", info.Size() + 1, info.ModTime().Unix()},
+		{"/escape/private.txt", 7, 0},
+		{"/../trash/private.txt", 7, 0},
+	}
+	for _, fresh := range []bool{false, true} {
+		body, err := json.Marshal(checksumBatch{Fresh: fresh, Files: cases})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ok, reply, err := connection.SendRequest(checksumBatchRequest, true, body)
+		if err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		var sums []string
+		want := cached
+		if fresh {
+			want = fmt.Sprintf("%x", expected[:])
+		}
+		if err := json.Unmarshal(reply, &sums); err != nil || len(sums) != len(cases) || sums[0] != want ||
+			sums[1] != "" || sums[2] != "" || sums[3] != "" {
+			t.Fatalf("fresh=%v: %s, %v", fresh, reply, err)
+		}
+	}
+
 	for _, denied := range []string{"/photos", "/escape/private.txt", "/../trash/private.txt", "/missing"} {
 		if ok, _ := check(denied); ok {
 			t.Fatalf("checksum should be unavailable for %s", denied)
@@ -198,6 +242,102 @@ func TestSFTPWorkspace(t *testing.T) {
 		t.Fatalf("download = %q, %v", contents, err)
 	}
 	checkRevision(4, "listing and downloading")
+
+	// Drop the connection that started the job while the worker is waiting
+	// for its first read. A newly authenticated connection can observe completion.
+	command := func(c *ssh.Client, action, id string) indexJobStatus {
+		t.Helper()
+		body, err := json.Marshal(indexCommand{Action: action, ID: id, Fresh: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ok, data, err := c.SendRequest(indexJobRequest, true, body)
+		if err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		var result indexJobStatus
+		if err = json.Unmarshal(data, &result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	jobConnection, err := dial(ssh.Password("test-password"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { jobConnection.Close() })
+	const id = "cbc4b42a-8ad9-46f7-b667-5c45d391a79f"
+	func() {
+		workspace.Mu.Lock()
+		defer workspace.Mu.Unlock()
+		if got := command(jobConnection, "start", id); got.State != "discovering" {
+			t.Fatal(got)
+		}
+		if err := jobConnection.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got := command(publicKeyConnection, "status", id)
+		if got.State == "complete" && got.Done == 1 {
+			break
+		}
+		if got.State == "failed" || got.State == "missing" || time.Now().After(deadline) {
+			t.Fatal(got)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	accountHash := sha256.Sum256([]byte("backup"))
+	name := fmt.Sprintf("files/.mybackup-index-v1-%x", accountHash[:16])
+	index, err := workspace.Root.ReadFile(name)
+	if err != nil || !bytes.Contains(index, []byte("photos/café.jpg")) || !bytes.Contains(index, []byte(fmt.Sprintf("%x", expected))) {
+		t.Fatalf("missing published journal: %s, %v", index, err)
+	}
+	if got := command(publicKeyConnection, "start", id); got.State != "complete" {
+		t.Fatal(got)
+	}
+	if got := server.indexCommand(indexOwner{"different-account", workspace}, indexCommand{Action: "status", ID: id}); got.State != "missing" {
+		t.Fatalf("index job exposed to another account: %+v", got)
+	}
+
+	// A stopped server worker can be retried with the saved job ID.
+	const stoppedID = "19ccb4d1-b372-44af-9be1-7b4cdb6fbfa4"
+	func() {
+		workspace.Mu.Lock()
+		defer workspace.Mu.Unlock()
+		if got := command(publicKeyConnection, "start", stoppedID); got.State != "discovering" {
+			t.Fatal(got)
+		}
+		server.mu.Lock()
+		server.indexJobs[indexOwner{"backup", workspace}].cancel()
+		server.mu.Unlock()
+	}()
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		got := command(publicKeyConnection, "status", stoppedID)
+		if got.State == "stopped" {
+			break
+		}
+		if got.State == "failed" || got.State == "cancelled" || time.Now().After(deadline) {
+			t.Fatal(got)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := command(publicKeyConnection, "start", stoppedID); got.State != "discovering" {
+		t.Fatal(got)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		got := command(publicKeyConnection, "status", stoppedID)
+		if got.State == "complete" {
+			break
+		}
+		if got.State == "failed" || time.Now().After(deadline) {
+			t.Fatal(got)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 
 	if err := client.Rename("/photos/café.jpg", "/photos/renamed.jpg"); err != nil {
 		t.Fatal(err)

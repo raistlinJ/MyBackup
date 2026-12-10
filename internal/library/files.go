@@ -258,7 +258,7 @@ func walkFiles(ctx context.Context, root *storage.Root, start string, visit func
 		if err != nil {
 			return err
 		}
-		if sftpIndexMetadata(name) {
+		if storage.IsSFTPIndexMetadata(name) {
 			if file.IsDir() {
 				return fs.SkipDir
 			}

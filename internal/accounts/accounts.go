@@ -64,14 +64,15 @@ type Change struct {
 }
 
 type Store struct {
-	mu         sync.Mutex
-	directory  string
-	vaults     *os.Root
-	remote     *storage.RemoteStore
-	users      map[string]User
-	workspaces map[string]*storage.Workspace
-	dummyHash  []byte
-	passwords  chan struct{}
+	mu            sync.Mutex
+	directory     string
+	vaults        *os.Root
+	uploadCatalog *storage.Catalog
+	remote        *storage.RemoteStore
+	users         map[string]User
+	workspaces    map[string]*storage.Workspace
+	dummyHash     []byte
+	passwords     chan struct{}
 }
 
 func Open(directory, vaultDirectory, adminUsername, adminPassword string) (*Store, error) {
@@ -116,6 +117,11 @@ func openStore(directory, vaultDirectory, adminUsername, adminPassword string, r
 			vaults.Close()
 		}
 		return nil, err
+	}
+	// The checksum catalog is optional. A problem with derived data must not
+	// prevent the vault from opening or uploading originals.
+	if remote == nil {
+		store.uploadCatalog, _ = storage.OpenCatalog(filepath.Join(directory, "upload-checksums"))
 	}
 	return store, nil
 }
@@ -504,6 +510,7 @@ func (s *Store) Workspace(username, expectedID string) (*storage.Workspace, erro
 	if err != nil {
 		return nil, err
 	}
+	workspace.SetUploadCatalog(s.uploadCatalog, user.ID)
 	s.workspaces[user.ID] = workspace
 	return workspace, nil
 }
@@ -516,6 +523,9 @@ func (s *Store) Close() {
 	}
 	if s.vaults != nil {
 		s.vaults.Close()
+	}
+	if s.uploadCatalog != nil {
+		s.uploadCatalog.Close()
 	}
 }
 

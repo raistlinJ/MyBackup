@@ -47,14 +47,16 @@ type Server struct {
 	key         func(string, ssh.PublicKey) bool
 	workspace   func(string) (*storage.Workspace, error)
 
-	mu          sync.Mutex
-	listener    net.Listener
-	connections map[net.Conn]connectionState
-	handshakes  int
-	closed      bool
-	done        sync.WaitGroup
-	windows     map[string]passwordWindow
-	lastSweep   time.Time
+	mu           sync.Mutex
+	listener     net.Listener
+	connections  map[net.Conn]connectionState
+	handshakes   int
+	closed       bool
+	done         sync.WaitGroup
+	windows      map[string]passwordWindow
+	indexJobs    map[indexOwner]*indexJob
+	indexRunning int
+	lastSweep    time.Time
 }
 
 var configureExtensions = sync.OnceValue(func() error {
@@ -77,6 +79,7 @@ func New(dataDir string, password func(string, string) bool, key func(string, ss
 		workspace:   workspace,
 		connections: make(map[net.Conn]connectionState),
 		windows:     make(map[string]passwordWindow),
+		indexJobs:   make(map[indexOwner]*indexJob),
 	}
 	server.config.AddHostKey(signer)
 	return server, nil
@@ -166,6 +169,11 @@ func (s *Server) Accept(connection net.Conn) {
 func (s *Server) Close() error {
 	s.mu.Lock()
 	s.closed = true
+	for _, job := range s.indexJobs {
+		if job.cancel != nil {
+			job.cancel()
+		}
+	}
 	listener := s.listener
 	connections := make([]net.Conn, 0, len(s.connections))
 	for connection := range s.connections {
@@ -189,6 +197,11 @@ func (s *Server) Close() error {
 
 func (s *Server) Disconnect(username string) {
 	s.mu.Lock()
+	for owner, job := range s.indexJobs {
+		if owner.username == username && job.cancel != nil {
+			job.cancel()
+		}
+	}
 	connections := make([]net.Conn, 0)
 	for connection, state := range s.connections {
 		if state.username == username {
@@ -321,7 +334,7 @@ func (s *Server) handle(raw net.Conn) {
 	files := &filesystem{root: root, workspace: workspace, handles: make(chan struct{}, maxOpenHandles)}
 	ctx, cancel := context.WithCancel(context.Background())
 	var sessions sync.WaitGroup
-	sessions.Go(func() { serveChecksumRequests(ctx, requests, files) })
+	sessions.Go(func() { s.serveChecksumRequests(ctx, requests, files, connection.User()) })
 	defer func() {
 		cancel()
 		connection.Close()

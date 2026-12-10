@@ -4,7 +4,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -76,6 +78,15 @@ func TestVaultUploadRequiresActiveSession(t *testing.T) {
 	if data, err := vault.Root.ReadFile("files/Docs/Nested/example.txt"); err != nil || string(data) != "first upload" {
 		t.Fatalf("original upload got %q, %v", data, err)
 	}
+	info, err := vault.Root.Lstat("files/Docs/Nested/example.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := vault.UploadHash(context.Background(), "Docs/Nested/example.txt", info)
+	if want := fmt.Sprintf("%x", sha256.Sum256([]byte("first upload"))); sum != want {
+		t.Fatalf("saved upload checksum %q, want %q", sum, want)
+	}
+
 }
 
 type firstUploadRead struct {

@@ -81,8 +81,8 @@ h3 { font-size: 1.02rem; }
 .signin-card h1 { margin-top: 29px; }
 .signin-card > p { margin-top: 7px; }
 .signin-card form { margin-top: 24px; }
-.site-copyright { color: var(--muted); font-size: .79rem; line-height: 1.4; }
-.signin-card .site-copyright, .public-share .site-copyright { margin-top: 22px; text-align: center; }
+.site-copyright { color: var(--muted); font-size: .79rem; line-height: 1.4; text-align: center; }
+.signin-card .site-copyright, .public-share .site-copyright { margin-top: 22px; }
 
 .workspace { min-height: 100dvh; display: grid; grid-template-columns: 222px minmax(0, 1fr); grid-template-rows: auto 1fr; }
 .sidebar { grid-area: 1 / 1 / 3; position: sticky; top: 0; z-index: 2; align-self: start; height: 100dvh; overflow-y: auto; display: flex; flex-direction: column; gap: 27px; background: var(--white); padding: 23px 15px 18px; border-right: 1px solid var(--line); }
@@ -94,6 +94,7 @@ h3 { font-size: 1.02rem; }
 .navigation a:hover { background: var(--canvas); color: var(--ink); }
 .navigation a[aria-current="page"] { color: var(--green-dark); background: var(--green-soft); }
 .sidebar-footer { display: grid; justify-items: start; gap: 10px; margin-top: auto; }
+.sidebar-footer .site-copyright { justify-self: stretch; }
 .sidebar-connection { padding-inline: 7px; white-space: nowrap; font-size: .86rem; }
 .topbar { grid-area: 1 / 2; display: flex; justify-content: space-between; align-items: center; gap: 8px; min-width: 0; padding: 0 28px; height: 68px; background: var(--white); border-bottom: 1px solid var(--line); }
 .current-section { color: var(--muted); font-weight: 590; }

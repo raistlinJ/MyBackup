@@ -45,6 +45,7 @@ func openCatalog(dir string) (*Catalog, error) {
 	_, err = db.Exec(`PRAGMA journal_mode=WAL;
  CREATE TABLE IF NOT EXISTS inventory(library TEXT,path TEXT,size INTEGER,mtime INTEGER,kind TEXT,date TEXT,PRIMARY KEY(library,path));
  CREATE TABLE IF NOT EXISTS hashes(library TEXT,path TEXT,size INTEGER,mtime INTEGER,hash TEXT,PRIMARY KEY(library,path));
+ CREATE TABLE IF NOT EXISTS upload_hashes(library TEXT,path TEXT,version TEXT,hash TEXT,PRIMARY KEY(library,path));
  CREATE TABLE IF NOT EXISTS thumbnails(library TEXT,path TEXT,edge INTEGER,size INTEGER,mtime INTEGER,created INTEGER,jpeg BLOB,PRIMARY KEY(library,path,edge));`)
 	if err != nil {
 		db.Close()
@@ -106,7 +107,7 @@ func (c *Catalog) Reconcile(ctx context.Context, id string, previous, current ma
 	return tx.Commit()
 }
 func invalidate(tx *sql.Tx, id, p string, tree bool) error {
-	for _, table := range []string{"inventory", "thumbnails", "hashes"} {
+	for _, table := range []string{"inventory", "thumbnails", "hashes", "upload_hashes"} {
 		query := "DELETE FROM " + table + " WHERE library=? AND (path=?"
 		args := []any{id, p}
 		if tree {

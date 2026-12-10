@@ -13,7 +13,9 @@ import (
 )
 
 type Workspace struct {
-	Root *Root
+	Root            *Root
+	uploadCatalog   *Catalog
+	uploadCatalogID string
 
 	// Mu serializes changes to paths. Writers counts open SFTP write handles.
 	Mu       sync.Mutex

@@ -3,6 +3,7 @@
 package transfer
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
@@ -318,10 +319,11 @@ func (s *Server) handle(raw net.Conn) {
 	}
 	defer root.Close()
 	files := &filesystem{root: root, workspace: workspace, handles: make(chan struct{}, maxOpenHandles)}
-	go ssh.DiscardRequests(requests)
-
+	ctx, cancel := context.WithCancel(context.Background())
 	var sessions sync.WaitGroup
+	sessions.Go(func() { serveChecksumRequests(ctx, requests, files) })
 	defer func() {
+		cancel()
 		connection.Close()
 		sessions.Wait()
 	}()

@@ -5,6 +5,8 @@ package library
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -20,14 +22,13 @@ import (
 	"mybackup/internal/storage"
 )
 
-const maxFileUpload = 2 << 30
-
 type uploadTarget struct {
 	scope          string
 	name           string
 	kind           string
 	parentToCreate string
 	replace        bool
+	expectedSHA256 string
 	shared         bool
 	afterPublish   func() error
 }
@@ -41,11 +42,21 @@ type uploadDestination struct {
 func UploadFile(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, stillAllowed func() bool) {
 	query := r.URL.Query()
 	name, valid := relativePath(query.Get("path"), false)
-	if !valid || query.Has("replace") {
-		errorJSON(w, http.StatusBadRequest, "Choose a path for a new file.")
+	expected := query.Get("ifSHA256")
+	replacing := query.Has("replace")
+	if !valid || replacing != query.Has("ifSHA256") {
+		errorJSON(w, http.StatusBadRequest, "Choose a valid file path and replacement condition.")
 		return
 	}
-	if stageUpload(w, r, workspace, uploadTarget{scope: "files", name: path.Join("files", name), kind: "folder"}, stillAllowed) {
+	if replacing {
+		sum, err := hex.DecodeString(expected)
+		if query.Get("replace") != "1" || err != nil || len(sum) != sha256.Size {
+			errorJSON(w, http.StatusBadRequest, "A verified SHA-256 checksum is required for repair.")
+			return
+		}
+	}
+	if stageUpload(w, r, workspace, uploadTarget{scope: "files", name: path.Join("files", name), kind: "folder",
+		replace: replacing, expectedSHA256: strings.ToLower(expected)}, stillAllowed) {
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
@@ -199,10 +210,6 @@ func (target uploadTarget) destination(vault *storage.Root) (uploadDestination, 
 }
 
 func stageUpload(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, target uploadTarget, stillAllowed func() bool) bool {
-	if r.ContentLength > maxFileUpload {
-		errorJSON(w, http.StatusRequestEntityTooLarge, "Uploads can be up to 2 GiB per file.")
-		return false
-	}
 	if target.parentToCreate != "" && !createFolder(w, r, workspace, target.parentToCreate, false, stillAllowed) {
 		return false
 	}
@@ -232,6 +239,13 @@ func stageUpload(w http.ResponseWriter, r *http.Request, workspace *storage.Work
 	defer vault.Remove(stage)
 	if !receiveUpload(w, r, temp, before.file) {
 		return false
+	}
+	if target.expectedSHA256 != "" {
+		observed, verified, err := digestFile(r.Context(), vault, target.name, make([]byte, 64*1024), nil)
+		if err != nil || observed != target.expectedSHA256 || !sameVersion(before.file, verified) {
+			uploadConflict(w, target.shared)
+			return false
+		}
 	}
 	workspace.Mu.Lock()
 	defer workspace.Mu.Unlock()
@@ -285,17 +299,12 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, temp storage.File, ex
 	defer temp.Close()
 	// Give a large upload enough time while limiting the lifetime of a slow request.
 	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Minute))
-	body := http.MaxBytesReader(w, r.Body, maxFileUpload)
-	defer body.Close()
-	_, err := io.Copy(temp, contextReader{ctx: r.Context(), input: body})
+	defer r.Body.Close()
+	_, err := io.Copy(temp, contextReader{ctx: r.Context(), input: r.Body})
 	if r.Context().Err() != nil {
 		return false
 	}
-	var sizeError *http.MaxBytesError
 	switch {
-	case errors.As(err, &sizeError):
-		errorJSON(w, http.StatusRequestEntityTooLarge, "Uploads can be up to 2 GiB per file.")
-		return false
 	case os.IsTimeout(err):
 		errorJSON(w, http.StatusRequestTimeout, "The upload took too long. Try again.")
 		return false

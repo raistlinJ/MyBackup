@@ -152,7 +152,7 @@ For a local run on a different web port, set `MYBACKUP_HTTP_ADDR=127.0.0.1:8081`
 1. Open MyBackup at [http://127.0.0.1:8080](http://127.0.0.1:8080) or at your configured HTTPS address. Sign in with the administrator account from `.env`.
 2. Open **Users** to create a separate account for each person. Users can change their own password and add SSH public keys under **Account**.
 3. Open **SFTP connection** for the host, port, and server key fingerprint. Verify the fingerprint before trusting the connection in your SFTP client.
-4. Open **Files** and browse to the destination. Choose **New folder** to create an empty folder, or **Upload files** or **Upload folder** to copy items from your device. Browser uploads accept up to 2 GiB per file and skip existing filenames. For a folder backup that includes empty directories, use SFTP.
+4. Open **Files** and browse to the destination. Choose **New folder** to create an empty folder, or **Upload files** or **Upload folder** to copy items from your device. MyBackup streams uploads to storage and skips existing filenames. If you supply your own reverse proxy, configure its request body size to support your largest files. For a folder backup that includes empty directories, use SFTP.
 
 ```sh
 sftp -P 2022 maya@mybackup.example.com
@@ -254,7 +254,7 @@ If the browser detects SFTP changes while you review results, it prompts you to 
 
 ## Share a file or folder once
 
-In **Files**, use the Share action on a file or folder. Choose **Read-only** for browsing and downloading, or **Read & write** to also allow uploads to a shared folder and explicit replacement of shared files. Uploads can be up to 2 GiB per file. Set the link lifetime and copy the generated link when you create it.
+In **Files**, use the Share action on a file or folder. Choose **Read-only** for browsing and downloading, or **Read & write** to also allow uploads to a shared folder and explicit replacement of shared files. Set the link lifetime and copy the generated link when you create it.
 
 The recipient opens the link and selects **Open share**. This redeems it once and grants that browser access for up to one hour, bounded by the link's expiry. They can refresh the guest page during that session. Use **Shares** to see which links were opened and revoke access.
 

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"io"
 	"net"
 	"os"
@@ -131,6 +132,26 @@ func TestSFTPWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkRevision(2, "closing an upload")
+	if ok, _, err := connection.SendRequest(checksumRequest, true, nil); err != nil || !ok {
+		t.Fatalf("checksum capability: %v, %v", ok, err)
+	}
+	check := func(path string) (bool, []byte) {
+		t.Helper()
+		ok, data, err := connection.SendRequest(checksumRequest, true, ssh.Marshal(struct{ Path string }{path}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok, data
+	}
+	expected := sha256.Sum256([]byte("test upload"))
+	if ok, digest := check("/photos/upload"); !ok || !bytes.Equal(digest, expected[:]) {
+		t.Fatalf("unexpected checksum: %x", digest)
+	}
+	for _, denied := range []string{"/photos", "/escape/private.txt", "/../trash/private.txt", "/missing"} {
+		if ok, _ := check(denied); ok {
+			t.Fatalf("checksum should be unavailable for %s", denied)
+		}
+	}
 	if err := client.PosixRename("/photos/upload", "/photos/café.jpg"); err != nil {
 		t.Fatal(err)
 	}

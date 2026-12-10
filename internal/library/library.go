@@ -4,6 +4,7 @@ package library
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -165,7 +166,22 @@ func relativePath(value string, rootAllowed bool) (string, bool) {
 	if value == "" && rootAllowed {
 		return ".", true
 	}
-	return value, value != "." && fs.ValidPath(value) && !strings.ContainsRune(value, 0)
+	return value, !sftpIndexMetadata(value) && value != "." && fs.ValidPath(value) && !strings.ContainsRune(value, 0)
+}
+
+// The SFTP client's per-library checksum index is infrastructure, including its staging files.
+func sftpIndexMetadata(name string) bool {
+	const prefix = ".mybackup-index-v1-"
+	first, _, _ := strings.Cut(name, "/")
+	suffix, ok := strings.CutPrefix(first, prefix)
+	if !ok || len(suffix) < 32 {
+		return false
+	}
+	if _, err := hex.DecodeString(suffix[:32]); err != nil {
+		return false
+	}
+	tail := suffix[32:]
+	return tail == "" || tail == ".lock" || tail == ".previous" || (strings.HasPrefix(tail, "-") && strings.HasSuffix(tail, ".partial"))
 }
 
 // statPath excludes symbolic links and non-file entries, including in parent directories.

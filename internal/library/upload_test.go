@@ -3,8 +3,10 @@
 package library
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -120,6 +122,13 @@ func TestVaultFolderAndFileUploads(t *testing.T) {
 	if children, err := fs.ReadDir(workspace.Root.FS(), "trash"); err != nil || len(children) != 0 {
 		t.Fatalf("writes escaped the files directory: %v, %v", children, err)
 	}
+	repair := "/file?path=" + file + "&replace=1&ifSHA256=" + fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
+	request(t, mux, "PUT", repair, "restored", http.StatusNoContent)
+	request(t, mux, "PUT", repair, "stale replacement", http.StatusConflict)
+	if content, err := workspace.Root.ReadFile("files/" + file); err != nil || string(content) != "restored" {
+		t.Fatalf("stale repair changed the restored file: %q, %v", content, err)
+	}
+
 }
 
 func TestCreateFolderExclusive(t *testing.T) {

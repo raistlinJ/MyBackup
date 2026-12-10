@@ -216,10 +216,6 @@ async function upload(form, target, replace) {
   const file = form.elements.file.files[0];
   if (!file) return;
   const output = form.querySelector('.form-error');
-  if (file.size > 2 * 1024 ** 3) {
-    feedback(output, 'Choose a file no larger than 2 GiB.');
-    return;
-  }
   const send = form.querySelector('button[type="submit"]');
   const label = send.textContent;
   uploading = true;
@@ -273,7 +269,6 @@ async function uploadCollection(form) {
       const path = directory ? file.webkitRelativePath : file.name;
       feedback(status, `Uploading file ${index + 1} of ${files.length}…`);
       try {
-        if (file.size > 2 * 1024 ** 3) throw new Error('Files can be up to 2 GiB.');
         await request(endpoint(path, true), {
           method: 'PUT',
           headers: {'Content-Type': 'application/octet-stream'},

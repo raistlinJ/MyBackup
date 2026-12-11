@@ -2153,15 +2153,17 @@ async function deleteUser(username) {
   await navigate();
 }
 
-function accountView() {
+function accountView(signal) {
   if (session.provider === 'openssh') {
     main.innerHTML = header('Account', escape(session.username), button('Sign out', 'signout')) +
       (session.systemAccountsURL ? `<p><a class="button" href="${escape(session.systemAccountsURL)}" target="_blank" rel="noopener noreferrer">Manage system users</a></p>` : '') +
-      `<section class="surface panel stack"><h2>SFTP connection</h2>${connectionDetails()}</section>`;
+      `<div class="account-grid">${descriptionSettingsPanel()}</div>
+      <section class="surface panel stack"><h2>SFTP connection</h2>${connectionDetails()}</section>`;
+    mountDescriptionSettings(signal);
     return;
   }
   main.innerHTML = `${header('Account', `Signed in as ${escape(session.username)}.`, button('Sign out', 'signout'))}
-    <div class="account-grid"><section class="surface panel preferences"><h2>Password</h2><p class="subtle">Update your MyBackup sign-in password.</p>
+    <div class="account-grid">${descriptionSettingsPanel()}<section class="surface panel preferences"><h2>Password</h2><p class="subtle">Update your MyBackup sign-in password.</p>
       <form id="password-form" class="stack"><label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required></label>
         <label>New password<input name="password" type="password" autocomplete="new-password" required></label>
         <label>Confirm new password<input name="confirm" type="password" autocomplete="new-password" required></label>
@@ -2172,6 +2174,7 @@ function accountView() {
         <p class="form-error" role="alert" hidden></p><button type="submit" class="button primary">Save SSH keys</button></form>
     </section>`}</div>
     <section class="surface panel stack"><h2>SFTP connection</h2>${connectionDetails()}</section>`;
+  mountDescriptionSettings(signal);
 }
 
 async function savePassword(form, fields) {
@@ -2289,8 +2292,8 @@ const actions = {
 };
 
 const confirmations = {
-  'enable-description-search': () => configureMediaDescription('enable'),
-  'reindex-description-search': () => configureMediaDescription('reindex'),
+  'enable-description-search': () => configureDescriptionSettings('enable'),
+  'reindex-description-search': () => configureDescriptionSettings('reindex'),
   copies: (_, form) => removeCopies(form),
   'files-trash': moveFilesToTrash,
   'revoke-share': revokeShare,

@@ -5,10 +5,11 @@
 const descriptionAPI = '/api/media/description';
 const descriptionRunning = new Set(['queued', 'scanning', 'preparing', 'indexing']);
 
-function mediaDescriptionControls() {
-  return `<section class="surface description-search" aria-label="Description search">
-    <div class="row spread">
-      <label class="choose-label"><input type="checkbox" data-description-toggle disabled> Description search</label>
+function descriptionSettingsPanel() {
+  return `<section class="surface panel preferences description-settings" aria-labelledby="description-settings-title">
+    <h2 id="description-settings-title">Description search</h2>
+    <div class="row spread description-setting-controls">
+      <label class="choose-label"><input type="checkbox" data-description-toggle disabled> Enable description search</label>
       <button type="button" class="button secondary small" data-description-reindex hidden>Re-index</button>
     </div>
     <div class="description-progress stack" data-description-progress hidden>
@@ -16,7 +17,12 @@ function mediaDescriptionControls() {
       <progress aria-label="Photo indexing progress" hidden></progress>
       <p class="quiet break" data-description-detail hidden></p>
     </div>
-    <form class="description-query" role="search" aria-label="Search photos by description" hidden>
+  </section>`;
+}
+
+function mediaDescriptionSearch() {
+  return `<section class="surface description-search" aria-label="Description search" hidden>
+    <form class="description-query" role="search" aria-label="Search photos by description">
       <input type="search" name="query" aria-label="Describe a photo" maxlength="200" placeholder="Try ‘a dog in the snow’" autocomplete="off" required>
       <button type="submit" class="button primary" disabled>${icon('search')}Search</button>
       <button type="button" class="button plain" data-description-clear hidden>Back to timeline</button>
@@ -28,7 +34,7 @@ function mediaDescriptionControls() {
   </section>`;
 }
 
-async function configureMediaDescription(action) {
+async function configureDescriptionSettings(action) {
   const {signal} = viewRequest;
   const result = action === 'reindex'
     ? await api(`${descriptionAPI}/reindex`, {method: 'POST', signal})
@@ -38,50 +44,50 @@ async function configureMediaDescription(action) {
   main.dispatchEvent(new CustomEvent('description-settings', {detail: result}));
 }
 
-function mountMediaDescription(path, signal, switchView) {
-  const panel = main.querySelector('.description-search');
-  if (!panel) return;
+function watchDescriptionStatus(signal, onStatus, onError) {
+  let current;
+  let timer;
+
+  function display(next) {
+    if (signal.aborted || (current && next.generation < current.generation)) return;
+    current = next;
+    onStatus(next);
+  }
+
+  async function poll() {
+    const previous = current;
+    try {
+      display(await api(`${descriptionAPI}/status`, {signal}));
+    } catch (error) {
+      if (!signal.aborted && previous === current) onError(error);
+    } finally {
+      if (!signal.aborted) timer = setTimeout(poll, descriptionRunning.has(current?.phase) ? 1500 : 5000);
+    }
+  }
+
+  signal.addEventListener('abort', () => clearTimeout(timer), {once: true});
+  poll();
+  return display;
+}
+
+function mountDescriptionSettings(signal) {
+  const panel = main.querySelector('.description-settings');
   const toggle = panel.querySelector('[data-description-toggle]');
   const reindex = panel.querySelector('[data-description-reindex]');
   const progress = panel.querySelector('[data-description-progress]');
   const state = panel.querySelector('[data-description-state]');
   const meter = panel.querySelector('progress');
   const detail = panel.querySelector('[data-description-detail]');
-  const form = panel.querySelector('.description-query');
-  const input = form.elements.query;
-  const submit = form.querySelector('[type="submit"]');
-  const clear = form.querySelector('[data-description-clear]');
-  const items = el('#items');
-  let activeSearch;
-  let searchRequest;
   let status;
-  let settingsVersion = 0;
-  let timer;
-
-  function stopSearch() {
-    searchRequest?.abort();
-    clear.hidden = true;
-    form.reset();
-    if (!activeSearch) return;
-    activeSearch = undefined;
-    items.innerHTML = '<div class="surface load-state" role="status">Loading media timeline…</div>';
-    switchView(false)?.catch(error => {
-      if (!signal.aborted) items.innerHTML = failed(error);
-    });
-  }
+  let saving = false;
 
   function display(next) {
-    const previous = status;
     status = next;
-    toggle.checked = next.enabled;
-    toggle.disabled = false;
+    if (!saving) toggle.checked = next.enabled;
+    toggle.disabled = saving;
     progress.hidden = !next.enabled;
     reindex.hidden = !next.enabled;
-    form.hidden = !next.enabled;
-    if (!next.enabled) {
-      stopSearch();
-      return;
-    }
+    if (!next.enabled) return;
     const running = descriptionRunning.has(next.phase);
     const count = `${numberFormat.format(next.indexed)} of ${plural(next.total, 'photo')} indexed`;
     const skipped = next.skipped ? ` · ${numberFormat.format(next.skipped)} skipped` : '';
@@ -98,7 +104,6 @@ function mountMediaDescription(path, signal, switchView) {
     if (state.innerHTML !== html) state.innerHTML = html;
     state.classList.toggle('description-ready', next.phase === 'ready');
     reindex.disabled = running;
-    submit.disabled = next.indexed === 0;
     meter.hidden = !running;
     meter.max = Math.max(1, next.total);
     if (next.phase === 'indexing') meter.value = next.indexed + next.skipped;
@@ -110,8 +115,6 @@ function mountMediaDescription(path, signal, switchView) {
       next.phase === 'preparing' && 'The model is downloaded the first time it is needed.'].filter(Boolean).join(' · ');
     if (detail.textContent !== message) detail.textContent = message;
     detail.hidden = !message;
-    if (activeSearch && (previous?.generation !== next.generation ||
-        (previous?.phase !== 'ready' && next.phase === 'ready'))) refresh();
   }
 
   function statusError(error) {
@@ -123,20 +126,57 @@ function mountMediaDescription(path, signal, switchView) {
     state.textContent = error.message;
   }
 
-  async function poll() {
-    const version = settingsVersion;
-    try {
-      const next = await api(`${descriptionAPI}/status`, {signal});
-      if (!signal.aborted && version === settingsVersion) display(next);
-    } catch (error) {
-      if (version === settingsVersion) statusError(error);
-    } finally {
-      if (!signal.aborted) timer = setTimeout(poll, descriptionRunning.has(status?.phase) ? 1500 : 5000);
+  const apply = watchDescriptionStatus(signal, display, statusError);
+  toggle.addEventListener('change', async () => {
+    if (toggle.checked) {
+      toggle.checked = false;
+      confirm('Enable description search', 'Indexing your photo library can take a long time. It runs in the background and continues when you close this page. Search will appear in Media when indexing finishes. Photos are processed on this server.', 'enable-description-search');
+      return;
     }
+    saving = true;
+    toggle.disabled = true;
+    try {
+      const next = await api(`${descriptionAPI}/settings`, {method: 'PUT', body: {enabled: false}, signal});
+      saving = false;
+      apply(next);
+    } catch (error) {
+      if (signal.aborted) return;
+      saving = false;
+      if (status) display(status);
+      statusError(error);
+    }
+  }, {signal});
+  reindex.addEventListener('click', () => {
+    confirm('Re-index photos', 'Rebuilding the description index can take a long time. It runs in the background even if you close this page. Search will return to Media when re-indexing finishes.', 'reindex-description-search');
+  }, {signal});
+  main.addEventListener('description-settings', (event) => apply(event.detail), {signal});
+}
+
+function mountMediaDescription(path, signal, switchView) {
+  const panel = main.querySelector('.description-search');
+  if (!panel) return;
+  const form = panel.querySelector('.description-query');
+  const input = form.elements.query;
+  const submit = form.querySelector('[type="submit"]');
+  const clear = form.querySelector('[data-description-clear]');
+  const items = el('#items');
+  let activeSearch;
+  let searchRequest;
+
+  function stopSearch() {
+    if (!activeSearch) return;
+    searchRequest?.abort();
+    clear.hidden = true;
+    form.reset();
+    activeSearch = undefined;
+    items.innerHTML = '<div class="surface load-state" role="status">Loading media timeline…</div>';
+    switchView(false)?.catch(error => {
+      if (!signal.aborted) items.innerHTML = failed(error);
+    });
   }
 
   async function refresh() {
-    if (!activeSearch || !status?.enabled || signal.aborted) return;
+    if (!activeSearch || panel.hidden || signal.aborted) return;
     searchRequest?.abort();
     const controller = new AbortController();
     searchRequest = controller;
@@ -151,9 +191,8 @@ function mountMediaDescription(path, signal, switchView) {
       entries.clear();
       remember(matches);
       items.innerHTML = matches.length
-        ? `<p class="quiet">${matches.length === 60 ? 'Top 60 matches' : plural(matches.length, 'match')}</p><div class="gallery-grid">${matches.map(mediaCard).join('')}</div>`
-        : empty('search', 'No photo matches', descriptionRunning.has(status.phase)
-          ? 'More photos will become searchable as indexing continues.' : 'Try a shorter or different description.');
+        ? `<div class="description-results"><p class="quiet">${matches.length === 60 ? 'Top 60 matches' : plural(matches.length, 'match')}</p><div class="gallery-grid">${matches.map(mediaCard).join('')}</div></div>`
+        : empty('search', 'No photo matches', 'Try a shorter or different description.');
       if (focused) [...items.querySelectorAll('.media-card')].find(card => card.dataset.value === focused)?.focus({preventScroll: true});
       updateShareSelectionBar();
     } catch (error) {
@@ -163,30 +202,10 @@ function mountMediaDescription(path, signal, switchView) {
     }
   }
 
-  toggle.addEventListener('change', async () => {
-    if (toggle.checked) {
-      toggle.checked = false;
-      confirm('Enable description search', 'Indexing your photo library can take a long time. It runs in the background and continues when you close this page. Photos are processed on this server.', 'enable-description-search');
-      return;
-    }
-    toggle.disabled = true;
-    settingsVersion++;
-    try {
-      const next = await api(`${descriptionAPI}/settings`, {method: 'PUT', body: {enabled: false}, signal});
-      settingsVersion++;
-      if (!signal.aborted) display(next);
-    } catch (error) {
-      if (status) display(status);
-      statusError(error);
-    }
-  }, {signal});
-  reindex.addEventListener('click', () => {
-    confirm('Re-index photos', 'Rebuilding the description index can take a long time. It runs in the background even if you close this page. Photos will return to search results as they are indexed.', 'reindex-description-search');
-  }, {signal});
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     const query = input.value.trim();
-    if (!query || submit.disabled) return;
+    if (!query || panel.hidden || submit.disabled) return;
     activeSearch = {query, from: form.elements.from.value, through: form.elements.through.value};
     clear.hidden = false;
     switchView(true);
@@ -197,11 +216,17 @@ function mountMediaDescription(path, signal, switchView) {
     stopSearch();
     input.focus();
   }, {signal});
-  main.addEventListener('description-settings', (event) => {
-    settingsVersion++;
-    display(event.detail);
-  }, {signal});
-  signal.addEventListener('abort', () => clearTimeout(timer), {once: true});
-  poll();
+  function hideSearch() {
+    panel.hidden = true;
+    stopSearch();
+  }
+  watchDescriptionStatus(signal, (status) => {
+    if (status.enabled && status.phase === 'ready') {
+      submit.disabled = status.indexed === 0;
+      panel.hidden = false;
+    } else {
+      hideSearch();
+    }
+  }, hideSearch);
   return {refresh};
 }

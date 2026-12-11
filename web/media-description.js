@@ -7,15 +7,21 @@ const descriptionRunning = new Set(['queued', 'scanning', 'preparing', 'indexing
 
 function descriptionSettingsPanel() {
   return `<section class="surface panel preferences description-settings" aria-labelledby="description-settings-title">
-    <h2 id="description-settings-title">Description search</h2>
-    <div class="row spread description-setting-controls">
+    <h3 id="description-settings-title">Description search</h3>
+    <div class="description-setting-controls">
       <label class="choose-label"><input type="checkbox" data-description-toggle disabled> Enable description search</label>
-      <button type="button" class="button secondary small" data-description-reindex hidden>Re-index</button>
     </div>
     <div class="description-progress stack" data-description-progress hidden>
       <div data-description-state role="status"></div>
       <progress aria-label="Photo indexing progress" hidden></progress>
+      <dl class="description-summary" hidden></dl>
       <p class="quiet break" data-description-detail hidden></p>
+    </div>
+    <div class="row description-actions">
+      <button type="button" class="button secondary small" data-description-start hidden>Start indexing</button>
+      <button type="button" class="button secondary small" data-description-stop hidden>Stop indexing</button>
+      <button type="button" class="button plain small" data-description-reindex hidden>Rebuild index</button>
+      <button type="button" class="button danger-text small" data-description-delete hidden>Delete index</button>
     </div>
   </section>`;
 }
@@ -36,12 +42,19 @@ function mediaDescriptionSearch() {
 
 async function configureDescriptionSettings(action) {
   const {signal} = viewRequest;
-  const result = action === 'reindex'
-    ? await api(`${descriptionAPI}/reindex`, {method: 'POST', signal})
-    : await api(`${descriptionAPI}/settings`, {method: 'PUT', body: {enabled: true}, signal});
+  const confirmation = dialog.querySelector('#confirm-form');
+  const result = await changeDescriptionSettings(action);
+  if (confirmation && dialog.open && dialog.contains(confirmation)) dialog.close();
   if (signal.aborted) return;
-  dialog.close();
   main.dispatchEvent(new CustomEvent('description-settings', {detail: result}));
+}
+
+function changeDescriptionSettings(action) {
+  if (action === 'enable' || action === 'disable') {
+    return api(`${descriptionAPI}/settings`, {method: 'PUT', body: {enabled: action === 'enable'}, keepalive: true});
+  }
+  if (action === 'delete') return api(`${descriptionAPI}/index`, {method: 'DELETE', keepalive: true});
+  return api(`${descriptionAPI}/${action}`, {method: 'POST', keepalive: true});
 }
 
 function watchDescriptionStatus(signal, onStatus, onError) {
@@ -57,7 +70,8 @@ function watchDescriptionStatus(signal, onStatus, onError) {
   async function poll() {
     const previous = current;
     try {
-      display(await api(`${descriptionAPI}/status`, {signal}));
+      const next = await api(`${descriptionAPI}/status`, {signal});
+      if (previous === current || next.generation > current.generation) display(next);
     } catch (error) {
       if (!signal.aborted && previous === current) onError(error);
     } finally {
@@ -73,10 +87,14 @@ function watchDescriptionStatus(signal, onStatus, onError) {
 function mountDescriptionSettings(signal) {
   const panel = main.querySelector('.description-settings');
   const toggle = panel.querySelector('[data-description-toggle]');
+  const start = panel.querySelector('[data-description-start]');
+  const stop = panel.querySelector('[data-description-stop]');
   const reindex = panel.querySelector('[data-description-reindex]');
+  const deleteIndex = panel.querySelector('[data-description-delete]');
   const progress = panel.querySelector('[data-description-progress]');
   const state = panel.querySelector('[data-description-state]');
   const meter = panel.querySelector('progress');
+  const summary = panel.querySelector('.description-summary');
   const detail = panel.querySelector('[data-description-detail]');
   let status;
   let saving = false;
@@ -84,10 +102,13 @@ function mountDescriptionSettings(signal) {
   function display(next) {
     status = next;
     if (!saving) toggle.checked = next.enabled;
-    toggle.disabled = saving;
-    progress.hidden = !next.enabled;
-    reindex.hidden = !next.enabled;
-    if (!next.enabled) return;
+    for (const control of [toggle, start, stop, reindex, deleteIndex]) control.disabled = saving;
+    start.hidden = next.indexing;
+    stop.hidden = !next.indexing;
+    reindex.hidden = deleteIndex.hidden = !(next.indexing || next.finished || next.indexed || next.skipped);
+    progress.hidden = false;
+    const ready = next.phase === 'ready';
+    const completed = next.finished && (ready || next.phase === 'stopped');
     const running = descriptionRunning.has(next.phase);
     const count = `${numberFormat.format(next.indexed)} of ${plural(next.total, 'photo')} indexed`;
     const skipped = next.skipped ? ` · ${numberFormat.format(next.skipped)} skipped` : '';
@@ -97,21 +118,36 @@ function mountDescriptionSettings(signal) {
       preparing: 'Preparing the search model',
       indexing: 'Indexing in the background',
       ready: 'Index up to date',
+      stopped: 'Indexing stopped',
+      off: 'Indexing has not started',
       error: 'Indexing interrupted',
     };
-    const summary = `${messages[next.phase]} · ${count}${skipped}`;
-    const html = `${next.phase === 'ready' ? icon('check') : ''}<strong>${escape(summary)}</strong>`;
+    const label = next.phase === 'stopped' && !completed
+      ? `${messages.stopped} · ${plural(next.indexed, 'photo')} indexed${skipped}`
+      : running || next.phase === 'error' ? `${messages[next.phase]} · ${count}${skipped}` : messages[next.phase];
+    const html = `${ready ? icon('check') : ''}<strong>${escape(label)}</strong>`;
     if (state.innerHTML !== html) state.innerHTML = html;
-    state.classList.toggle('description-ready', next.phase === 'ready');
-    reindex.disabled = running;
+    state.classList.toggle('description-ready', ready);
     meter.hidden = !running;
     meter.max = Math.max(1, next.total);
     if (next.phase === 'indexing') meter.value = next.indexed + next.skipped;
     else meter.removeAttribute('value');
+    summary.hidden = !completed;
+    if (completed) {
+      const completedAt = new Date(next.finished).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'});
+      const indexed = numberFormat.format(next.indexed);
+      const photoCount = ready ? `${indexed} of ${numberFormat.format(next.total)}` : indexed;
+      const metrics = `<div><dt>Last completed</dt><dd><time datetime="${escape(next.finished)}">${escape(completedAt)}</time></dd></div>
+        <div><dt>Photos indexed</dt><dd>${photoCount}</dd></div>
+        <div><dt>Photos skipped</dt><dd>${numberFormat.format(next.skipped)}</dd></div>
+        <div><dt>Index size</dt><dd>${size(next.indexBytes)}</dd></div>`;
+      if (summary.innerHTML !== metrics) summary.innerHTML = metrics;
+    }
     const message = [next.error, next.current && `Processing ${next.current}`,
       next.lastSkip && `Last skipped · ${next.lastSkip}`,
+      !next.enabled && next.indexing && 'Indexing continues while search is turned off.',
+      next.phase === 'stopped' && 'Start indexing to resume from saved progress.',
       running && next.started && `Started at ${new Date(next.started).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}`,
-      next.phase === 'ready' && next.finished && `Last indexed ${new Date(next.finished).toLocaleString()}`,
       next.phase === 'preparing' && 'The model is downloaded the first time it is needed.'].filter(Boolean).join(' · ');
     if (detail.textContent !== message) detail.textContent = message;
     detail.hidden = !message;
@@ -121,22 +157,18 @@ function mountDescriptionSettings(signal) {
     if (signal.aborted) return;
     progress.hidden = false;
     meter.hidden = true;
+    summary.hidden = true;
     detail.hidden = true;
     state.classList.remove('description-ready');
     state.textContent = error.message;
   }
 
   const apply = watchDescriptionStatus(signal, display, statusError);
-  toggle.addEventListener('change', async () => {
-    if (toggle.checked) {
-      toggle.checked = false;
-      confirm('Enable description search', 'Indexing your photo library can take a long time. It runs in the background and continues when you close this page. Search will appear in Media when indexing finishes. Photos are processed on this server.', 'enable-description-search');
-      return;
-    }
+  async function save(action) {
     saving = true;
-    toggle.disabled = true;
+    display(status);
     try {
-      const next = await api(`${descriptionAPI}/settings`, {method: 'PUT', body: {enabled: false}, signal});
+      const next = await changeDescriptionSettings(action);
       saving = false;
       apply(next);
     } catch (error) {
@@ -145,11 +177,33 @@ function mountDescriptionSettings(signal) {
       if (status) display(status);
       statusError(error);
     }
+  }
+  toggle.addEventListener('change', () => {
+    if (toggle.checked && status.generation === 0) {
+      toggle.checked = false;
+      confirm('Enable description search', 'Indexing your photo library can take a long time. It runs in the background and continues when you close this page. Search will appear in Media when indexing finishes. Photos are processed on this server.', 'enable-description-search');
+      return;
+    }
+    save(toggle.checked ? 'enable' : 'disable');
+  }, {signal});
+  start.addEventListener('click', () => {
+    confirm('Start indexing', 'Photo indexing can take a long time. It resumes from any saved progress and runs on the server even after you leave this page.', 'start-description-index');
+  }, {signal});
+  stop.addEventListener('click', () => save('stop'), {signal});
+  deleteIndex.addEventListener('click', () => {
+    confirm('Delete index', 'Delete all saved description search data for this library and stop indexing? Choose Start indexing to create a new index.', 'delete-description-index', '', true);
   }, {signal});
   reindex.addEventListener('click', () => {
-    confirm('Re-index photos', 'Rebuilding the description index can take a long time. It runs in the background even if you close this page. Search will return to Media when re-indexing finishes.', 'reindex-description-search');
+    confirm('Rebuild index', 'Delete the current description index and start from scratch? Rebuilding can take a long time, and it runs in the background even if you close this page.', 'reindex-description-search', '', true);
   }, {signal});
   main.addEventListener('description-settings', (event) => apply(event.detail), {signal});
+}
+
+function descriptionResult(item) {
+  const day = item.date.slice(0, 10);
+  return `<article class="description-result">${mediaCard(item)}
+    <div class="description-caption"><strong>${escape(item.name)}</strong><time datetime="${escape(day)}">${escape(mediaDay(item.date))}</time></div>
+  </article>`;
 }
 
 function mountMediaDescription(path, signal, switchView) {
@@ -191,7 +245,7 @@ function mountMediaDescription(path, signal, switchView) {
       entries.clear();
       remember(matches);
       items.innerHTML = matches.length
-        ? `<div class="description-results"><p class="quiet">${matches.length === 60 ? 'Top 60 matches' : plural(matches.length, 'match')}</p><div class="gallery-grid">${matches.map(mediaCard).join('')}</div></div>`
+        ? `<div class="description-results"><p class="quiet">${matches.length === 60 ? 'Top 60 matches' : plural(matches.length, 'match')}</p><div class="gallery-grid">${matches.map(descriptionResult).join('')}</div></div>`
         : empty('search', 'No photo matches', 'Try a shorter or different description.');
       if (focused) [...items.querySelectorAll('.media-card')].find(card => card.dataset.value === focused)?.focus({preventScroll: true});
       updateShareSelectionBar();
@@ -221,7 +275,7 @@ function mountMediaDescription(path, signal, switchView) {
     stopSearch();
   }
   watchDescriptionStatus(signal, (status) => {
-    if (status.enabled && status.phase === 'ready') {
+    if (status.enabled && (status.phase === 'ready' || (status.phase === 'stopped' && status.finished))) {
       submit.disabled = status.indexed === 0;
       panel.hidden = false;
     } else {

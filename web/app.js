@@ -50,7 +50,7 @@ const searchDialog = el('#file-search-dialog');
 const searchBody = searchDialog.querySelector('.file-search-body');
 const visualViewport = window.visualViewport;
 const mobileLayout = window.matchMedia('(max-width: 680px), (pointer: coarse) and (max-height: 500px)');
-const sections = {media: 'Media', files: 'Files', duplicates: 'Duplicates', shares: 'Shares', trash: 'Trash', users: 'Users', account: 'Account'};
+const sections = {media: 'Media', files: 'Files', duplicates: 'Duplicates', shares: 'Shares', trash: 'Trash', users: 'Users', account: 'Settings'};
 const PAGE_SIZE = 60;
 const RECENT_SEARCH_LIMIT = 7;
 const CHANGE_POLL_MS = 2500;
@@ -143,10 +143,10 @@ function download(item, compact = false) {
   return `<a class="button ${compact ? 'plain small icon-only' : 'primary'}" href="${url}"${label}>${icon('download')}${compact ? '' : 'Download original'}</a>`;
 }
 
-async function api(path, {method = 'GET', body, signal} = {}) {
+async function api(path, {method = 'GET', body, signal, keepalive = false} = {}) {
   const raw = body instanceof Blob;
   const response = await fetch(path, {
-    method, signal, cache: 'no-store', headers: body === undefined ? {} : {'Content-Type': raw ? 'application/octet-stream' : 'application/json'},
+    method, signal, keepalive, cache: 'no-store', headers: body === undefined ? {} : {'Content-Type': raw ? 'application/octet-stream' : 'application/json'},
     body: raw ? body : JSON.stringify(body),
   });
   if (response.ok) return response.status === 204 ? null : response.json();
@@ -2154,26 +2154,32 @@ async function deleteUser(username) {
 }
 
 function accountView(signal) {
-  if (session.provider === 'openssh') {
-    main.innerHTML = header('Account', escape(session.username), button('Sign out', 'signout')) +
-      (session.systemAccountsURL ? `<p><a class="button" href="${escape(session.systemAccountsURL)}" target="_blank" rel="noopener noreferrer">Manage system users</a></p>` : '') +
-      `<div class="account-grid">${descriptionSettingsPanel()}</div>
-      <section class="surface panel stack"><h2>SFTP connection</h2>${connectionDetails()}</section>`;
-    mountDescriptionSettings(signal);
-    return;
-  }
-  main.innerHTML = `${header('Account', `Signed in as ${escape(session.username)}.`, button('Sign out', 'signout'))}
-    <div class="account-grid">${descriptionSettingsPanel()}<section class="surface panel preferences"><h2>Password</h2><p class="subtle">Update your MyBackup sign-in password.</p>
+  const openssh = session.provider === 'openssh';
+  const systemUsers = openssh && session.systemAccountsURL
+    ? `<p><a class="button" href="${escape(session.systemAccountsURL)}" target="_blank" rel="noopener noreferrer">Manage system users</a></p>` : '';
+  const passwordSettings = `<section class="surface panel preferences"><h3>Password</h3><p class="subtle">Update your MyBackup sign-in password.</p>
       <form id="password-form" class="stack"><label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required></label>
         <label>New password<input name="password" type="password" autocomplete="new-password" required></label>
         <label>Confirm new password<input name="confirm" type="password" autocomplete="new-password" required></label>
         <p class="form-error" role="alert" hidden></p><button type="submit" class="button primary">Change password</button></form>
-    </section>${session.standaloneSFTP ? '' : `<section class="surface panel preferences"><h2>SSH keys</h2><p class="subtle">Use a public key to sign in through your SFTP client.</p>
+    </section>`;
+  const sshKeySettings = openssh || session.standaloneSFTP ? '' : `<section class="surface panel preferences"><h3>SSH keys</h3><p class="subtle">Use a public key to sign in through your SFTP client.</p>
       <form id="keys-form" class="stack">${publicKeysLabel(session.sshKeys || [])}
         <label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required></label>
         <p class="form-error" role="alert" hidden></p><button type="submit" class="button primary">Save SSH keys</button></form>
-    </section>`}</div>
-    <section class="surface panel stack"><h2>SFTP connection</h2>${connectionDetails()}</section>`;
+    </section>`;
+  main.innerHTML = `${header('Settings', `Signed in as ${escape(session.username)}.`, button('Sign out', 'signout'))}
+    <div class="settings-layout">
+      <section class="settings-section" aria-labelledby="account-settings-title">
+        <h2 id="account-settings-title">Account</h2>
+        ${systemUsers}${openssh ? '' : `<div class="account-grid">${passwordSettings}${sshKeySettings}</div>`}
+        <section class="surface panel stack"><h3>SFTP connection</h3>${connectionDetails()}</section>
+      </section>
+      <section class="settings-section" aria-labelledby="search-settings-title">
+        <h2 id="search-settings-title">Search settings</h2>
+        ${descriptionSettingsPanel()}
+      </section>
+    </div>`;
   mountDescriptionSettings(signal);
 }
 
@@ -2293,7 +2299,9 @@ const actions = {
 
 const confirmations = {
   'enable-description-search': () => configureDescriptionSettings('enable'),
+  'start-description-index': () => configureDescriptionSettings('start'),
   'reindex-description-search': () => configureDescriptionSettings('reindex'),
+  'delete-description-index': () => configureDescriptionSettings('delete'),
   copies: (_, form) => removeCopies(form),
   'files-trash': moveFilesToTrash,
   'revoke-share': revokeShare,

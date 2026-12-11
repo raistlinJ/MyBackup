@@ -22,6 +22,8 @@ import (
 	"mybackup/internal/storage"
 )
 
+const contentSHA256Header = "X-MyBackup-Content-SHA256"
+
 type uploadTarget struct {
 	scope          string
 	name           string
@@ -292,6 +294,9 @@ func stageUpload(w http.ResponseWriter, r *http.Request, workspace *storage.Work
 		}
 	}
 	workspace.MarkChanged()
+	if r.Header.Get(contentSHA256Header) != "" {
+		w.Header().Set(contentSHA256Header, checksum)
+	}
 	return true
 }
 
@@ -309,7 +314,7 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, temp storage.File, ex
 	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Minute))
 	defer r.Body.Close()
 	digest := sha256.New()
-	_, err := io.Copy(io.MultiWriter(temp, digest), contextReader{ctx: r.Context(), input: r.Body})
+	written, err := io.Copy(io.MultiWriter(temp, digest), contextReader{ctx: r.Context(), input: r.Body})
 	if r.Context().Err() != nil {
 		return "", nil, false
 	}
@@ -324,6 +329,15 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, temp storage.File, ex
 		fileError(w, err)
 		return "", nil, false
 	}
+	checksum := hex.EncodeToString(digest.Sum(nil))
+	if r.ContentLength >= 0 && written != r.ContentLength {
+		errorJSON(w, http.StatusBadRequest, "The upload was incomplete. Try again.")
+		return "", nil, false
+	}
+	if expected := r.Header.Get(contentSHA256Header); expected != "" && !strings.EqualFold(checksum, expected) {
+		errorJSON(w, http.StatusBadRequest, "The uploaded copy did not match the original.")
+		return "", nil, false
+	}
 	if existing != nil {
 		err = temp.Chmod(existing.Mode().Perm())
 	}
@@ -332,13 +346,16 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, temp storage.File, ex
 	}
 	var info fs.FileInfo
 	if err == nil {
-		info, _ = temp.Stat()
+		info, err = temp.Stat()
+		if err == nil && (!info.Mode().IsRegular() || info.Size() != written) {
+			err = io.ErrShortWrite
+		}
 	}
 	if err = errors.Join(err, temp.Close()); err != nil {
 		fileError(w, err)
 		return "", nil, false
 	}
-	return hex.EncodeToString(digest.Sum(nil)), info, true
+	return checksum, info, true
 }
 
 func publishRemoteUpload(ctx context.Context, workspace *storage.Workspace, vault *storage.Root, stage string, target uploadTarget) error {

@@ -206,3 +206,38 @@ func TestVaultUploadPublicationChecks(t *testing.T) {
 		t.Fatalf("failed uploads changed the revision: %d", workspace.Revision())
 	}
 }
+
+func TestUploadChecksLengthAndOriginalChecksumBeforePublishing(t *testing.T) {
+	workspace, _ := testLibrary(t)
+	body := "movie bytes"
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
+	for _, tc := range []struct {
+		name     string
+		offset   int64
+		checksum string
+		status   int
+	}{
+		{"short", 4, sum, http.StatusBadRequest},
+		{"changed", 0, strings.Repeat("0", 64), http.StatusBadRequest},
+		{"complete", 0, sum, http.StatusNoContent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := httptest.NewRequest("PUT", "/?path="+tc.name+".MOV", strings.NewReader(body))
+			request.ContentLength += tc.offset
+			request.Header.Set(contentSHA256Header, tc.checksum)
+			response := httptest.NewRecorder()
+			UploadFile(response, request, workspace, func() bool { return true })
+			if response.Code != tc.status {
+				t.Fatalf("upload returned %d, want %d: %s", response.Code, tc.status, response.Body)
+			}
+			_, err := workspace.Root.Lstat("files/" + tc.name + ".MOV")
+			if tc.status == http.StatusNoContent {
+				if err != nil || response.Header().Get(contentSHA256Header) != sum {
+					t.Fatalf("verified bytes were not published and acknowledged: %v", err)
+				}
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("failed upload appeared at its destination: %v", err)
+			}
+		})
+	}
+}

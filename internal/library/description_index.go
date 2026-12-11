@@ -43,16 +43,19 @@ type descriptionJob struct {
 
 type descriptionSettings struct {
 	enabled    bool
+	indexing   bool
 	generation int64
 	finished   string
 }
 
 type descriptionStatus struct {
 	Enabled    bool   `json:"enabled"`
+	Indexing   bool   `json:"indexing"`
 	Phase      string `json:"phase"`
 	Total      int    `json:"total"`
 	Indexed    int    `json:"indexed"`
 	Skipped    int    `json:"skipped"`
+	IndexBytes int64  `json:"indexBytes"`
 	Current    string `json:"current,omitempty"`
 	LastSkip   string `json:"lastSkip,omitempty"`
 	Started    string `json:"started,omitempty"`
@@ -62,8 +65,8 @@ type descriptionStatus struct {
 }
 
 type descriptionRecord struct {
-	version string
-	skipped bool
+	version     string
+	vectorBytes int64
 }
 
 func openDescriptionIndex(ctx context.Context, dir string) (*descriptionIndex, error) {
@@ -88,6 +91,9 @@ func openDescriptionIndex(ctx context.Context, dir string) (*descriptionIndex, e
 		CREATE TABLE IF NOT EXISTS settings (library TEXT PRIMARY KEY, enabled INTEGER NOT NULL, generation INTEGER NOT NULL, finished TEXT NOT NULL);
 		CREATE TABLE IF NOT EXISTS photos (library TEXT NOT NULL, path TEXT NOT NULL, version TEXT NOT NULL, vector BLOB,
 			PRIMARY KEY (library, path));`)
+	if err == nil {
+		err = migrateDescriptionSettings(ctx, db)
+	}
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -95,10 +101,30 @@ func openDescriptionIndex(ctx context.Context, dir string) (*descriptionIndex, e
 	return &descriptionIndex{db: db, model: description.NewWorker(ctx, dir), wake: make(chan struct{}, 1), jobs: make(map[string]*descriptionJob)}, nil
 }
 
+func migrateDescriptionSettings(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var version int
+	if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if version == 0 {
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE settings ADD COLUMN indexing INTEGER NOT NULL DEFAULT 0;
+			UPDATE settings SET indexing=enabled;
+			PRAGMA user_version=1;`); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (d *descriptionIndex) settings(ctx context.Context, key string) (descriptionSettings, error) {
 	var settings descriptionSettings
-	err := d.db.QueryRowContext(ctx, `SELECT enabled, generation, finished FROM settings WHERE library=?`, key).
-		Scan(&settings.enabled, &settings.generation, &settings.finished)
+	err := d.db.QueryRowContext(ctx, `SELECT enabled, indexing, generation, finished FROM settings WHERE library=?`, key).
+		Scan(&settings.enabled, &settings.indexing, &settings.generation, &settings.finished)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
@@ -109,73 +135,103 @@ func (d *descriptionIndex) status(ctx context.Context, key string) (descriptionS
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	settings, err := d.settings(ctx, key)
-	status := descriptionStatus{Enabled: settings.enabled, Phase: "off", Finished: settings.finished, Generation: settings.generation}
-	if err != nil || !settings.enabled {
+	status := descriptionStatus{Enabled: settings.enabled, Indexing: settings.indexing, Phase: "off",
+		Finished: settings.finished, Generation: settings.generation}
+	if err != nil || settings.generation == 0 {
 		return status, err
 	}
 	if job := d.jobs[key]; job != nil {
-		return job.status, nil
+		status = job.status
+		status.Enabled = settings.enabled
+		return status, nil
 	}
-	status.Phase = "queued"
-	if settings.finished != "" {
-		status.Phase = "ready"
+	status.Phase = "stopped"
+	if settings.indexing {
+		status.Phase = "queued"
+		if settings.finished != "" {
+			status.Phase = "ready"
+		}
 	}
-	err = d.db.QueryRowContext(ctx, `SELECT count(vector), count(*) - count(vector) FROM photos WHERE library=?`, key).
-		Scan(&status.Indexed, &status.Skipped)
+	err = d.db.QueryRowContext(ctx, `SELECT count(vector), count(*) - count(vector), coalesce(sum(length(vector)), 0) FROM photos WHERE library=?`, key).
+		Scan(&status.Indexed, &status.Skipped, &status.IndexBytes)
 	status.Total = status.Indexed + status.Skipped
 	return status, err
 }
 
-func (d *descriptionIndex) configure(ctx context.Context, key string, enabled, rebuild bool) error {
+type descriptionAction int
+
+const (
+	descriptionEnable descriptionAction = iota
+	descriptionDisable
+	descriptionStart
+	descriptionStop
+	descriptionDelete
+	descriptionRebuild
+)
+
+func (d *descriptionIndex) configure(ctx context.Context, key string, action descriptionAction) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	settings, err := d.settings(ctx, key)
+	previous, err := d.settings(ctx, key)
 	if err != nil {
 		return err
 	}
-	if rebuild && !settings.enabled {
-		return errDescriptionDisabled
+	settings := previous
+	clearIndex := action == descriptionDelete || action == descriptionRebuild
+	switch action {
+	case descriptionEnable:
+		settings.enabled = true
+		if previous.generation == 0 {
+			settings.indexing = true
+		}
+	case descriptionDisable:
+		settings.enabled = false
+	case descriptionStart, descriptionRebuild:
+		settings.indexing = true
+	case descriptionStop, descriptionDelete:
+		settings.indexing = false
 	}
-	if job := d.jobs[key]; rebuild && job != nil && job.cancel != nil && job.status.Phase != "ready" {
-		return errDescriptionBusy
-	}
-	if !rebuild && enabled == settings.enabled {
+	if !clearIndex && settings == previous {
 		return nil
+	}
+	changeJob := clearIndex || settings.indexing != previous.indexing
+	if changeJob {
+		settings.generation++
 	}
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if rebuild {
+	if clearIndex {
 		if _, err = tx.ExecContext(ctx, `DELETE FROM photos WHERE library=?`, key); err != nil {
 			return err
 		}
 		settings.finished = ""
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO settings VALUES(?, ?, ?, ?)
-		ON CONFLICT(library) DO UPDATE SET enabled=excluded.enabled, generation=excluded.generation, finished=excluded.finished`,
-		key, enabled, settings.generation+1, settings.finished); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO settings (library, enabled, indexing, generation, finished) VALUES(?, ?, ?, ?, ?)
+		ON CONFLICT(library) DO UPDATE SET enabled=excluded.enabled, indexing=excluded.indexing,
+		generation=excluded.generation, finished=excluded.finished`,
+		key, settings.enabled, settings.indexing, settings.generation, settings.finished); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	if job := d.jobs[key]; job != nil && job.cancel != nil {
-		job.cancel()
-	}
-	delete(d.jobs, key)
-	select {
-	case d.wake <- struct{}{}:
-	default:
+	if changeJob {
+		if job := d.jobs[key]; job != nil && job.cancel != nil {
+			job.cancel()
+		}
+		delete(d.jobs, key)
+		if settings.indexing {
+			select {
+			case d.wake <- struct{}{}:
+			default:
+			}
+		}
 	}
 	return nil
 }
-
-var (
-	errDescriptionDisabled = errors.New("Turn on description search first.")
-	errDescriptionBusy     = errors.New("Indexing is already in progress.")
-)
 
 func (d *descriptionIndex) run(ctx context.Context, h *handler, visit func(context.Context, func(*storage.Workspace))) {
 	defer d.db.Close()
@@ -183,8 +239,8 @@ func (d *descriptionIndex) run(ctx context.Context, h *handler, visit func(conte
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {
-		var enabled bool
-		if err := d.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM settings WHERE enabled=1)`).Scan(&enabled); err == nil && enabled {
+		var indexing bool
+		if err := d.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM settings WHERE indexing=1)`).Scan(&indexing); err == nil && indexing {
 			visit(ctx, func(workspace *storage.Workspace) {
 				if ctx.Err() == nil {
 					d.indexWorkspace(ctx, h, workspace)
@@ -204,16 +260,17 @@ func (d *descriptionIndex) indexWorkspace(parent context.Context, h *handler, wo
 	key := workspace.Root.Name()
 	d.mu.Lock()
 	settings, err := d.settings(parent, key)
-	if err != nil || !settings.enabled {
+	if err != nil || !settings.indexing {
 		d.mu.Unlock()
 		return
 	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	status := descriptionStatus{Enabled: true, Phase: "scanning", Generation: settings.generation,
+	status := descriptionStatus{Enabled: settings.enabled, Indexing: true, Phase: "scanning", Generation: settings.generation,
 		Started: time.Now().UTC().Format(time.RFC3339), Finished: settings.finished}
 	if previous := d.jobs[key]; previous != nil {
 		status.Total, status.Indexed, status.Skipped = previous.status.Total, previous.status.Indexed, previous.status.Skipped
+		status.IndexBytes = previous.status.IndexBytes
 		if previous.status.Phase == "ready" {
 			status.Phase = "ready"
 		}
@@ -255,7 +312,7 @@ func (d *descriptionIndex) indexPhotos(ctx context.Context, h *handler, workspac
 	// Identify changes from the same versioned inventory used to serve the gallery.
 	var pending []*mediaRecord
 	var stale []string
-	status.Total, status.Indexed, status.Skipped = 0, 0, 0
+	status.Total, status.Indexed, status.Skipped, status.IndexBytes = 0, 0, 0, 0
 	for _, month := range snapshot.months {
 		for _, record := range month.records {
 			if record.item.Kind != "image" {
@@ -267,11 +324,12 @@ func (d *descriptionIndex) indexPhotos(ctx context.Context, h *handler, workspac
 				pending = append(pending, record)
 				continue
 			}
-			if old.skipped {
+			if old.vectorBytes == 0 {
 				status.Skipped++
 				status.LastSkip = record.item.Path
 			} else {
 				status.Indexed++
+				status.IndexBytes += old.vectorBytes
 			}
 		}
 	}
@@ -319,6 +377,7 @@ func (d *descriptionIndex) indexPhotos(ctx context.Context, h *handler, workspac
 				status.LastSkip = record.item.Path
 			} else {
 				status.Indexed++
+				status.IndexBytes += int64(len(vector)) * 4
 			}
 		}
 	}
@@ -328,7 +387,7 @@ func (d *descriptionIndex) indexPhotos(ctx context.Context, h *handler, workspac
 	}
 	if status.Finished == "" || len(pending)+len(stale) > 0 {
 		status.Finished = time.Now().UTC().Format(time.RFC3339)
-		if _, err := d.db.ExecContext(ctx, `UPDATE settings SET finished=? WHERE library=? AND enabled=1 AND generation=?`, status.Finished, key, status.Generation); err != nil {
+		if _, err := d.db.ExecContext(ctx, `UPDATE settings SET finished=? WHERE library=? AND indexing=1 AND generation=?`, status.Finished, key, status.Generation); err != nil {
 			return err
 		}
 	}
@@ -347,7 +406,7 @@ func (d *descriptionIndex) publish(key string, job *descriptionJob, status descr
 func descriptionVersion(fileVersion string) string { return description.Model + "/" + fileVersion }
 
 func (d *descriptionIndex) photoRecords(ctx context.Context, key string) (map[string]descriptionRecord, error) {
-	rows, err := d.db.QueryContext(ctx, `SELECT path, version, vector IS NULL FROM photos WHERE library=?`, key)
+	rows, err := d.db.QueryContext(ctx, `SELECT path, version, coalesce(length(vector), 0) FROM photos WHERE library=?`, key)
 	if err != nil {
 		return nil, err
 	}
@@ -356,7 +415,7 @@ func (d *descriptionIndex) photoRecords(ctx context.Context, key string) (map[st
 	for rows.Next() {
 		var path string
 		var record descriptionRecord
-		if err = rows.Scan(&path, &record.version, &record.skipped); err != nil {
+		if err = rows.Scan(&path, &record.version, &record.vectorBytes); err != nil {
 			return nil, err
 		}
 		records[path] = record
@@ -375,7 +434,7 @@ func (d *descriptionIndex) removePhotos(ctx context.Context, key string, generat
 	defer tx.Rollback()
 	for _, path := range stale {
 		if _, err = tx.ExecContext(ctx, `DELETE FROM photos WHERE library=? AND path=?
-			AND EXISTS(SELECT 1 FROM settings WHERE library=? AND enabled=1 AND generation=?)`, key, path, key, generation); err != nil {
+			AND EXISTS(SELECT 1 FROM settings WHERE library=? AND indexing=1 AND generation=?)`, key, path, key, generation); err != nil {
 			return err
 		}
 	}
@@ -429,7 +488,7 @@ func (d *descriptionIndex) savePhoto(ctx context.Context, key string, generation
 		}
 	}
 	_, err := d.db.ExecContext(ctx, `INSERT INTO photos (library, path, version, vector)
-		SELECT library, ?, ?, ? FROM settings WHERE library=? AND enabled=1 AND generation=?
+		SELECT library, ?, ?, ? FROM settings WHERE library=? AND indexing=1 AND generation=?
 		ON CONFLICT(library, path) DO UPDATE SET version=excluded.version, vector=excluded.vector`,
 		record.item.Path, descriptionVersion(record.item.Version), encoded, key, generation)
 	return err

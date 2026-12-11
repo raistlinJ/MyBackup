@@ -3,8 +3,8 @@
 package library
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -17,7 +17,10 @@ const descriptionAPI = "/api/media/description"
 func (h *handler) descriptionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+descriptionAPI+"/status", h.descriptionStatus)
 	mux.HandleFunc("PUT "+descriptionAPI+"/settings", h.descriptionSettings)
-	mux.HandleFunc("POST "+descriptionAPI+"/reindex", h.descriptionReindex)
+	mux.HandleFunc("POST "+descriptionAPI+"/start", h.descriptionControl(descriptionStart))
+	mux.HandleFunc("POST "+descriptionAPI+"/stop", h.descriptionControl(descriptionStop))
+	mux.HandleFunc("POST "+descriptionAPI+"/reindex", h.descriptionControl(descriptionRebuild))
+	mux.HandleFunc("DELETE "+descriptionAPI+"/index", h.descriptionControl(descriptionDelete))
 	mux.HandleFunc("POST "+descriptionAPI+"/search", h.descriptionSearch)
 }
 
@@ -63,28 +66,31 @@ func (h *handler) descriptionSettings(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, http.StatusBadRequest, "Choose whether to enable description search.")
 		return
 	}
-	h.configureDescription(w, r, key, *input.Enabled, false)
+	action := descriptionDisable
+	if *input.Enabled {
+		action = descriptionEnable
+	}
+	h.configureDescription(w, r, key, action)
 }
 
-func (h *handler) descriptionReindex(w http.ResponseWriter, r *http.Request) {
-	key, ok := h.descriptionKey(w, r)
-	if !ok {
-		return
+func (h *handler) descriptionControl(action descriptionAction) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if key, ok := h.descriptionKey(w, r); ok {
+			h.configureDescription(w, r, key, action)
+		}
 	}
-	h.configureDescription(w, r, key, true, true)
 }
 
-func (h *handler) configureDescription(w http.ResponseWriter, r *http.Request, key string, enabled, rebuild bool) {
-	err := h.descriptionIndex.configure(r.Context(), key, enabled, rebuild)
-	if errors.Is(err, errDescriptionBusy) || errors.Is(err, errDescriptionDisabled) {
-		errorJSON(w, http.StatusConflict, err.Error())
-		return
-	}
-	if err != nil {
+func (h *handler) configureDescription(w http.ResponseWriter, r *http.Request, key string, action descriptionAction) {
+	// An accepted control request records its intent even if the browser leaves.
+	// The indexer uses the server's lifetime, independently of this request.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+	defer cancel()
+	if err := h.descriptionIndex.configure(ctx, key, action); err != nil {
 		fileError(w, err)
 		return
 	}
-	h.descriptionStatus(w, r)
+	h.descriptionStatus(w, r.WithContext(ctx))
 }
 
 func (h *handler) descriptionSearch(w http.ResponseWriter, r *http.Request) {
@@ -118,7 +124,7 @@ func (h *handler) descriptionSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !status.Enabled {
-		errorJSON(w, http.StatusConflict, errDescriptionDisabled.Error())
+		errorJSON(w, http.StatusConflict, "Turn on description search first.")
 		return
 	}
 	state, filter, ok := h.mediaSelection(w, r)
@@ -149,7 +155,7 @@ func (h *handler) descriptionSearch(w http.ResponseWriter, r *http.Request) {
 			fileError(w, err)
 			return
 		}
-		if current.generation != status.Generation {
+		if !current.enabled || current.generation != status.Generation {
 			errorJSON(w, http.StatusConflict, "The description index changed. Try your search again.")
 			return
 		}

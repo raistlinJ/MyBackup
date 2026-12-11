@@ -14,7 +14,7 @@ RUN CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" \
 
 FROM alpine:3.23
 
-RUN apk add --no-cache ffmpeg \
+RUN apk add --no-cache ffmpeg heif-thumbnailer \
     && addgroup -S -g 10001 mybackup \
     && adduser -S -D -H -u 10001 -G mybackup mybackup \
     && install -d -m 0700 -o mybackup -g mybackup /data
@@ -22,6 +22,7 @@ RUN apk add --no-cache ffmpeg \
 COPY --from=build /out/mybackup /usr/local/bin/mybackup
 
 ENV MYBACKUP_DATA=/data \
+    TMPDIR=/data \
     MYBACKUP_HTTP_ADDR=0.0.0.0:8080 \
     MYBACKUP_SFTP_ADDR=0.0.0.0:2022
 EXPOSE 8080 2022

@@ -16,14 +16,16 @@ import (
 	_ "image/png"
 	"io"
 	"io/fs"
-	"mybackup/internal/mediainfo"
-	"mybackup/internal/storage"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
+
+	"mybackup/internal/mediainfo"
+	"mybackup/internal/storage"
 )
 
 type thumbnailKey struct {
@@ -150,7 +152,34 @@ func (media mediaFormat) isHEIF() bool {
 	return media.mime == "image/heic" || media.mime == "image/heif"
 }
 
+func (h *handler) canRenderImage(media mediaFormat) bool {
+	return media.kind == "image" && (h.ffmpeg != "" || (media.isHEIF() && h.heifConverter != ""))
+}
+
 func (h *handler) renderJPEG(ctx context.Context, file storage.File, media mediaFormat, edge int, catalog *storage.Catalog) []byte {
+	if !media.isHEIF() && media.kind == "image" && localHandle(file) == nil {
+		if data := nativeJPEG(file, edge); data != nil {
+			return data
+		}
+	}
+	if h.ffmpeg != "" {
+		if data := h.renderFFmpegJPEG(ctx, file, media, edge, catalog); data != nil {
+			return data
+		}
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	if media.isHEIF() {
+		return h.renderHEIFJPEG(ctx, file, edge, catalog)
+	}
+	if media.kind == "image" && localHandle(file) != nil {
+		return nativeJPEG(file, edge)
+	}
+	return nil
+}
+
+func (h *handler) renderFFmpegJPEG(ctx context.Context, file storage.File, media mediaFormat, edge int, catalog *storage.Catalog) []byte {
 	stream := "0:v:0"
 	if media.isHEIF() {
 		if info, err := file.Stat(); err == nil {
@@ -160,23 +189,8 @@ func (h *handler) renderJPEG(ctx context.Context, file storage.File, media media
 		}
 	}
 	if localHandle(file) == nil {
-		if media.kind == "image" {
-			if data := nativeJPEG(file, edge); data != nil {
-				return data
-			}
-		}
-		if h.ffmpeg == "" {
-			return nil
-		}
 		// FFmpeg needs seekable input for formats with an index at the end.
-		// The catalog directory stays writable in the read-only Docker container.
-		var tmp *os.File
-		var err error
-		if catalog != nil {
-			tmp, err = catalog.CreatePreviewFile()
-		} else {
-			tmp, err = os.CreateTemp("", "mybackup-preview-*")
-		}
+		tmp, err := createPreviewFile(catalog)
 		if err != nil {
 			return nil
 		}
@@ -185,30 +199,78 @@ func (h *handler) renderJPEG(ctx context.Context, file storage.File, media media
 			_ = os.Remove(tmp.Name())
 		}()
 		_ = os.Remove(tmp.Name()) // Unix can unlink the scratch file while it is open.
-		if _, err = file.Seek(0, io.SeekStart); err != nil {
-			return nil
-		}
-		if _, err = io.Copy(tmp, contextReader{ctx: ctx, input: file}); err != nil {
+		if err = copyPreviewInput(ctx, file, tmp); err != nil {
 			return nil
 		}
 		file = tmp
 	}
-	if h.ffmpeg != "" {
-		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-		for _, source := range []string{"fd:", "pipe:0"} {
-			if _, err := file.Seek(0, io.SeekStart); err != nil || ctx.Err() != nil {
-				return nil
-			}
-			if data := ffmpegJPEG(ctx, h.ffmpeg, file, source, stream, edge); data != nil {
-				return data
-			}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	for _, source := range []string{"fd:", "pipe:0"} {
+		if _, err := file.Seek(0, io.SeekStart); err != nil || ctx.Err() != nil {
+			return nil
+		}
+		if data := ffmpegJPEG(ctx, h.ffmpeg, file, source, stream, edge); data != nil {
+			return data
 		}
 	}
-	if media.kind == "image" && ctx.Err() == nil {
-		return nativeJPEG(file, edge)
-	}
 	return nil
+}
+
+// A HEIF primary image can be assembled from a grid of tiles. FFmpeg can
+// expose the tiles as streams without exposing the assembled image as a stream.
+func (h *handler) renderHEIFJPEG(ctx context.Context, file storage.File, edge int, catalog *storage.Catalog) []byte {
+	if h.heifConverter == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	input, err := createPreviewFile(catalog)
+	if err != nil {
+		return nil
+	}
+	defer os.Remove(input.Name())
+	err = copyPreviewInput(ctx, file, input)
+	if closeErr := input.Close(); err != nil || closeErr != nil {
+		return nil
+	}
+	output, err := createPreviewFile(catalog)
+	if err != nil {
+		return nil
+	}
+	defer os.Remove(output.Name())
+	if err := output.Close(); err != nil {
+		return nil
+	}
+	edgeArg := strconv.Itoa(edge)
+	args := []string{"-p", "-s", edgeArg, input.Name(), output.Name()}
+	if filepath.Base(h.heifConverter) == "sips" {
+		args = []string{"-s", "format", "png", "-Z", edgeArg, input.Name(), "--out", output.Name()}
+	}
+	if err := exec.CommandContext(ctx, h.heifConverter, args...).Run(); err != nil {
+		return nil
+	}
+	png, err := os.Open(output.Name())
+	if err != nil {
+		return nil
+	}
+	defer png.Close()
+	return nativeJPEG(png, edge)
+}
+
+func createPreviewFile(catalog *storage.Catalog) (*os.File, error) {
+	if catalog != nil {
+		return catalog.CreatePreviewFile()
+	}
+	return os.CreateTemp("", "mybackup-preview-*")
+}
+
+func copyPreviewInput(ctx context.Context, source storage.File, output *os.File) error {
+	if _, err := source.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	_, err := io.Copy(output, contextReader{ctx: ctx, input: source})
+	return err
 }
 
 func ffmpegJPEG(ctx context.Context, ffmpeg string, file storage.File, source, stream string, edge int) []byte {

@@ -387,7 +387,7 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request) {
 		http.ServeContent(w, r, path.Base(name), info.ModTime(), file)
 		return
 	}
-	if media.kind == "image" && h.ffmpeg != "" {
+	if h.canRenderImage(media) {
 		h.serveJPEG(w, r, file, info, name, 1920)
 		return
 	}

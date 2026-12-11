@@ -86,7 +86,7 @@ In the browser, select **Sign in with OpenSSH** to sign in with a host password.
 docker compose up -d --build
 ```
 
-Compose builds `mybackup:local` with FFmpeg. By default, it stores accounts, local backups, Trash, and upstream settings in the `mybackup-data` named volume. The web app is at [http://127.0.0.1:8080](http://127.0.0.1:8080).
+Compose builds `mybackup:local` with FFmpeg and a HEIC/HEIF converter. By default, it stores accounts, local backups, Trash, and upstream settings in the `mybackup-data` named volume. The web app is at [http://127.0.0.1:8080](http://127.0.0.1:8080).
 
 After verifying the first sign-in, clear `MYBACKUP_ADMIN_PASSWORD` in `.env` and unset any exported value. Recreate the service with `docker compose up -d --force-recreate mybackup` to remove the bootstrap password from the container configuration. Use the same Compose files you used to start the service. `docker compose down` stops the service and keeps the volume.
 
@@ -129,7 +129,7 @@ curl --cacert nginx/ssl/fullchain.pem https://localhost/
 
 ## Run the standalone executable
 
-Use Go 1.26 or later to build the executable. It embeds the web client and runs on the target machine without Go or Node.js. Install FFmpeg and FFprobe for video thumbnails, additional image previews, and more video capture-date formats. JPEG, PNG, and GIF thumbnails also work with the built-in decoder.
+Use Go 1.26 or later to build the executable. It embeds the web client and runs on the target machine without Go or Node.js. Install FFmpeg and FFprobe for video thumbnails, additional image previews, and more video capture-date formats. For tiled HEIC/HEIF photos on Linux, install `heif-thumbnailer` with HEVC decoding support. macOS can use its built-in `sips` converter. JPEG, PNG, and GIF thumbnails also work with the built-in decoder.
 
 For the first run, set `MYBACKUP_ADMIN_PASSWORD` in `.env`. The standalone executable can also read the bootstrap password from a private text file via `MYBACKUP_ADMIN_PASSWORD_FILE`. MyBackup uses the bootstrap password when it creates the account database.
 

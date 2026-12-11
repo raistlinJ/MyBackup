@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os/exec"
 	"path"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -20,14 +21,15 @@ import (
 )
 
 type handler struct {
-	workspace  func(*http.Request) *storage.Workspace
-	ffmpeg     string
-	workers    chan struct{}
-	scans      chan struct{}
-	cache      thumbnailCache
-	mediaIndex *mediaIndex
-	trashQueue *duplicateTrashQueue
-	moveAccess func(*http.Request) func() bool
+	workspace     func(*http.Request) *storage.Workspace
+	ffmpeg        string
+	heifConverter string
+	workers       chan struct{}
+	scans         chan struct{}
+	cache         thumbnailCache
+	mediaIndex    *mediaIndex
+	trashQueue    *duplicateTrashQueue
+	moveAccess    func(*http.Request) func() bool
 }
 
 // Register adds the library routes to a mux behind the caller's authentication middleware.
@@ -39,8 +41,12 @@ func Register(mux *http.ServeMux, workspace func(*http.Request) *storage.Workspa
 // RegisterWithIndex also reconciles SFTP libraries while browsers and phones are offline.
 func RegisterWithIndex(mux *http.ServeMux, workspace func(*http.Request) *storage.Workspace, moveAccess func(*http.Request) func() bool, visit func(context.Context, func(*storage.Workspace))) func() {
 	ffmpeg, _ := exec.LookPath("ffmpeg")
+	heifConverter, _ := exec.LookPath("heif-thumbnailer")
+	if heifConverter == "" && runtime.GOOS == "darwin" {
+		heifConverter = "/usr/bin/sips"
+	}
 	h := &handler{
-		workspace: workspace, ffmpeg: ffmpeg, workers: make(chan struct{}, 2), scans: make(chan struct{}, 2),
+		workspace: workspace, ffmpeg: ffmpeg, heifConverter: heifConverter, workers: make(chan struct{}, 2), scans: make(chan struct{}, 2),
 		mediaIndex: newMediaIndex(), trashQueue: newDuplicateTrashQueue(), moveAccess: moveAccess,
 	}
 	mux.HandleFunc("GET /api/files", h.files)
@@ -117,7 +123,7 @@ func (h *handler) entry(name string, info fs.FileInfo) entry {
 	} else if media := mediaFor(name); media.kind != "" {
 		item.Kind = media.kind
 		item.MIME = media.mime
-		item.Previewable = media.inline || (h.ffmpeg != "" && media.kind == "image")
+		item.Previewable = media.inline || h.canRenderImage(media)
 	} else {
 		item.Previewable = textPreviewSupported(name)
 	}

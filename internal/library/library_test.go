@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -338,6 +339,39 @@ func TestHEIFRenderUsesPrimaryItem(t *testing.T) {
 			mux.ServeHTTP(response, req)
 			if response.Code != http.StatusNotModified {
 				t.Fatalf("expected cached primary image, got %d", response.Code)
+			}
+		})
+	}
+}
+
+func TestTiledHEIFThumbnailAndPreview(t *testing.T) {
+	if _, err := exec.LookPath("heif-thumbnailer"); err != nil && runtime.GOOS != "darwin" {
+		t.Skip("A HEIF converter is optional for native installs")
+	}
+	workspace, mux := testLibrary(t)
+	// A 2560×1920 image with 20 independently encoded 512×512 tiles.
+	original, err := os.ReadFile("testdata/tiled-primary.heic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := workspace.Root.WriteFile("files/Camera photo.HEIC", original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		endpoint      string
+		width, height int
+	}{
+		{"thumb", 480, 360},
+		{"preview", 1920, 1440},
+	} {
+		t.Run(test.endpoint, func(t *testing.T) {
+			result := request(t, mux, "GET", "/api/"+test.endpoint+"?path=Camera+photo.HEIC", "", http.StatusOK)
+			photo, err := jpeg.Decode(result.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := image.Rect(0, 0, test.width, test.height); photo.Bounds() != want {
+				t.Fatalf("tiled image bounds: %v, want %v", photo.Bounds(), want)
 			}
 		})
 	}

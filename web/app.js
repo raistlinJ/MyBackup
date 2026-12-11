@@ -522,9 +522,14 @@ function remember(items) {
   for (const item of items) entries.set(item.path, item);
 }
 
+function previewVersion(item) {
+  const version = item.version || item.modified;
+  return /\.hei[cf]$/i.test(item.path) ? `${version || ''}-primary` : version;
+}
+
 function thumb(item, compact = false) {
   const image = ['image', 'video'].includes(item.kind)
-    ? `<img src="${escape(endpoint('thumb', item.path, {v: item.version || item.modified}))}" alt="" loading="lazy" decoding="async" data-thumb>` : '';
+    ? `<img src="${escape(endpoint('thumb', item.path, {v: previewVersion(item)}))}" alt="" loading="lazy" decoding="async" data-thumb>` : '';
   const play = !compact && item.kind === 'video' ? icon('play', 'play-icon') : '';
   return `<span class="${compact ? 'mini-art' : 'media-art'}" aria-hidden="true">${icon(item.kind)}${image}${play}</span>`;
 }
@@ -1166,7 +1171,7 @@ async function loadTextPreview(item) {
 }
 function previewPlayer(item) {
   const path = item.path;
-  const src = escape(endpoint('preview', path, {v: item.version || item.modified}));
+  const src = escape(endpoint('preview', path, {v: previewVersion(item)}));
   const types = {
     image: `<img alt="${escape(item.name)}" src="${src}" data-preview>`,
     video: `<video controls playsinline preload="metadata" src="${src}" data-preview></video>`,

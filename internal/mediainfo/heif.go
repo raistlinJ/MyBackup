@@ -9,6 +9,30 @@ import (
 	"time"
 )
 
+// HEIFPrimaryItem returns the image item ID declared by the container.
+func HEIFPrimaryItem(file io.ReaderAt, size int64) uint32 {
+	meta, ok := findBox(file, mediaBox{end: size}, 0, "meta")
+	if !ok {
+		return 0
+	}
+	primary, ok := findBox(file, meta, 4, "pitm")
+	if !ok || primary.end-primary.offset < 6 {
+		return 0
+	}
+	var data [8]byte
+	length := min(int64(len(data)), primary.end-primary.offset)
+	if _, err := file.ReadAt(data[:length], primary.offset); err != nil {
+		return 0
+	}
+	switch {
+	case data[0] == 0:
+		return uint32(binary.BigEndian.Uint16(data[4:6]))
+	case data[0] == 1 && length == 8:
+		return binary.BigEndian.Uint32(data[4:8])
+	}
+	return 0
+}
+
 func heifDate(file io.ReaderAt, size int64) time.Time {
 	meta, ok := findBox(file, mediaBox{end: size}, 0, "meta")
 	if !ok {

@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"container/list"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	_ "image/gif"
@@ -14,6 +16,7 @@ import (
 	_ "image/png"
 	"io"
 	"io/fs"
+	"mybackup/internal/mediainfo"
 	"mybackup/internal/storage"
 	"net/http"
 	"os"
@@ -96,6 +99,7 @@ func (h *handler) thumbnail(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) serveJPEG(w http.ResponseWriter, r *http.Request, file storage.File, info fs.FileInfo, name string, edge int) {
+	media := mediaFor(name)
 	key := thumbnailKey{file: file.Name(), edge: edge}
 	root := h.workspace(r).Root
 	catalog, id := root.Catalog()
@@ -116,7 +120,7 @@ func (h *handler) serveJPEG(w http.ResponseWriter, r *http.Request, file storage
 		defer func() { <-h.workers }()
 		data = lookup()
 		if data == nil {
-			data = h.renderJPEG(r.Context(), file, mediaFor(name), edge)
+			data = h.renderJPEG(r.Context(), file, media, edge, catalog)
 		}
 		if data == nil {
 			errorJSON(w, http.StatusNotFound, "This image preview is unavailable.")
@@ -132,10 +136,29 @@ func (h *handler) serveJPEG(w http.ResponseWriter, r *http.Request, file storage
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	http.ServeContent(w, r, "preview.jpg", info.ModTime(), bytes.NewReader(data))
+	modified := info.ModTime()
+	if media.isHEIF() {
+		// Older clients may have a preview of a different item with the same file mtime.
+		w.Header().Set("Cache-Control", "private, no-cache")
+		w.Header().Set("ETag", fmt.Sprintf(`"%x"`, sha256.Sum256(data)))
+		modified = time.Time{}
+	}
+	http.ServeContent(w, r, "preview.jpg", modified, bytes.NewReader(data))
 }
 
-func (h *handler) renderJPEG(ctx context.Context, file storage.File, media mediaFormat, edge int) []byte {
+func (media mediaFormat) isHEIF() bool {
+	return media.mime == "image/heic" || media.mime == "image/heif"
+}
+
+func (h *handler) renderJPEG(ctx context.Context, file storage.File, media mediaFormat, edge int, catalog *storage.Catalog) []byte {
+	stream := "0:v:0"
+	if media.isHEIF() {
+		if info, err := file.Stat(); err == nil {
+			if id := mediainfo.HEIFPrimaryItem(file, info.Size()); id != 0 {
+				stream = "0:i:" + strconv.FormatUint(uint64(id), 10)
+			}
+		}
+	}
 	if localHandle(file) == nil {
 		if media.kind == "image" {
 			if data := nativeJPEG(file, edge); data != nil {
@@ -146,17 +169,22 @@ func (h *handler) renderJPEG(ctx context.Context, file storage.File, media media
 			return nil
 		}
 		// FFmpeg needs seekable input for formats with an index at the end.
-		// Unlink the private scratch file immediately; even an interrupted
-		// process leaves no cached original.
-		tmp, err := os.CreateTemp("", "mybackup-preview-*")
+		// The catalog directory stays writable in the read-only Docker container.
+		var tmp *os.File
+		var err error
+		if catalog != nil {
+			tmp, err = catalog.CreatePreviewFile()
+		} else {
+			tmp, err = os.CreateTemp("", "mybackup-preview-*")
+		}
 		if err != nil {
 			return nil
 		}
-		defer tmp.Close()
-		if err = os.Remove(tmp.Name()); err != nil {
-			defer os.Remove(tmp.Name())
-			return nil
-		}
+		defer func() {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+		}()
+		_ = os.Remove(tmp.Name()) // Unix can unlink the scratch file while it is open.
 		if _, err = file.Seek(0, io.SeekStart); err != nil {
 			return nil
 		}
@@ -172,7 +200,7 @@ func (h *handler) renderJPEG(ctx context.Context, file storage.File, media media
 			if _, err := file.Seek(0, io.SeekStart); err != nil || ctx.Err() != nil {
 				return nil
 			}
-			if data := ffmpegJPEG(ctx, h.ffmpeg, file, source, edge); data != nil {
+			if data := ffmpegJPEG(ctx, h.ffmpeg, file, source, stream, edge); data != nil {
 				return data
 			}
 		}
@@ -183,7 +211,7 @@ func (h *handler) renderJPEG(ctx context.Context, file storage.File, media media
 	return nil
 }
 
-func ffmpegJPEG(ctx context.Context, ffmpeg string, file storage.File, source string, edge int) []byte {
+func ffmpegJPEG(ctx context.Context, ffmpeg string, file storage.File, source, stream string, edge int) []byte {
 	// A seekable descriptor supports ordinary MP4 files without exposing the disk path to FFmpeg.
 	// Exclude demuxers that accept manifests or reference other input sources.
 	demuxers := "asf,avi,bmp_pipe,flv,gif,gif_pipe,jpeg_pipe,matroska,webm,mjpeg,mpeg,mpegts,mov,mp4,m4a,3gp,3g2,mj2,ogg,png_pipe,tiff_pipe,webp_pipe"
@@ -192,7 +220,7 @@ func ffmpegJPEG(ctx context.Context, ffmpeg string, file storage.File, source st
 	command := exec.CommandContext(ctx, ffmpeg,
 		"-hide_banner", "-loglevel", "error", "-nostdin", "-max_alloc", "100663296",
 		"-protocol_whitelist", "fd,pipe", "-format_whitelist", demuxers,
-		"-threads", "1", "-max_pixels", "60000000", "-i", source, "-map", "0:v:0", "-frames:v", "1",
+		"-threads", "1", "-max_pixels", "60000000", "-i", source, "-map", stream, "-frames:v", "1",
 		"-filter_threads", "1", "-vf", scale, "-threads", "1", "-q:v", "4",
 		"-c:v", "mjpeg", "-f", "image2pipe", "pipe:1")
 	command.Stdin = file

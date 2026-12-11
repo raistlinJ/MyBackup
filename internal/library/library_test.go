@@ -298,3 +298,47 @@ func TestFFmpegVideoThumbnail(t *testing.T) {
 		t.Fatalf("video preview created files in the vault: %v, %v", photos, err)
 	}
 }
+
+func TestHEIFRenderUsesPrimaryItem(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("FFmpeg is optional")
+	}
+	workspace, mux := testLibrary(t)
+	original, err := os.ReadFile("testdata/primary-second.heic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := workspace.Root.WriteFile("files/photo.heic", original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, endpoint := range []string{"thumb", "preview"} {
+		t.Run(endpoint, func(t *testing.T) {
+			url := "/api/" + endpoint + "?path=photo.heic"
+			req := httptest.NewRequest(http.MethodGet, url, nil)
+			req.Header.Set("If-Modified-Since", time.Now().Add(time.Minute).UTC().Format(http.TimeFormat))
+			response := httptest.NewRecorder()
+			mux.ServeHTTP(response, req)
+			if response.Code != http.StatusOK {
+				t.Fatalf("render from an older browser cache: %d", response.Code)
+			}
+			image, err := jpeg.Decode(response.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if image.Bounds().Dx() != 480 || image.Bounds().Dy() != 120 {
+				t.Fatalf("expected the 480×120 primary image, got %v", image.Bounds())
+			}
+			etag := response.Header().Get("ETag")
+			if etag == "" {
+				t.Fatal("expected a validator for the rendered image")
+			}
+			req = httptest.NewRequest(http.MethodGet, url, nil)
+			req.Header.Set("If-None-Match", etag)
+			response = httptest.NewRecorder()
+			mux.ServeHTTP(response, req)
+			if response.Code != http.StatusNotModified {
+				t.Fatalf("expected cached primary image, got %d", response.Code)
+			}
+		})
+	}
+}

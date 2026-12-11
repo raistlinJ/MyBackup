@@ -16,7 +16,10 @@ import (
 
 // The catalog is derived state. Only complete directory scans reconcile its
 // inventory. Guest permissions and account records remain in their own stores.
-type Catalog struct{ db *sql.DB }
+type Catalog struct {
+	db  *sql.DB
+	dir string
+}
 type CatalogEntry struct {
 	Size, Modified int64
 	Kind, Date     string
@@ -47,11 +50,37 @@ func openCatalog(dir string) (*Catalog, error) {
  CREATE TABLE IF NOT EXISTS hashes(library TEXT,path TEXT,size INTEGER,mtime INTEGER,hash TEXT,PRIMARY KEY(library,path));
  CREATE TABLE IF NOT EXISTS upload_hashes(library TEXT,path TEXT,version TEXT,hash TEXT,PRIMARY KEY(library,path));
  CREATE TABLE IF NOT EXISTS thumbnails(library TEXT,path TEXT,edge INTEGER,size INTEGER,mtime INTEGER,created INTEGER,jpeg BLOB,PRIMARY KEY(library,path,edge));`)
+	if err == nil {
+		err = migrateThumbnailCache(db)
+	}
 	if err != nil {
 		db.Close()
 		return nil, err
 	}
-	return &Catalog{db}, nil
+	return &Catalog{db: db, dir: dir}, nil
+}
+
+func (c *Catalog) CreatePreviewFile() (*os.File, error) {
+	return os.CreateTemp(c.dir, "preview-*")
+}
+
+func migrateThumbnailCache(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var version int
+	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version < 1 {
+		if _, err := tx.Exec(`DELETE FROM thumbnails WHERE lower(path) LIKE '%.heic' OR lower(path) LIKE '%.heif';
+			PRAGMA user_version=1;`); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 func (r *Root) Catalog() (*Catalog, string) {
 	if !r.IsRemote() {

@@ -8,8 +8,8 @@ import (
 	"strings"
 )
 
-// Media matches are scoped to the authenticated Files library. Two paths suffice
-// for a caller that needs to discount its own damaged camera-backup path.
+// Media matches are scoped to the authenticated Files library. Badge and backup
+// callers need up to two paths. Media can ask for every alias to group its tiles.
 func (h *handler) mediaMatches(w http.ResponseWriter, r *http.Request) {
 	state, _, ok := h.mediaSelection(w, r)
 	if !ok {
@@ -44,6 +44,7 @@ func (h *handler) mediaMatches(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	matches := make(map[string][]string)
+	allCopies := r.URL.Query().Get("copies") == "all"
 	if len(wanted) == 0 {
 		jsonResponse(w, matches)
 		return
@@ -93,7 +94,7 @@ func (h *handler) mediaMatches(w http.ResponseWriter, r *http.Request) {
 				record.checksum.Store(cached)
 			}
 		}
-		if wanted[*cached] && len(matches[*cached]) < 2 {
+		if wanted[*cached] && (allCopies || len(matches[*cached]) < 2) {
 			matches[*cached] = append(matches[*cached], name)
 		}
 	}

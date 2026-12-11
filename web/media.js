@@ -40,6 +40,7 @@ async function mediaView(signal) {
   const mediaType = filters.find(([value]) => value === kind)[1];
   main.innerHTML = `${header('Media', 'Browse photos, videos, and audio from your backups.', `${upload}${refresh}`)}
     <div class="toolbar media-toolbar"><nav id="media-type-filters" class="filter-group" aria-label="Media type">${buttons}</nav>${menuButton(mediaType, 'media-type-filters', `Media type · ${mediaType}`)}${shareSelectionControls()}</div>
+    ${kind === 'video' || kind === 'audio' ? '' : mediaDescriptionControls()}
     ${path ? `<p class="breadcrumbs">${linkButton('All folders', '#media', 'plain small')}<span aria-current="location">${escape(path)}</span></p>` : ''}
     <div id="items"><div class="surface load-state" role="status">Loading media timeline…</div></div>${shareSelectionToolbar()}`;
 
@@ -49,6 +50,7 @@ async function mediaView(signal) {
   let workspaceRevision;
   let lastRead = -Infinity;
   let pending;
+  let searching = false;
 
   function clearGallery() {
     snapshot?.dispose();
@@ -58,11 +60,12 @@ async function mediaView(signal) {
   }
 
   async function update(force, observedRevision) {
+    if (searching) return;
     let result;
     try {
       result = await api(endpoint('media/timeline', path, {kind, ...(force ? {refresh: '1'} : {})}), {signal});
     } catch (error) {
-      if (signal.aborted) return;
+      if (signal.aborted || searching) return;
       if (!path || error.status !== 404) throw error;
       lastRead = performance.now();
       workspaceRevision = observedRevision;
@@ -76,7 +79,7 @@ async function mediaView(signal) {
       }
       return;
     }
-    if (signal.aborted) return;
+    if (signal.aborted || searching) return;
     lastRead = performance.now();
     workspaceRevision = result.workspaceRevision ?? observedRevision;
     if (revision === result.revision) return;
@@ -99,7 +102,13 @@ async function mediaView(signal) {
     return pending;
   }
 
-  refreshMedia = () => read(true);
+  const descriptions = mountMediaDescription(path, signal, (active) => {
+    searching = active;
+    clearGallery();
+    revision = undefined;
+    if (!active) return read();
+  });
+  refreshMedia = () => searching ? descriptions.refresh() : read(true);
   signal.addEventListener('abort', () => snapshot?.dispose(), {once: true});
   try {
     await read();

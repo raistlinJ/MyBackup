@@ -14,7 +14,7 @@ RUN CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" \
 
 FROM alpine:3.23
 
-RUN apk add --no-cache ffmpeg heif-thumbnailer \
+RUN apk add --no-cache ffmpeg heif-thumbnailer nodejs npm \
     && addgroup -S -g 10001 mybackup \
     && adduser -S -D -H -u 10001 -G mybackup mybackup \
     && install -d -m 0700 -o mybackup -g mybackup /data

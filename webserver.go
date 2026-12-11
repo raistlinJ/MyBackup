@@ -92,9 +92,9 @@ func (app *webApp) handler(webRoot fs.FS) http.Handler {
 	api.Handle("PUT /api/media", app.vaultWrite(library.UploadMedia))
 
 	files := http.NewServeMux()
-	var visit func(context.Context, func(*storage.Workspace))
-	if app.users != nil && app.users.RemoteStorage() {
-		visit = func(ctx context.Context, index func(*storage.Workspace)) {
+	var indexes library.BackgroundIndexes
+	if app.users != nil {
+		visitMembers := func(ctx context.Context, index func(*storage.Workspace)) {
 			for _, user := range app.users.List() {
 				if ctx.Err() != nil {
 					return
@@ -109,8 +109,24 @@ func (app *webApp) handler(webRoot fs.FS) http.Handler {
 				}
 			}
 		}
+		if app.users.RemoteStorage() {
+			indexes.VisitSFTP = visitMembers
+		}
+		if app.runtime != nil {
+			indexes.DataDir = app.runtime.data
+			indexes.VisitDescriptions = func(ctx context.Context, index func(*storage.Workspace)) {
+				visitMembers(ctx, index)
+				if app.external != nil {
+					for _, binding := range app.external.Users {
+						if ctx.Err() == nil && binding.vault != nil {
+							index(binding.vault)
+						}
+					}
+				}
+			}
+		}
 	}
-	app.stopDuplicateMoves = library.RegisterWithIndex(files, func(r *http.Request) *storage.Workspace {
+	app.stopDuplicateMoves = library.RegisterWithIndexes(files, func(r *http.Request) *storage.Workspace {
 		workspace, _ := r.Context().Value(requestWorkspace{}).(*storage.Workspace)
 		return workspace
 	}, func(r *http.Request) func() bool {
@@ -119,7 +135,7 @@ func (app *webApp) handler(webRoot fs.FS) http.Handler {
 			_, err := app.workspace(owner.Username, owner.ID)
 			return err == nil
 		}
-	}, visit)
+	}, indexes)
 	api.Handle("/api/", app.withWorkspace(files))
 
 	root := http.NewServeMux()

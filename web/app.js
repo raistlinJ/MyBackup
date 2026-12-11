@@ -2289,6 +2289,8 @@ const actions = {
 };
 
 const confirmations = {
+  'enable-description-search': () => configureMediaDescription('enable'),
+  'reindex-description-search': () => configureMediaDescription('reindex'),
   copies: (_, form) => removeCopies(form),
   'files-trash': moveFilesToTrash,
   'revoke-share': revokeShare,

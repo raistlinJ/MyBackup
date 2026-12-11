@@ -15,31 +15,39 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"mybackup/internal/storage"
 )
 
 type handler struct {
-	workspace     func(*http.Request) *storage.Workspace
-	ffmpeg        string
-	heifConverter string
-	workers       chan struct{}
-	scans         chan struct{}
-	cache         thumbnailCache
-	mediaIndex    *mediaIndex
-	trashQueue    *duplicateTrashQueue
-	moveAccess    func(*http.Request) func() bool
+	workspace        func(*http.Request) *storage.Workspace
+	ffmpeg           string
+	heifConverter    string
+	workers          chan struct{}
+	scans            chan struct{}
+	cache            thumbnailCache
+	mediaIndex       *mediaIndex
+	descriptionIndex *descriptionIndex
+	trashQueue       *duplicateTrashQueue
+	moveAccess       func(*http.Request) func() bool
 }
 
 // Register adds the library routes to a mux behind the caller's authentication middleware.
 // The returned function stops queued moves before the caller closes its workspaces.
 func Register(mux *http.ServeMux, workspace func(*http.Request) *storage.Workspace, moveAccess func(*http.Request) func() bool) func() {
-	return RegisterWithIndex(mux, workspace, moveAccess, nil)
+	return RegisterWithIndexes(mux, workspace, moveAccess, BackgroundIndexes{})
 }
 
-// RegisterWithIndex also reconciles SFTP libraries while browsers and phones are offline.
-func RegisterWithIndex(mux *http.ServeMux, workspace func(*http.Request) *storage.Workspace, moveAccess func(*http.Request) func() bool, visit func(context.Context, func(*storage.Workspace))) func() {
+type BackgroundIndexes struct {
+	DataDir           string
+	VisitSFTP         func(context.Context, func(*storage.Workspace))
+	VisitDescriptions func(context.Context, func(*storage.Workspace))
+}
+
+// RegisterWithIndexes runs background work independently of browser sessions.
+func RegisterWithIndexes(mux *http.ServeMux, workspace func(*http.Request) *storage.Workspace, moveAccess func(*http.Request) func() bool, indexes BackgroundIndexes) func() {
 	ffmpeg, _ := exec.LookPath("ffmpeg")
 	heifConverter, _ := exec.LookPath("heif-thumbnailer")
 	if heifConverter == "" && runtime.GOOS == "darwin" {
@@ -71,29 +79,37 @@ func RegisterWithIndex(mux *http.ServeMux, workspace func(*http.Request) *storag
 	mux.HandleFunc("GET /api/trash", h.trash)
 	mux.HandleFunc("POST /api/trash/restore", h.restore)
 	mux.HandleFunc("DELETE /api/trash", h.purge)
-	if visit == nil {
-		return h.trashQueue.stop
-	}
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			visit(ctx, func(w *storage.Workspace) {
-				if _, err := h.mediaIndex.forWorkspace(w).snapshot(ctx, h, false); err != nil && ctx.Err() == nil {
-					log.Printf("refresh SFTP library index: %v", err)
-				}
-			})
-			timer := time.NewTimer(time.Minute)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
-			}
+	var workers sync.WaitGroup
+	if indexes.DataDir != "" && indexes.VisitDescriptions != nil {
+		var err error
+		h.descriptionIndex, err = openDescriptionIndex(ctx, indexes.DataDir)
+		if err == nil {
+			workers.Go(func() { h.descriptionIndex.run(ctx, h, indexes.VisitDescriptions) })
+		} else {
+			log.Printf("open description index: %v", err)
 		}
-	}()
-	return func() { cancel(); <-done; h.trashQueue.stop() }
+		h.descriptionRoutes(mux)
+	}
+	if indexes.VisitSFTP != nil {
+		workers.Go(func() {
+			for {
+				indexes.VisitSFTP(ctx, func(w *storage.Workspace) {
+					if _, err := h.mediaIndex.forWorkspace(w).snapshot(ctx, h, false); err != nil && ctx.Err() == nil {
+						log.Printf("refresh SFTP library index: %v", err)
+					}
+				})
+				timer := time.NewTimer(time.Minute)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+			}
+		})
+	}
+	return func() { cancel(); workers.Wait(); h.trashQueue.stop() }
 }
 
 type entry struct {

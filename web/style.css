@@ -405,11 +405,29 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
 .preview-loading { display: grid; align-content: center; gap: 10px; width: min(100%, 22rem); min-height: clamp(140px, 30dvh, 240px); padding: 20px; color: var(--white); }
 .preview-loading progress { width: 100%; height: 8px; accent-color: #9ad0b3; }
 .preview-loading [data-preview-percent] { font-variant-numeric: tabular-nums; }
+.image-preview, .full-image-preview { grid-area: 1 / 1; display: grid; justify-items: center; width: 100%; }
+.full-image-preview { align-self: end; }
+.preview:has(> .full-image-preview) > .image-preview:not(:has(> img:not([hidden]))),
+.preview:has(.full-image-viewport:not([hidden])) > .image-preview { display: none; }
+.preview:has(> .image-preview > img:not([hidden])) .full-image-preview > .preview-loading {
+  width: min(calc(100% - 16px), 22rem);
+  min-height: 0;
+  margin: 8px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: #182b25ed;
+}
 .text-preview { background: var(--canvas); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
 .text-preview pre { max-height: 54dvh; margin: 0; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 .text-preview .quiet { margin-top: 8px; }
 .row-swipe-remove, .row-swipe-reveal { display: none; }
 .preview :is(img, video) { display: block; width: 100%; max-height: 65dvh; object-fit: contain; }
+.full-image-viewport { position: relative; width: 100%; height: clamp(155px, 52dvh, 640px); overflow: auto; overscroll-behavior: contain; }
+.full-image-viewport:focus-visible { outline-offset: -2px; }
+.full-image-canvas { display: grid; place-items: center; width: max-content; height: max-content; min-width: 100%; min-height: 100%; }
+.preview .full-image-canvas img { width: auto; max-height: none; }
+.full-image-tools { justify-content: center; gap: 6px; padding: 8px 10px; color: var(--white); }
+.full-image-tools [data-full-image-scale] { min-width: 3.5ch; text-align: center; font-variant-numeric: tabular-nums; }
 .preview audio { width: min(450px, 95%); margin: 20px 0; }
 .preview .empty { color: var(--white); min-height: 170px; }
 .image-navigation { margin-top: 10px; }

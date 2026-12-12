@@ -3,6 +3,7 @@
 package library
 
 import (
+	"bytes"
 	"encoding/json"
 	"image"
 	"image/color"
@@ -359,13 +360,15 @@ func TestTiledHEIFThumbnailAndPreview(t *testing.T) {
 	}
 	for _, test := range []struct {
 		endpoint      string
+		query         string
 		width, height int
 	}{
-		{"thumb", 480, 360},
-		{"preview", 1920, 1440},
+		{"thumb", "", 480, 360},
+		{"preview", "", 1920, 1440},
+		{"preview", "&size=full", 2560, 1920},
 	} {
-		t.Run(test.endpoint, func(t *testing.T) {
-			result := request(t, mux, "GET", "/api/"+test.endpoint+"?path=Camera+photo.HEIC", "", http.StatusOK)
+		t.Run(test.endpoint+test.query, func(t *testing.T) {
+			result := request(t, mux, "GET", "/api/"+test.endpoint+"?path=Camera+photo.HEIC"+test.query, "", http.StatusOK)
 			photo, err := jpeg.Decode(result.Body)
 			if err != nil {
 				t.Fatal(err)
@@ -375,4 +378,54 @@ func TestTiledHEIFThumbnailAndPreview(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNativeFullSizeHEIF(t *testing.T) {
+	workspace, mux := testLibrary(t)
+	original, err := os.ReadFile("testdata/tiled-primary.heic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"photo.HEIC", "photo.HEIF"} {
+		if err := workspace.Root.WriteFile("files/"+name, original, 0600); err != nil {
+			t.Fatal(err)
+		}
+		target := "/api/preview?path=" + name + "&size=full&original=1"
+		response := request(t, mux, http.MethodGet, target, "", http.StatusOK)
+		if response.Header().Get("Content-Type") != mediaFor(name).mime || response.Header().Get("Content-Disposition") != "" ||
+			!bytes.Equal(response.Body.Bytes(), original) {
+			t.Fatalf("native %s preview did not return the original for inline display", name)
+		}
+	}
+}
+
+func TestFullSizeHEIFReusesCachedJPEG(t *testing.T) {
+	converter, err := exec.LookPath("heif-thumbnailer")
+	if err != nil {
+		if runtime.GOOS != "darwin" {
+			t.Skip("A HEIF converter is optional for native installs")
+		}
+		converter = "/usr/bin/sips"
+	}
+	workspace, _ := testLibrary(t)
+	original, err := os.ReadFile("testdata/tiled-primary.heic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := workspace.Root.WriteFile("files/photo.heic", original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	h := &handler{
+		workspace:     func(*http.Request) *storage.Workspace { return workspace },
+		heifConverter: converter, workers: make(chan struct{}, 2),
+	}
+	preview := http.HandlerFunc(h.preview)
+	const target = "/api/preview?path=photo.heic&size=full"
+	first := request(t, preview, http.MethodGet, target, "", http.StatusOK)
+	h.heifConverter = filepath.Join(t.TempDir(), "unavailable-converter")
+	second := request(t, preview, http.MethodGet, target, "", http.StatusOK)
+	if !bytes.Equal(second.Body.Bytes(), first.Body.Bytes()) || second.Header().Get("ETag") != first.Header().Get("ETag") {
+		t.Fatal("repeat full-size preview did not reuse the converted JPEG")
+	}
+	request(t, preview, http.MethodGet, "/api/preview?path=photo.heic", "", http.StatusNotFound)
 }

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	_ "image/gif"
 	"image/jpeg"
 	_ "image/png"
@@ -28,6 +29,12 @@ import (
 	"mybackup/internal/storage"
 )
 
+const (
+	fullSizeEdge      = 0
+	fullSizeMaxPixels = 60_000_000
+	fullSizeJPEGMax   = 32 << 20
+)
+
 type thumbnailKey struct {
 	file string
 	edge int
@@ -40,10 +47,11 @@ type cachedThumbnail struct {
 }
 
 type thumbnailCache struct {
-	mu    sync.Mutex
-	list  list.List
-	index map[thumbnailKey]*list.Element
-	size  int
+	mu       sync.Mutex
+	list     list.List
+	index    map[thumbnailKey]*list.Element
+	size     int
+	maxBytes int
 }
 
 func (c *thumbnailCache) get(key thumbnailKey, info fs.FileInfo) []byte {
@@ -62,7 +70,10 @@ func (c *thumbnailCache) get(key thumbnailKey, info fs.FileInfo) []byte {
 }
 
 func (c *thumbnailCache) add(key thumbnailKey, info fs.FileInfo, data []byte) {
-	const maxBytes = 16 << 20
+	maxBytes := c.maxBytes
+	if maxBytes == 0 {
+		maxBytes = 16 << 20
+	}
 	if len(data) > maxBytes {
 		return
 	}
@@ -103,6 +114,10 @@ func (h *handler) thumbnail(w http.ResponseWriter, r *http.Request) {
 func (h *handler) serveJPEG(w http.ResponseWriter, r *http.Request, file storage.File, info fs.FileInfo, name string, edge int) {
 	media := mediaFor(name)
 	key := thumbnailKey{file: file.Name(), edge: edge}
+	cache := &h.cache
+	if edge == fullSizeEdge {
+		cache = &h.fullSizeCache
+	}
 	root := h.workspace(r).Root
 	catalog, id := root.Catalog()
 	generation := root.Generation()
@@ -110,7 +125,7 @@ func (h *handler) serveJPEG(w http.ResponseWriter, r *http.Request, file storage
 		if catalog != nil {
 			return catalog.Thumbnail(r.Context(), id, name, edge, info)
 		}
-		return h.cache.get(key, info)
+		return cache.get(key, info)
 	}
 	data := lookup()
 	if data == nil {
@@ -130,7 +145,7 @@ func (h *handler) serveJPEG(w http.ResponseWriter, r *http.Request, file storage
 		}
 		if current, err := file.Stat(); err == nil && sameVersion(current, info) {
 			if catalog == nil {
-				h.cache.add(key, info, data)
+				cache.add(key, info, data)
 			} else {
 				_ = root.CacheIfCurrent(generation, func() error { return catalog.SaveThumbnail(r.Context(), id, name, edge, info, data) })
 			}
@@ -243,9 +258,17 @@ func (h *handler) renderHEIFJPEG(ctx context.Context, file storage.File, edge in
 		return nil
 	}
 	edgeArg := strconv.Itoa(edge)
+	if edge == fullSizeEdge {
+		// Retain the size of any image within our full-size pixel limit.
+		edgeArg = strconv.Itoa(fullSizeMaxPixels)
+	}
 	args := []string{"-p", "-s", edgeArg, input.Name(), output.Name()}
 	if filepath.Base(h.heifConverter) == "sips" {
-		args = []string{"-s", "format", "png", "-Z", edgeArg, input.Name(), "--out", output.Name()}
+		args = []string{"-s", "format", "png"}
+		if edge != fullSizeEdge {
+			args = append(args, "-Z", edgeArg)
+		}
+		args = append(args, input.Name(), "--out", output.Name())
 	}
 	if err := exec.CommandContext(ctx, h.heifConverter, args...).Run(); err != nil {
 		return nil
@@ -277,16 +300,24 @@ func ffmpegJPEG(ctx context.Context, ffmpeg string, file storage.File, source, s
 	// A seekable descriptor supports ordinary MP4 files without exposing the disk path to FFmpeg.
 	// Exclude demuxers that accept manifests or reference other input sources.
 	demuxers := "asf,avi,bmp_pipe,flv,gif,gif_pipe,jpeg_pipe,matroska,webm,mjpeg,mpeg,mpegts,mov,mp4,m4a,3gp,3g2,mj2,ogg,png_pipe,tiff_pipe,webp_pipe"
-	size := strconv.Itoa(edge)
-	scale := "scale='min(" + size + ",iw)':'min(" + size + ",ih)':force_original_aspect_ratio=decrease"
-	command := exec.CommandContext(ctx, ffmpeg,
+	args := []string{
 		"-hide_banner", "-loglevel", "error", "-nostdin", "-max_alloc", "100663296",
 		"-protocol_whitelist", "fd,pipe", "-format_whitelist", demuxers,
 		"-threads", "1", "-max_pixels", "60000000", "-i", source, "-map", stream, "-frames:v", "1",
-		"-filter_threads", "1", "-vf", scale, "-threads", "1", "-q:v", "4",
-		"-c:v", "mjpeg", "-f", "image2pipe", "pipe:1")
+		"-filter_threads", "1",
+	}
+	limit := 8 << 20
+	if edge == fullSizeEdge {
+		limit = fullSizeJPEGMax
+	} else {
+		size := strconv.Itoa(edge)
+		scale := "scale='min(" + size + ",iw)':'min(" + size + ",ih)':force_original_aspect_ratio=decrease"
+		args = append(args, "-vf", scale)
+	}
+	args = append(args, "-threads", "1", "-q:v", "4", "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1")
+	command := exec.CommandContext(ctx, ffmpeg, args...)
 	command.Stdin = file
-	output := boundedBuffer{limit: 8 << 20}
+	output := boundedBuffer{limit: limit}
 	command.Stdout = &output
 	if err := command.Run(); err != nil || output.data.Len() == 0 {
 		return nil
@@ -311,7 +342,11 @@ func nativeJPEG(file storage.File, edge int) []byte {
 		return nil
 	}
 	config, _, err := image.DecodeConfig(file)
-	if err != nil || config.Width <= 0 || config.Height <= 0 || config.Width > 40_000_000/config.Height {
+	maxPixels := 40_000_000
+	if edge == fullSizeEdge {
+		maxPixels = fullSizeMaxPixels
+	}
+	if err != nil || config.Width <= 0 || config.Height <= 0 || config.Width > maxPixels/config.Height {
 		return nil
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
@@ -322,6 +357,19 @@ func nativeJPEG(file storage.File, edge int) []byte {
 		return nil
 	}
 	bounds := photo.Bounds()
+	if edge == fullSizeEdge {
+		if transparency, ok := photo.(interface{ Opaque() bool }); ok && !transparency.Opaque() {
+			opaque := image.NewRGBA(bounds)
+			draw.Draw(opaque, bounds, image.White, image.Point{}, draw.Src)
+			draw.Draw(opaque, bounds, photo, bounds.Min, draw.Over)
+			photo = opaque
+		}
+		output := boundedBuffer{limit: fullSizeJPEGMax}
+		if err := jpeg.Encode(&output, photo, &jpeg.Options{Quality: 82}); err != nil {
+			return nil
+		}
+		return output.data.Bytes()
+	}
 	width, height := bounds.Dx(), bounds.Dy()
 	largest := max(width, height, edge)
 	width, height = max(1, width*edge/largest), max(1, height*edge/largest)

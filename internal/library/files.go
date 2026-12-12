@@ -381,6 +381,24 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 	media := mediaFor(name)
+	if r.URL.Query().Get("size") == "full" {
+		if !media.isHEIF() {
+			errorJSON(w, http.StatusUnsupportedMediaType, "Full-size viewing is available for HEIC and HEIF images.")
+			return
+		}
+		if r.URL.Query().Get("original") == "1" {
+			w.Header().Set("Content-Type", media.mime)
+			w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+			http.ServeContent(w, r, path.Base(name), info.ModTime(), file)
+			return
+		}
+		if !h.canRenderImage(media) {
+			errorJSON(w, http.StatusUnsupportedMediaType, "A full-size preview is unavailable.")
+			return
+		}
+		h.serveJPEG(w, r, file, info, name, fullSizeEdge)
+		return
+	}
 	if media.inline {
 		w.Header().Set("Content-Type", media.mime)
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")

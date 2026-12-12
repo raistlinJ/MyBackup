@@ -28,6 +28,7 @@ type handler struct {
 	workers          chan struct{}
 	scans            chan struct{}
 	cache            thumbnailCache
+	fullSizeCache    thumbnailCache
 	mediaIndex       *mediaIndex
 	descriptionIndex *descriptionIndex
 	trashQueue       *duplicateTrashQueue
@@ -55,7 +56,8 @@ func RegisterWithIndexes(mux *http.ServeMux, workspace func(*http.Request) *stor
 	}
 	h := &handler{
 		workspace: workspace, ffmpeg: ffmpeg, heifConverter: heifConverter, workers: make(chan struct{}, 2), scans: make(chan struct{}, 2),
-		mediaIndex: newMediaIndex(), trashQueue: newDuplicateTrashQueue(), moveAccess: moveAccess,
+		fullSizeCache: thumbnailCache{maxBytes: 64 << 20},
+		mediaIndex:    newMediaIndex(), trashQueue: newDuplicateTrashQueue(), moveAccess: moveAccess,
 	}
 	mux.HandleFunc("GET /api/files", h.files)
 	mux.HandleFunc("GET /api/files/selection", h.fileSelection)

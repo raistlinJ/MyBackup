@@ -9,12 +9,34 @@ import (
 	"time"
 )
 
-// HEIFPrimaryItem returns the image item ID declared by the container.
-func HEIFPrimaryItem(file io.ReaderAt, size int64) uint32 {
+// HEIFPrimaryItem returns the image item ID and type declared by the container.
+func HEIFPrimaryItem(file io.ReaderAt, size int64) (uint32, string) {
 	meta, ok := findBox(file, mediaBox{end: size}, 0, "meta")
 	if !ok {
-		return 0
+		return 0, ""
 	}
+	id := heifPrimaryID(file, meta)
+	if id == 0 {
+		return 0, ""
+	}
+	items, ok := findBox(file, meta, 4, "iinf")
+	const maxItemInfoBytes = 256 << 10
+	length := items.end - items.offset
+	if !ok || length > maxItemInfoBytes {
+		return id, ""
+	}
+	// Read the small table at once to avoid per-item reads from remote storage.
+	data := make([]byte, length)
+	if _, err := file.ReadAt(data, items.offset); err != nil {
+		return id, ""
+	}
+	_, kind := findHEIFItem(bytes.NewReader(data), mediaBox{end: length}, func(candidate uint32, _ string) bool {
+		return candidate == id
+	})
+	return id, kind
+}
+
+func heifPrimaryID(file io.ReaderAt, meta mediaBox) uint32 {
 	primary, ok := findBox(file, meta, 4, "pitm")
 	if !ok || primary.end-primary.offset < 6 {
 		return 0
@@ -63,12 +85,17 @@ func heifDate(file io.ReaderAt, size int64) time.Time {
 }
 
 func heifExifID(file io.ReaderAt, items mediaBox) uint64 {
+	id, _ := findHEIFItem(file, items, func(_ uint32, kind string) bool { return kind == "Exif" })
+	return uint64(id)
+}
+
+func findHEIFItem(file io.ReaderAt, items mediaBox, match func(uint32, string) bool) (uint32, string) {
 	var header [4]byte
 	if items.end-items.offset < 6 {
-		return 0
+		return 0, ""
 	}
 	if _, err := file.ReadAt(header[:], items.offset); err != nil {
-		return 0
+		return 0, ""
 	}
 	offset := items.offset + 8
 	if header[0] == 0 {
@@ -88,18 +115,24 @@ func heifExifID(file io.ReaderAt, items mediaBox) uint64 {
 		if _, err := file.ReadAt(data[:size], item.offset); err != nil {
 			continue
 		}
+		var id uint32
+		var kind string
 		switch data[0] {
 		case 2:
-			if string(data[8:12]) == "Exif" {
-				return uint64(binary.BigEndian.Uint16(data[4:6]))
-			}
+			id, kind = uint32(binary.BigEndian.Uint16(data[4:6])), string(data[8:12])
 		case 3:
-			if size == 14 && string(data[10:14]) == "Exif" {
-				return uint64(binary.BigEndian.Uint32(data[4:8]))
+			if size != 14 {
+				continue
 			}
+			id, kind = binary.BigEndian.Uint32(data[4:8]), string(data[10:14])
+		default:
+			continue
+		}
+		if match(id, kind) {
+			return id, kind
 		}
 	}
-	return 0
+	return 0, ""
 }
 
 type heifItemTable struct {

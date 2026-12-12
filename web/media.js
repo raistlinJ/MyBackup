@@ -7,6 +7,8 @@ const MEDIA_CONCURRENT_LOADS = 2;
 const MEDIA_RENDERED_CHUNKS = 24;
 const MEDIA_CACHED_CHUNKS = 40;
 const MEDIA_MONTH_LINE = 64;
+const mediaTimelineStorageKey = 'mybackup.media-timeline.v1';
+const savedTimelinePositions = new Map();
 const mediaMonthFormat = new Intl.DateTimeFormat(undefined, {month: 'long', year: 'numeric', timeZone: 'UTC'});
 const mediaShortMonthFormat = new Intl.DateTimeFormat(undefined, {month: 'short', timeZone: 'UTC'});
 const mediaDayFormat = new Intl.DateTimeFormat(undefined, {month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC'});
@@ -14,6 +16,50 @@ const mediaDayFormat = new Intl.DateTimeFormat(undefined, {month: 'short', day: 
 const selectedMediaMembership = new Map();
 let selectedMediaRevision;
 let selectedMediaEpoch;
+
+function clearMediaTimelinePositions() {
+  savedTimelinePositions.clear();
+  try {
+    sessionStorage.removeItem(mediaTimelineStorageKey);
+  } catch {
+    // Storage can be unavailable in this tab.
+  }
+}
+
+function restoreMediaTimelinePositions(accountId) {
+  savedTimelinePositions.clear();
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(mediaTimelineStorageKey));
+    if (accountId && stored?.accountId === accountId && Array.isArray(stored.positions)) {
+      for (const [view, anchor] of new Map(stored.positions)) {
+        if (typeof view === 'string' && Number.isFinite(anchor?.y)) savedTimelinePositions.set(view, anchor);
+      }
+      return;
+    }
+  } catch {
+    // An unreadable record is treated as an empty history.
+  }
+  clearMediaTimelinePositions();
+}
+
+function saveMediaTimelinePosition(view, anchor, accountId) {
+  if (anchor.y === 0) {
+    if (!savedTimelinePositions.delete(view)) return;
+  } else {
+    const previous = savedTimelinePositions.get(view);
+    if (previous && JSON.stringify(previous) === JSON.stringify(anchor)) return;
+    savedTimelinePositions.set(view, anchor);
+  }
+  try {
+    if (accountId && savedTimelinePositions.size) {
+      sessionStorage.setItem(mediaTimelineStorageKey, JSON.stringify({accountId, positions: [...savedTimelinePositions]}));
+    } else {
+      sessionStorage.removeItem(mediaTimelineStorageKey);
+    }
+  } catch {
+    // The in-memory positions are still available while navigating in this tab.
+  }
+}
 
 function mediaDay(timestamp) {
   return mediaDayFormat.format(new Date(`${timestamp.slice(0, 10)}T00:00:00Z`));
@@ -29,6 +75,8 @@ async function mediaView(signal) {
   const filters = [['', 'All media'], ['image', 'Photos'], ['video', 'Videos'], ['audio', 'Audio']];
   const kind = filters.find(([value]) => value === route.params.get('kind'))?.[0] || '';
   const path = route.params.get('path') || '';
+  const account = session;
+  const timelineView = JSON.stringify([path, kind]);
   const buttons = filters.map(([value, label]) => {
     const query = {};
     if (path) query.path = path;
@@ -51,6 +99,13 @@ async function mediaView(signal) {
   let lastRead = -Infinity;
   let pending;
   let searching = false;
+  let positionTimer;
+
+  function savePosition() {
+    clearTimeout(positionTimer);
+    positionTimer = undefined;
+    if (snapshot && session === account) saveMediaTimelinePosition(timelineView, snapshot.anchor(), account.accountId);
+  }
 
   function clearGallery() {
     snapshot?.dispose();
@@ -84,7 +139,7 @@ async function mediaView(signal) {
     workspaceRevision = result.workspaceRevision ?? observedRevision;
     if (revision === result.revision) return;
     revision = result.revision;
-    const anchor = snapshot?.anchor();
+    const anchor = snapshot?.anchor() ?? savedTimelinePositions.get(timelineView);
     clearGallery();
     if (!result.months.length) {
       container.innerHTML = empty('image', 'No media found', kind ? 'Try another media type.' : 'Upload photos, videos, or audio to add them to your library.');
@@ -103,13 +158,25 @@ async function mediaView(signal) {
   }
 
   const descriptions = mountMediaDescription(path, signal, (active) => {
+    if (active) savePosition();
     searching = active;
     clearGallery();
     revision = undefined;
     if (!active) return read();
+  }, (change) => {
+    const anchor = snapshot?.anchor();
+    change();
+    if (anchor?.y) snapshot.restore(anchor);
   });
   refreshMedia = () => searching ? descriptions.refresh() : read(true);
-  signal.addEventListener('abort', () => snapshot?.dispose(), {once: true});
+  window.addEventListener('scroll', () => {
+    if (snapshot && positionTimer === undefined) positionTimer = setTimeout(savePosition, 150);
+  }, {passive: true, signal});
+  window.addEventListener('pagehide', savePosition, {signal});
+  signal.addEventListener('abort', () => {
+    savePosition();
+    snapshot?.dispose();
+  }, {once: true});
   try {
     await read();
   } finally {
@@ -418,16 +485,24 @@ function mountMediaTimeline(container, path, kind, result, reload) {
     return Math.max(MEDIA_MONTH_LINE, mobileTimeline.getBoundingClientRect().bottom + 18);
   }
 
-  function monthAtTop() {
-    const line = monthLine();
+  function entryAtLine(items, line) {
     let low = 0;
-    let high = months.length;
+    let high = items.length;
     while (low < high) {
       const middle = (low + high) >> 1;
-      if (months[middle].node.getBoundingClientRect().top <= line) low = middle + 1;
+      if (items[middle].node.getBoundingClientRect().top <= line) low = middle + 1;
       else high = middle;
     }
-    return months[Math.max(0, low - 1)];
+    return items[Math.max(0, low - 1)];
+  }
+
+  function monthAtTop() {
+    return entryAtLine(months, monthLine());
+  }
+
+  function scrollAnchorLine() {
+    const jumpHeight = mobileTimeline.offsetHeight;
+    return jumpHeight ? el('.topbar').offsetHeight + jumpHeight + 18 : MEDIA_MONTH_LINE;
   }
 
   function setActive(month) {
@@ -495,15 +570,32 @@ function mountMediaTimeline(container, path, kind, result, reload) {
       },
     },
     anchor() {
-      const month = monthAtTop();
+      const y = Math.max(0, window.scrollY);
+      if (y === 0) return {y};
+      const line = scrollAnchorLine();
+      const month = entryAtLine(months, line);
       const top = month.node.getBoundingClientRect().top;
-      return top <= monthLine() ? {month: month.month, top} : undefined;
+      if (top > line) return {y};
+      const anchor = {y, month: month.month, top};
+      const chunk = entryAtLine(month.chunks, line);
+      const bounds = chunk?.node.getBoundingClientRect();
+      if (bounds && bounds.top <= line && bounds.bottom > line) {
+        anchor.chunkOffset = chunk.offset;
+        anchor.chunkProgress = (line - bounds.top) / bounds.height;
+      }
+      return anchor;
     },
     restore(anchor) {
       const month = months[byMonth.get(anchor?.month)];
-      if (month) {
+      const chunk = month?.chunks[Math.floor(anchor.chunkOffset / MEDIA_CHUNK_SIZE)];
+      if (chunk && Number.isFinite(anchor.chunkProgress)) {
+        const {top, height} = chunk.node.getBoundingClientRect();
+        window.scrollBy({top: top + height * anchor.chunkProgress - scrollAnchorLine(), behavior: 'instant'});
+      } else if (month && Number.isFinite(anchor.top)) {
         const {top, height} = month.node.getBoundingClientRect();
-        window.scrollBy({top: top - Math.max(anchor.top, -height + monthLine()), behavior: 'instant'});
+        window.scrollBy({top: top - Math.max(anchor.top, -height + scrollAnchorLine()), behavior: 'instant'});
+      } else {
+        window.scrollTo({top: anchor?.y ?? 0, behavior: 'instant'});
       }
       setActive(monthAtTop());
     },

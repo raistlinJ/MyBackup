@@ -15,8 +15,46 @@ const descriptionMessages = {
   error: 'Indexing interrupted',
 };
 const descriptionStatusEvents = new EventTarget();
+const descriptionSearchStorageKey = 'mybackup.description-search.v1';
+const savedDescriptionSearches = new Map();
 let descriptionStatus;
 let descriptionStatusError;
+
+function storeDescriptionSearches() {
+  try {
+    if (session?.accountId && savedDescriptionSearches.size) {
+      sessionStorage.setItem(descriptionSearchStorageKey, JSON.stringify({
+        accountId: session.accountId,
+        folders: [...savedDescriptionSearches],
+      }));
+    } else {
+      sessionStorage.removeItem(descriptionSearchStorageKey);
+    }
+  } catch {
+    // Keep the in-memory search available when storage is unavailable.
+  }
+}
+
+function clearDescriptionSearches() {
+  savedDescriptionSearches.clear();
+  storeDescriptionSearches();
+}
+
+function restoreDescriptionSearches() {
+  savedDescriptionSearches.clear();
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(descriptionSearchStorageKey));
+    if (session.accountId && stored?.accountId === session.accountId && Array.isArray(stored.folders)) {
+      for (const [path, saved] of new Map(stored.folders)) {
+        if (typeof path === 'string' && saved?.draft) savedDescriptionSearches.set(path, saved);
+      }
+      return;
+    }
+  } catch {
+    // An unreadable record is treated as an empty search history.
+  }
+  clearDescriptionSearches();
+}
 
 function showDescriptionProgress(status) {
   const link = el('#description-index-link');
@@ -52,11 +90,16 @@ function descriptionTimeRemaining(seconds) {
   return `About ${parts.join(' ')} remaining`;
 }
 
+function descriptionSearchAvailable(status) {
+  return Boolean(status?.enabled && (status.finished || status.phase === 'ready'));
+}
+
 function applyDescriptionStatus(next) {
   const previous = descriptionStatus;
   if (previous && next.generation < previous.generation) return;
   descriptionStatus = next;
   descriptionStatusError = undefined;
+  if (!descriptionSearchAvailable(next) && savedDescriptionSearches.size) clearDescriptionSearches();
   showDescriptionProgress(next);
   descriptionStatusEvents.dispatchEvent(new Event('change'));
   if (previous && next.phase === 'ready' && next.finished && next.finished !== previous.finished) {
@@ -66,8 +109,10 @@ function applyDescriptionStatus(next) {
 }
 
 function startDescriptionStatusWatch(signal) {
+  restoreDescriptionSearches();
   signal.addEventListener('abort', () => {
     descriptionStatus = descriptionStatusError = undefined;
+    savedDescriptionSearches.clear();
     showDescriptionProgress();
   }, {once: true});
   watchUpdates(signal, async () => {
@@ -265,27 +310,111 @@ function descriptionResult(item) {
   </article>`;
 }
 
-function mountMediaDescription(path, signal, switchView) {
+function mountMediaDescription(path, signal, switchView, preserveTimelineScroll) {
   const panel = main.querySelector('.description-search');
   if (!panel) return;
   const form = panel.querySelector('.description-query');
   const input = form.elements.query;
   const submit = form.querySelector('[type="submit"]');
   const clear = form.querySelector('[data-description-clear]');
+  const dates = form.querySelector('.description-dates');
   const items = el('#items');
+  let saved = savedDescriptionSearches.get(path) ?? {};
   let activeSearch;
   let searchRequest;
+  let scrollTimer;
+
+  if (saved.draft) {
+    const {query, from, through} = saved.draft;
+    input.value = query;
+    form.elements.from.value = from;
+    form.elements.through.value = through;
+    dates.open = Boolean(from || through);
+  }
+
+  function draftValues() {
+    return {query: input.value, from: form.elements.from.value, through: form.elements.through.value};
+  }
+
+  function rememberSearch() {
+    savedDescriptionSearches.set(path, saved);
+    storeDescriptionSearches();
+  }
+
+  function readingLine() {
+    return mobileLayout.matches ? el('.topbar').getBoundingClientRect().bottom : 0;
+  }
+
+  function resultScrollPosition() {
+    const cards = items.querySelectorAll('.description-result');
+    if (!cards.length) return;
+    const y = Math.max(0, window.scrollY);
+    if (y === 0) return {y};
+    const line = readingLine();
+    for (const card of cards) {
+      const bounds = card.getBoundingClientRect();
+      if (bounds.bottom > line) {
+        return {y, path: card.querySelector('.media-card').dataset.value, offset: bounds.top - line};
+      }
+    }
+    return {y};
+  }
+
+  function saveScrollPosition() {
+    clearTimeout(scrollTimer);
+    scrollTimer = undefined;
+    if (!activeSearch || !session || !items.isConnected) return;
+    const position = resultScrollPosition();
+    const previous = saved.scroll;
+    if (!position || (position.y === previous?.y && position.path === previous.path && position.offset === previous.offset)) return;
+    saved.scroll = position;
+    rememberSearch();
+  }
+
+  function restoreScrollPosition() {
+    const position = saved.scroll;
+    if (!position || !Number.isFinite(position.y)) return;
+    const card = position.path && items.querySelector(`.media-card[data-value="${CSS.escape(position.path)}"]`)?.closest('.description-result');
+    if (card && Number.isFinite(position.offset)) {
+      const {top, height} = card.getBoundingClientRect();
+      const offset = Math.max(position.offset, 1 - height);
+      window.scrollBy({top: top - readingLine() - offset, behavior: 'instant'});
+    } else {
+      window.scrollTo({top: position.y, behavior: 'instant'});
+    }
+  }
+
+  window.addEventListener('scroll', () => {
+    if (activeSearch && scrollTimer === undefined) scrollTimer = setTimeout(saveScrollPosition, 150);
+  }, {passive: true, signal});
+  window.addEventListener('pagehide', saveScrollPosition, {signal});
+  signal.addEventListener('abort', saveScrollPosition, {once: true});
 
   function stopSearch() {
+    if (savedDescriptionSearches.delete(path)) storeDescriptionSearches();
+    saved = {};
+    form.reset();
+    dates.open = false;
     if (!activeSearch) return;
     searchRequest?.abort();
     clear.hidden = true;
-    form.reset();
     activeSearch = undefined;
     items.innerHTML = '<div class="surface load-state" role="status">Loading media timeline…</div>';
     switchView(false)?.catch(error => {
-      if (!signal.aborted) items.innerHTML = failed(error);
+      if (!signal.aborted && !activeSearch) items.innerHTML = failed(error);
     });
+  }
+
+  function renderMatches(matches) {
+    const focused = document.activeElement?.closest('.media-card')?.dataset.value;
+    entries.clear();
+    remember(matches);
+    items.innerHTML = matches.length
+      ? `<div class="description-results"><p class="quiet">${matches.length === 60 ? 'Top 60 matches' : plural(matches.length, 'match')}</p><div class="gallery-grid">${matches.map(descriptionResult).join('')}</div></div>`
+      : empty('search', 'No photo matches', 'Try a shorter or different description.');
+    if (focused) [...items.querySelectorAll('.media-card')].find(card => card.dataset.value === focused)?.focus({preventScroll: true});
+    updateShareSelectionBar();
+    restoreScrollPosition();
   }
 
   async function refresh() {
@@ -300,14 +429,10 @@ function mountMediaDescription(path, signal, switchView) {
         method: 'POST', body: activeSearch, signal: searchSignal,
       });
       if (searchSignal.aborted) return;
-      const focused = document.activeElement?.closest('.media-card')?.dataset.value;
-      entries.clear();
-      remember(matches);
-      items.innerHTML = matches.length
-        ? `<div class="description-results"><p class="quiet">${matches.length === 60 ? 'Top 60 matches' : plural(matches.length, 'match')}</p><div class="gallery-grid">${matches.map(descriptionResult).join('')}</div></div>`
-        : empty('search', 'No photo matches', 'Try a shorter or different description.');
-      if (focused) [...items.querySelectorAll('.media-card')].find(card => card.dataset.value === focused)?.focus({preventScroll: true});
-      updateShareSelectionBar();
+      saved.scroll = resultScrollPosition() ?? saved.scroll;
+      saved.matches = matches;
+      rememberSearch();
+      renderMatches(matches);
     } catch (error) {
       if (!searchSignal.aborted) items.innerHTML = failed(error);
     } finally {
@@ -315,31 +440,43 @@ function mountMediaDescription(path, signal, switchView) {
     }
   }
 
-  form.addEventListener('submit', (event) => {
-    event.preventDefault();
-    const query = input.value.trim();
-    if (!query || panel.hidden || submit.disabled) return;
-    activeSearch = {query, from: form.elements.from.value, through: form.elements.through.value};
+  function showSearch() {
+    activeSearch = saved.criteria;
     clear.hidden = false;
     switchView(true);
+    if (saved.matches) {
+      renderMatches(saved.matches);
+      return;
+    }
     items.innerHTML = '<div class="surface load-state" role="status">Searching photos…</div>';
     refresh();
+  }
+
+  form.addEventListener('input', () => {
+    saved.draft = draftValues();
+    rememberSearch();
+  }, {signal});
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const draft = draftValues();
+    const query = draft.query.trim();
+    if (!query || panel.hidden || submit.disabled) return;
+    saved = {draft, criteria: {...draft, query}};
+    rememberSearch();
+    showSearch();
   }, {signal});
   clear.addEventListener('click', () => {
     stopSearch();
     input.focus();
   }, {signal});
-  function hideSearch() {
-    panel.hidden = true;
-    stopSearch();
+  function displayStatus(status) {
+    if (!status) return;
+    const available = descriptionSearchAvailable(status);
+    if (panel.hidden !== !available) preserveTimelineScroll(() => { panel.hidden = !available; });
+    submit.disabled = !available || status.indexed === 0;
+    if (!available) stopSearch();
+    else if (!activeSearch && saved.criteria) showSearch();
   }
-  watchDescriptionStatus(signal, (status) => {
-    if (status.enabled && (status.phase === 'ready' || (status.phase === 'stopped' && status.finished))) {
-      submit.disabled = status.indexed === 0;
-      panel.hidden = false;
-    } else {
-      hideSearch();
-    }
-  }, hideSearch);
+  watchDescriptionStatus(signal, displayStatus, () => displayStatus(descriptionStatus));
   return {refresh};
 }

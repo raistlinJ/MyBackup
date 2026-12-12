@@ -193,6 +193,8 @@ function showSignin(message) {
   viewRequest?.abort();
   duplicateJobWatch?.abort();
   descriptionIndexWatch?.abort();
+  clearDescriptionSearches();
+  clearMediaTimelinePositions();
   fileSelectionScope = undefined;
   setWorkspaceMenu(false);
   closeActionMenu();
@@ -228,6 +230,7 @@ function showSignin(message) {
 
 function showWorkspace(account) {
   session = account;
+  restoreMediaTimelinePositions(account.accountId);
   el('#signin').hidden = true;
   el('#startup').hidden = true;
   workspace.hidden = false;
@@ -1192,8 +1195,11 @@ function imagePreviewLoading(message) {
 function previewPlayer(item) {
   const unavailable = `<div class="empty">${PREVIEW_UNAVAILABLE}</div>`;
   if (item.kind === 'image') {
+    const heif = isHEIF(item);
     const preview = item.previewable
-      ? `${imagePreviewLoading('Loading preview…')}<img alt="${escape(item.name)}" data-preview hidden>`
+      ? `<img alt="${escape(item.name)}" data-preview hidden>
+        ${heif ? `<img alt="${escape(item.name)}" data-preview-thumbnail hidden>` : ''}
+        ${imagePreviewLoading(heif ? 'Preparing preview…' : 'Loading preview…')}`
       : unavailable;
     return `<div class="image-preview">${preview}</div>`;
   }
@@ -1209,18 +1215,20 @@ function previewPlayer(item) {
 async function loadImagePreview(item) {
   imageViewer.previewRequest?.abort();
   const preview = dialog.querySelector('.image-preview');
-  const image = preview.querySelector('img');
+  const image = preview.querySelector('[data-preview]');
   if (!image) return;
   imageViewer.previewRequest = new AbortController();
   const {signal} = imageViewer.previewRequest;
   const loading = preview.querySelector('[data-preview-loading]');
+  const thumbnail = preview.querySelector('[data-preview-thumbnail]');
   function showLoadedPreview() {
     loading.remove();
+    thumbnail?.remove();
     image.hidden = false;
   }
 
   const src = endpoint('preview', item.path, {v: previewVersion(item)});
-  if (!isHEIF(item)) {
+  if (!thumbnail) {
     signal.addEventListener('abort', () => image.removeAttribute('src'), {once: true});
     image.addEventListener('load', showLoadedPreview, {once: true, signal});
     image.addEventListener('error', () => showPreviewUnavailable(image), {once: true, signal});
@@ -1228,8 +1236,14 @@ async function loadImagePreview(item) {
     return;
   }
 
+  signal.addEventListener('abort', () => thumbnail.removeAttribute('src'), {once: true});
+  thumbnail.addEventListener('load', () => { thumbnail.hidden = false; }, {once: true, signal});
+  thumbnail.addEventListener('error', () => thumbnail.remove(), {once: true, signal});
+  thumbnail.src = endpoint('thumb', item.path, {v: previewVersion(item), cached: '1'});
+
   try {
-    await showPreviewBlob(image, await downloadImagePreview(src, loading, signal), signal);
+    const blob = await downloadImagePreview(src, loading, signal, 'Downloading preview…');
+    await showPreviewBlob(image, blob, signal);
     if (!signal.aborted) showLoadedPreview();
   } catch {
     if (!signal.aborted) showPreviewUnavailable(image);
@@ -2334,12 +2348,13 @@ async function signout() {
 
 const views = {media: mediaView, files: filesView, duplicates: duplicateView, shares: sharesView, trash: trashView, users: usersView, account: accountView};
 
-async function navigate() {
+async function navigate({resetScroll = false} = {}) {
   if (!session) return;
   closeActionMenu();
   closeFileSearch();
   viewRequest?.abort();
   stopImageViewer();
+  if (resetScroll) window.scrollTo(0, 0);
   viewRequest = new AbortController();
   const {signal} = viewRequest;
   const wasTrash = route.name === 'trash';
@@ -2574,8 +2589,7 @@ window.addEventListener('hashchange', () => {
   setWorkspaceMenu(false);
   closeDuplicatePanel();
   if (dialog.open) dialog.close();
-  window.scrollTo(0, 0);
-  navigate();
+  navigate({resetScroll: true});
   if (session) main.focus({preventScroll: true});
 });
 

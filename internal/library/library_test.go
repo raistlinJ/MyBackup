@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"mybackup/internal/mediainfo"
 	"mybackup/internal/storage"
 )
 
@@ -355,8 +356,16 @@ func TestTiledHEIFThumbnailAndPreview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, kind := mediainfo.HEIFPrimaryItem(bytes.NewReader(original), int64(len(original))); kind != "grid" {
+		t.Fatalf("tiled HEIF primary item is %q, want grid", kind)
+	}
 	if err := workspace.Root.WriteFile("files/Camera photo.HEIC", original, 0600); err != nil {
 		t.Fatal(err)
+	}
+	const cachedThumb = "/api/thumb?path=Camera+photo.HEIC&cached=1"
+	miss := request(t, mux, "GET", cachedThumb, "", http.StatusNotFound)
+	if !strings.Contains(miss.Header().Get("Cache-Control"), "no-store") {
+		t.Fatal("the browser must be able to retry after a cached thumbnail becomes available")
 	}
 	for _, test := range []struct {
 		endpoint      string
@@ -377,6 +386,11 @@ func TestTiledHEIFThumbnailAndPreview(t *testing.T) {
 				t.Fatalf("tiled image bounds: %v, want %v", photo.Bounds(), want)
 			}
 		})
+	}
+	cached := request(t, mux, "GET", cachedThumb, "", http.StatusOK)
+	photo, err := jpeg.DecodeConfig(cached.Body)
+	if err != nil || photo.Width != 480 || photo.Height != 360 {
+		t.Fatalf("cached thumbnail: %dx%d, %v", photo.Width, photo.Height, err)
 	}
 }
 

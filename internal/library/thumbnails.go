@@ -30,6 +30,7 @@ import (
 )
 
 const (
+	thumbnailEdge     = 480
 	fullSizeEdge      = 0
 	fullSizeMaxPixels = 60_000_000
 	fullSizeJPEGMax   = 32 << 20
@@ -108,7 +109,7 @@ func (h *handler) thumbnail(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, http.StatusNotFound, "This file has no thumbnail.")
 		return
 	}
-	h.serveJPEG(w, r, file, info, name, 480)
+	h.serveJPEG(w, r, file, info, name, thumbnailEdge)
 }
 
 func (h *handler) serveJPEG(w http.ResponseWriter, r *http.Request, file storage.File, info fs.FileInfo, name string, edge int) {
@@ -128,6 +129,11 @@ func (h *handler) serveJPEG(w http.ResponseWriter, r *http.Request, file storage
 		return cache.get(key, info)
 	}
 	data := lookup()
+	if data == nil && edge == thumbnailEdge && r.URL.Query().Get("cached") == "1" {
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
 	if data == nil {
 		select {
 		case <-r.Context().Done():
@@ -172,21 +178,21 @@ func (h *handler) canRenderImage(media mediaFormat) bool {
 }
 
 func (h *handler) renderJPEG(ctx context.Context, file storage.File, media mediaFormat, edge int, catalog *storage.Catalog) []byte {
-	if !media.isHEIF() && media.kind == "image" && localHandle(file) == nil {
+	if media.isHEIF() {
+		return h.renderHEIFPreview(ctx, file, edge, catalog)
+	}
+	if media.kind == "image" && localHandle(file) == nil {
 		if data := nativeJPEG(file, edge); data != nil {
 			return data
 		}
 	}
 	if h.ffmpeg != "" {
-		if data := h.renderFFmpegJPEG(ctx, file, media, edge, catalog); data != nil {
+		if data := h.renderFFmpegJPEG(ctx, file, "0:v:0", edge, catalog); data != nil {
 			return data
 		}
 	}
 	if ctx.Err() != nil {
 		return nil
-	}
-	if media.isHEIF() {
-		return h.renderHEIFJPEG(ctx, file, edge, catalog)
 	}
 	if media.kind == "image" && localHandle(file) != nil {
 		return nativeJPEG(file, edge)
@@ -194,15 +200,31 @@ func (h *handler) renderJPEG(ctx context.Context, file storage.File, media media
 	return nil
 }
 
-func (h *handler) renderFFmpegJPEG(ctx context.Context, file storage.File, media mediaFormat, edge int, catalog *storage.Catalog) []byte {
+func (h *handler) renderHEIFPreview(ctx context.Context, file storage.File, edge int, catalog *storage.Catalog) []byte {
+	if h.ffmpeg == "" {
+		return h.renderHEIFJPEG(ctx, file, edge, catalog)
+	}
 	stream := "0:v:0"
-	if media.isHEIF() {
-		if info, err := file.Stat(); err == nil {
-			if id := mediainfo.HEIFPrimaryItem(file, info.Size()); id != 0 {
-				stream = "0:i:" + strconv.FormatUint(uint64(id), 10)
+	if info, err := file.Stat(); err == nil {
+		id, kind := mediainfo.HEIFPrimaryItem(file, info.Size())
+		if id != 0 {
+			stream = "0:i:" + strconv.FormatUint(uint64(id), 10)
+		}
+		if kind == "grid" && h.heifConverter != "" {
+			// FFmpeg may expose individual tiles without exposing the assembled primary image.
+			if data := h.renderHEIFJPEG(ctx, file, edge, catalog); data != nil || ctx.Err() != nil {
+				return data
 			}
+			return h.renderFFmpegJPEG(ctx, file, stream, edge, catalog)
 		}
 	}
+	if data := h.renderFFmpegJPEG(ctx, file, stream, edge, catalog); data != nil || ctx.Err() != nil {
+		return data
+	}
+	return h.renderHEIFJPEG(ctx, file, edge, catalog)
+}
+
+func (h *handler) renderFFmpegJPEG(ctx context.Context, file storage.File, stream string, edge int, catalog *storage.Catalog) []byte {
 	if localHandle(file) == nil {
 		// FFmpeg needs seekable input for formats with an index at the end.
 		tmp, err := createPreviewFile(catalog)
@@ -232,8 +254,6 @@ func (h *handler) renderFFmpegJPEG(ctx context.Context, file storage.File, media
 	return nil
 }
 
-// A HEIF primary image can be assembled from a grid of tiles. FFmpeg can
-// expose the tiles as streams without exposing the assembled image as a stream.
 func (h *handler) renderHEIFJPEG(ctx context.Context, file storage.File, edge int, catalog *storage.Catalog) []byte {
 	if h.heifConverter == "" {
 		return nil

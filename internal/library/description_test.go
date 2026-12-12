@@ -17,6 +17,24 @@ import (
 	"mybackup/internal/storage"
 )
 
+func TestDescriptionETA(t *testing.T) {
+	for _, test := range []struct {
+		name                 string
+		elapsed              time.Duration
+		processed, remaining int
+		want                 int64
+	}{
+		{"warming up", 10 * time.Second, 4, 100, 0},
+		{"steady pace", 20 * time.Second, 10, 35, 70},
+		{"rounds up", time.Second, 5, 1, 1},
+		{"finished", 10 * time.Second, 5, 0, 0},
+	} {
+		if got := descriptionETA(test.elapsed, test.processed, test.remaining); got != test.want {
+			t.Errorf("%s: got %d seconds, want %d", test.name, got, test.want)
+		}
+	}
+}
+
 type testDescriptionModel struct{ images int }
 
 func (m *testDescriptionModel) Ready(context.Context) error { return nil }

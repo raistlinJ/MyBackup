@@ -56,6 +56,7 @@ type descriptionStatus struct {
 	Indexed    int    `json:"indexed"`
 	Skipped    int    `json:"skipped"`
 	IndexBytes int64  `json:"indexBytes"`
+	ETASeconds int64  `json:"etaSeconds,omitempty"`
 	Current    string `json:"current,omitempty"`
 	LastSkip   string `json:"lastSkip,omitempty"`
 	Started    string `json:"started,omitempty"`
@@ -290,6 +291,7 @@ func (d *descriptionIndex) indexWorkspace(parent context.Context, h *handler, wo
 			status.Error = setup.Error()
 		}
 	}
+	status.ETASeconds = 0
 	status.Current = ""
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -356,6 +358,8 @@ func (d *descriptionIndex) indexPhotos(ctx context.Context, h *handler, workspac
 		}
 		defer root.Close()
 		status.Phase = "indexing"
+		started := time.Now()
+		alreadyProcessed := status.Indexed + status.Skipped
 		for _, record := range pending {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -379,6 +383,8 @@ func (d *descriptionIndex) indexPhotos(ctx context.Context, h *handler, workspac
 				status.Indexed++
 				status.IndexBytes += int64(len(vector)) * 4
 			}
+			processed := status.Indexed + status.Skipped
+			status.ETASeconds = descriptionETA(time.Since(started), processed-alreadyProcessed, status.Total-processed)
 		}
 	}
 	if status.Indexed+status.Skipped != status.Total {
@@ -393,6 +399,13 @@ func (d *descriptionIndex) indexPhotos(ctx context.Context, h *handler, workspac
 	}
 	status.Phase = "ready"
 	return nil
+}
+
+func descriptionETA(elapsed time.Duration, processed, remaining int) int64 {
+	if processed < 5 || remaining <= 0 {
+		return 0
+	}
+	return int64(math.Ceil(elapsed.Seconds() * float64(remaining) / float64(processed)))
 }
 
 func (d *descriptionIndex) publish(key string, job *descriptionJob, status descriptionStatus) {

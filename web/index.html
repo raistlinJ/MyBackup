@@ -52,6 +52,9 @@
             <button type="button" id="duplicate-job-cancel" class="button secondary small" data-action="cancel-duplicate-job">Cancel move</button>
           </section>
         </div>
+        <a id="description-index-link" href="#account?section=search" class="button secondary small description-index-link" aria-label="Photo indexing progress. Open Search settings" hidden>
+          <span class="job-spinner" aria-hidden="true"></span><span class="description-index-label" aria-hidden="true">Indexing</span><span data-index-percent aria-hidden="true" hidden></span>
+        </a>
         <a id="account-link" href="#account" class="account-link" aria-label="Account settings"><span id="avatar" class="avatar" aria-hidden="true"></span><span id="account-name"></span><span class="account-chevron" data-icon="chevron" aria-hidden="true"></span></a>
         <button type="button" id="start-selection" class="button secondary small mobile-select-start" data-action="start-selection">Select</button>
       </div>

@@ -4,6 +4,87 @@
 
 const descriptionAPI = '/api/media/description';
 const descriptionRunning = new Set(['queued', 'scanning', 'preparing', 'indexing']);
+const descriptionMessages = {
+  queued: 'Indexing queued',
+  scanning: 'Checking your photo library',
+  preparing: 'Preparing the search model',
+  indexing: 'Indexing in the background',
+  ready: 'Index up to date',
+  stopped: 'Indexing stopped',
+  off: 'Indexing has not started',
+  error: 'Indexing interrupted',
+};
+const descriptionStatusEvents = new EventTarget();
+let descriptionStatus;
+let descriptionStatusError;
+
+function showDescriptionProgress(status) {
+  const link = el('#description-index-link');
+  link.hidden = !descriptionRunning.has(status?.phase);
+  if (link.hidden) return;
+  const percent = link.querySelector('[data-index-percent]');
+  const processed = status.indexed + status.skipped;
+  const details = [descriptionMessages[status.phase]];
+  percent.hidden = status.phase !== 'indexing' || status.total <= 0;
+  if (!percent.hidden) {
+    percent.textContent = `${Math.min(100, Math.floor(processed * 100 / status.total))}%`;
+    details[0] = `Indexing photos, ${numberFormat.format(processed)} of ${numberFormat.format(status.total)} processed`;
+  }
+  details.push(...descriptionRemaining(status), 'Open Search settings');
+  link.title = details.join('\n');
+  link.setAttribute('aria-label', details.join('. '));
+}
+
+function descriptionRemaining(status) {
+  if ((status.phase !== 'indexing' && status.phase !== 'preparing') || status.total <= 0) return [];
+  const remaining = Math.max(0, status.total - status.indexed - status.skipped);
+  const count = `${plural(remaining, 'photo')} left`;
+  return remaining ? [count, descriptionTimeRemaining(status.etaSeconds)] : [count];
+}
+
+function descriptionTimeRemaining(seconds) {
+  if (!seconds) return 'Estimating time remaining…';
+  if (seconds < 60) return 'Less than a minute remaining';
+  const minutes = Math.round(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  const extraMinutes = minutes % 60;
+  const parts = [hours && plural(hours, 'hour'), extraMinutes && plural(extraMinutes, 'minute')].filter(Boolean);
+  return `About ${parts.join(' ')} remaining`;
+}
+
+function applyDescriptionStatus(next) {
+  const previous = descriptionStatus;
+  if (previous && next.generation < previous.generation) return;
+  descriptionStatus = next;
+  descriptionStatusError = undefined;
+  showDescriptionProgress(next);
+  descriptionStatusEvents.dispatchEvent(new Event('change'));
+  if (previous && next.phase === 'ready' && next.finished && next.finished !== previous.finished) {
+    const skipped = next.skipped ? `, ${plural(next.skipped, 'photo')} skipped` : '';
+    showToast(`Photo indexing finished. ${plural(next.indexed, 'photo')} indexed${skipped}.`);
+  }
+}
+
+function startDescriptionStatusWatch(signal) {
+  signal.addEventListener('abort', () => {
+    descriptionStatus = descriptionStatusError = undefined;
+    showDescriptionProgress();
+  }, {once: true});
+  watchUpdates(signal, async () => {
+    const previous = descriptionStatus;
+    try {
+      const next = await api(`${descriptionAPI}/status`, {signal: AbortSignal.any([signal, AbortSignal.timeout(10000)])});
+      if (!signal.aborted && (previous === descriptionStatus || next.generation > descriptionStatus.generation)) {
+        applyDescriptionStatus(next);
+      }
+    } catch (error) {
+      if (!signal.aborted && previous === descriptionStatus) {
+        descriptionStatusError = error;
+        descriptionStatusEvents.dispatchEvent(new Event('change'));
+      }
+    }
+  }, true, () => descriptionRunning.has(descriptionStatus?.phase) ? 1500 : 5000);
+}
 
 function descriptionSettingsPanel() {
   return `<section class="surface panel preferences description-settings" aria-labelledby="description-settings-title">
@@ -13,7 +94,8 @@ function descriptionSettingsPanel() {
     </div>
     <div class="description-progress stack" data-description-progress hidden>
       <div data-description-state role="status"></div>
-      <progress aria-label="Photo indexing progress" hidden></progress>
+      <progress aria-label="Photo indexing progress" aria-describedby="description-progress-estimate" hidden></progress>
+      <p id="description-progress-estimate" class="quiet" hidden></p>
       <dl class="description-summary" hidden></dl>
       <p class="quiet break" data-description-detail hidden></p>
     </div>
@@ -41,12 +123,11 @@ function mediaDescriptionSearch() {
 }
 
 async function configureDescriptionSettings(action) {
-  const {signal} = viewRequest;
+  const account = session;
   const confirmation = dialog.querySelector('#confirm-form');
   const result = await changeDescriptionSettings(action);
   if (confirmation && dialog.open && dialog.contains(confirmation)) dialog.close();
-  if (signal.aborted) return;
-  main.dispatchEvent(new CustomEvent('description-settings', {detail: result}));
+  if (session === account) applyDescriptionStatus(result);
 }
 
 function changeDescriptionSettings(action) {
@@ -58,30 +139,12 @@ function changeDescriptionSettings(action) {
 }
 
 function watchDescriptionStatus(signal, onStatus, onError) {
-  let current;
-  let timer;
-
-  function display(next) {
-    if (signal.aborted || (current && next.generation < current.generation)) return;
-    current = next;
-    onStatus(next);
+  function display() {
+    if (descriptionStatusError) onError(descriptionStatusError);
+    else if (descriptionStatus) onStatus(descriptionStatus);
   }
-
-  async function poll() {
-    const previous = current;
-    try {
-      const next = await api(`${descriptionAPI}/status`, {signal});
-      if (previous === current || next.generation > current.generation) display(next);
-    } catch (error) {
-      if (!signal.aborted && previous === current) onError(error);
-    } finally {
-      if (!signal.aborted) timer = setTimeout(poll, descriptionRunning.has(current?.phase) ? 1500 : 5000);
-    }
-  }
-
-  signal.addEventListener('abort', () => clearTimeout(timer), {once: true});
-  poll();
-  return display;
+  descriptionStatusEvents.addEventListener('change', display, {signal});
+  display();
 }
 
 function mountDescriptionSettings(signal) {
@@ -94,6 +157,7 @@ function mountDescriptionSettings(signal) {
   const progress = panel.querySelector('[data-description-progress]');
   const state = panel.querySelector('[data-description-state]');
   const meter = panel.querySelector('progress');
+  const estimate = panel.querySelector('#description-progress-estimate');
   const summary = panel.querySelector('.description-summary');
   const detail = panel.querySelector('[data-description-detail]');
   let status;
@@ -112,19 +176,9 @@ function mountDescriptionSettings(signal) {
     const running = descriptionRunning.has(next.phase);
     const count = `${numberFormat.format(next.indexed)} of ${plural(next.total, 'photo')} indexed`;
     const skipped = next.skipped ? ` · ${numberFormat.format(next.skipped)} skipped` : '';
-    const messages = {
-      queued: 'Indexing queued',
-      scanning: 'Checking your photo library',
-      preparing: 'Preparing the search model',
-      indexing: 'Indexing in the background',
-      ready: 'Index up to date',
-      stopped: 'Indexing stopped',
-      off: 'Indexing has not started',
-      error: 'Indexing interrupted',
-    };
     const label = next.phase === 'stopped' && !completed
-      ? `${messages.stopped} · ${plural(next.indexed, 'photo')} indexed${skipped}`
-      : running || next.phase === 'error' ? `${messages[next.phase]} · ${count}${skipped}` : messages[next.phase];
+      ? `${descriptionMessages.stopped} · ${plural(next.indexed, 'photo')} indexed${skipped}`
+      : running || next.phase === 'error' ? `${descriptionMessages[next.phase]} · ${count}${skipped}` : descriptionMessages[next.phase];
     const html = `${ready ? icon('check') : ''}<strong>${escape(label)}</strong>`;
     if (state.innerHTML !== html) state.innerHTML = html;
     state.classList.toggle('description-ready', ready);
@@ -132,6 +186,9 @@ function mountDescriptionSettings(signal) {
     meter.max = Math.max(1, next.total);
     if (next.phase === 'indexing') meter.value = next.indexed + next.skipped;
     else meter.removeAttribute('value');
+    const remaining = descriptionRemaining(next).join(' · ');
+    if (estimate.textContent !== remaining) estimate.textContent = remaining;
+    estimate.hidden = !remaining;
     summary.hidden = !completed;
     if (completed) {
       const completedAt = new Date(next.finished).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'});
@@ -157,20 +214,23 @@ function mountDescriptionSettings(signal) {
     if (signal.aborted) return;
     progress.hidden = false;
     meter.hidden = true;
+    estimate.hidden = true;
     summary.hidden = true;
     detail.hidden = true;
     state.classList.remove('description-ready');
     state.textContent = error.message;
   }
 
-  const apply = watchDescriptionStatus(signal, display, statusError);
+  watchDescriptionStatus(signal, display, statusError);
   async function save(action) {
+    const account = session;
     saving = true;
     display(status);
     try {
       const next = await changeDescriptionSettings(action);
       saving = false;
-      apply(next);
+      if (session === account) applyDescriptionStatus(next);
+      if (!signal.aborted && status !== next) display(status);
     } catch (error) {
       if (signal.aborted) return;
       saving = false;
@@ -196,7 +256,6 @@ function mountDescriptionSettings(signal) {
   reindex.addEventListener('click', () => {
     confirm('Rebuild index', 'Delete the current description index and start from scratch? Rebuilding can take a long time, and it runs in the background even if you close this page.', 'reindex-description-search', '', true);
   }, {signal});
-  main.addEventListener('description-settings', (event) => apply(event.detail), {signal});
 }
 
 function descriptionResult(item) {

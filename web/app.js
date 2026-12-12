@@ -79,6 +79,7 @@ const trashSelection = new Set();
 let duplicateResults;
 let duplicateJob;
 let duplicateJobWatch;
+let descriptionIndexWatch;
 let duplicatePanelPinned = false;
 let duplicateCancelID;
 let lastScan;
@@ -190,6 +191,7 @@ function showSignin(message) {
   session = undefined;
   viewRequest?.abort();
   duplicateJobWatch?.abort();
+  descriptionIndexWatch?.abort();
   fileSelectionScope = undefined;
   setWorkspaceMenu(false);
   closeActionMenu();
@@ -231,6 +233,9 @@ function showWorkspace(account) {
   el('#users-nav').hidden = !session.admin;
   el('#account-name').textContent = session.username;
   el('#avatar').textContent = session.username.slice(0, 2).toUpperCase();
+  descriptionIndexWatch?.abort();
+  descriptionIndexWatch = new AbortController();
+  startDescriptionStatusWatch(descriptionIndexWatch.signal);
   navigate();
   duplicateJobWatch?.abort();
   duplicateJobWatch = new AbortController();
@@ -393,7 +398,7 @@ function watchChanges(signal, update, active = () => true) {
   });
 }
 
-function watchUpdates(signal, update, immediately = false) {
+function watchUpdates(signal, update, immediately = false, interval = () => CHANGE_POLL_MS) {
   if (signal.aborted) return;
   let timer;
   let busy = false;
@@ -402,7 +407,7 @@ function watchUpdates(signal, update, immediately = false) {
 
   function schedule() {
     clearTimeout(timer);
-    if (canPoll() && !busy) timer = setTimeout(poll, recheck ? 0 : CHANGE_POLL_MS);
+    if (canPoll() && !busy) timer = setTimeout(poll, recheck ? 0 : interval());
   }
 
   async function poll() {
@@ -2176,11 +2181,17 @@ function accountView(signal) {
         <section class="surface panel stack"><h3>SFTP connection</h3>${connectionDetails()}</section>
       </section>
       <section class="settings-section" aria-labelledby="search-settings-title">
-        <h2 id="search-settings-title">Search settings</h2>
+        <h2 id="search-settings-title" tabindex="-1">Search settings</h2>
         ${descriptionSettingsPanel()}
       </section>
     </div>`;
   mountDescriptionSettings(signal);
+}
+
+function focusSearchSettings() {
+  const heading = el('#search-settings-title');
+  heading?.focus({preventScroll: true});
+  heading?.scrollIntoView({block: mobileLayout.matches ? 'start' : 'nearest'});
 }
 
 async function savePassword(form, fields) {
@@ -2237,6 +2248,7 @@ async function navigate() {
   main.setAttribute('aria-busy', 'true');
   try {
     await views[route.name](signal);
+    if (!signal.aborted && route.name === 'account' && route.params.get('section') === 'search') focusSearchSettings();
   } catch (error) {
     if (signal.aborted) return;
     (el('#items') || main).innerHTML = failed(error);
@@ -2443,6 +2455,9 @@ window.addEventListener('hashchange', () => {
 });
 
 workspaceMenu.addEventListener('click', () => setWorkspaceMenu(true));
+el('#description-index-link').addEventListener('click', ({currentTarget}) => {
+  if (location.hash === currentTarget.hash) focusSearchSettings();
+});
 duplicateQueue.addEventListener('pointerenter', (event) => {
   if (event.pointerType === 'mouse') showDuplicatePanel(true);
 });

@@ -55,6 +55,7 @@ const PAGE_SIZE = 60;
 const RECENT_SEARCH_LIMIT = 7;
 const CHANGE_POLL_MS = 2500;
 const DUPLICATE_JOB_URL = '/api/duplicates/trash/job';
+const PREVIEW_UNAVAILABLE = 'Preview unavailable. Download the original to open it on your device.';
 const FILESYSTEM_REFRESH_MS = 30000;
 const dateFormat = new Intl.DateTimeFormat(undefined, {year: 'numeric', month: 'short', day: 'numeric'});
 const shareDateFormat = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle: 'short'});
@@ -527,9 +528,13 @@ function remember(items) {
   for (const item of items) entries.set(item.path, item);
 }
 
+function isHEIF(item) {
+  return /\.hei[cf]$/i.test(item.path);
+}
+
 function previewVersion(item) {
   const version = item.version || item.modified;
-  return /\.hei[cf]$/i.test(item.path) ? `${version || ''}-primary` : version;
+  return isHEIF(item) ? `${version || ''}-primary` : version;
 }
 
 function thumb(item, compact = false) {
@@ -1151,7 +1156,10 @@ function preview(path) {
   const text = item.kind === 'file' && item.previewable;
   const player = text ? '<section class="text-preview" aria-label="Text preview"><p class="subtle" role="status">Loading preview…</p></section>' : `<div class="preview">${previewPlayer(item)}</div>`;
   showDialog(item.name, `${player}${controls}<div class="row spread preview-details">${previewDetails(item)}</div>`, true);
-  if (item.kind === 'image') startImageViewer(item);
+  if (item.kind === 'image') {
+    startImageViewer(item);
+    loadImagePreview(item);
+  }
   if (text) loadTextPreview(item);
 }
 
@@ -1178,12 +1186,70 @@ function previewPlayer(item) {
   const path = item.path;
   const src = escape(endpoint('preview', path, {v: previewVersion(item)}));
   const types = {
-    image: `<img alt="${escape(item.name)}" src="${src}" data-preview>`,
+    image: `<div class="preview-loading" data-preview-loading>
+      <div class="row spread"><span role="status">Loading preview…</span><span data-preview-percent aria-hidden="true" hidden></span></div>
+      <progress aria-label="Image preview progress"></progress>
+    </div><img alt="${escape(item.name)}" data-preview hidden>`,
     video: `<video controls playsinline preload="metadata" src="${src}" data-preview></video>`,
     audio: `<audio controls preload="metadata" src="${src}" data-preview></audio>`,
   };
-  const unavailable = '<div class="empty">Preview unavailable. Download the original to open it on your device.</div>';
-  return item.previewable && types[item.kind] ? types[item.kind] : unavailable;
+  return item.previewable && types[item.kind] ? types[item.kind] : `<div class="empty">${PREVIEW_UNAVAILABLE}</div>`;
+}
+
+function loadImagePreview(item) {
+  imageViewer.previewRequest?.abort();
+  const image = dialog.querySelector('.preview img[data-preview]');
+  if (!image) return;
+  imageViewer.previewRequest = new AbortController();
+  const {signal} = imageViewer.previewRequest;
+  const loading = dialog.querySelector('[data-preview-loading]');
+  image.addEventListener('load', () => {
+    loading.remove();
+    image.hidden = false;
+  }, {once: true, signal});
+
+  const src = endpoint('preview', item.path, {v: previewVersion(item)});
+  if (!isHEIF(item)) {
+    signal.addEventListener('abort', () => image.removeAttribute('src'), {once: true});
+    image.src = src;
+    return;
+  }
+
+  const progress = loading.querySelector('progress');
+  const percent = loading.querySelector('[data-preview-percent]');
+  const request = new XMLHttpRequest();
+  let objectURL;
+  signal.addEventListener('abort', () => {
+    request.abort();
+    if (objectURL) URL.revokeObjectURL(objectURL);
+  }, {once: true});
+  request.addEventListener('progress', (event) => {
+    if (!event.lengthComputable || event.total <= 0) return;
+    progress.max = event.total;
+    progress.value = event.loaded;
+    percent.textContent = `${Math.min(100, Math.floor(event.loaded * 100 / event.total))}%`;
+    percent.hidden = false;
+  }, {signal});
+  request.addEventListener('load', () => {
+    if (request.status < 200 || request.status >= 300 || !request.response?.size) {
+      showPreviewUnavailable(image);
+      return;
+    }
+    objectURL = URL.createObjectURL(request.response);
+    image.src = objectURL;
+  }, {signal});
+  request.addEventListener('error', () => showPreviewUnavailable(image), {signal});
+  request.open('GET', src);
+  request.responseType = 'blob';
+  request.send();
+}
+
+function showPreviewUnavailable(player) {
+  player.parentElement?.querySelector('[data-preview-loading]')?.remove();
+  const message = document.createElement('div');
+  message.className = 'empty';
+  message.textContent = PREVIEW_UNAVAILABLE;
+  player.replaceWith(message);
 }
 
 function previewDetails(item) {
@@ -1223,6 +1289,7 @@ function startImageViewer(item) {
 }
 
 function stopImageViewer() {
+  imageViewer?.previewRequest?.abort();
   imageViewer?.controller.abort();
   imageViewer = undefined;
 }
@@ -1304,6 +1371,7 @@ async function moveImage(direction) {
     const focused = details.contains(document.activeElement) && (document.activeElement.tagName === 'A' ? 'a' : 'button');
     dialog.querySelector('#dialog-title').textContent = item.name;
     dialog.querySelector('.preview').innerHTML = previewPlayer(item);
+    loadImagePreview(item);
     details.innerHTML = previewDetails(item);
     if (focused) details.querySelector(focused).focus({preventScroll: true});
     dialog.querySelector('.image-announcement').textContent = item.name;
@@ -2426,12 +2494,7 @@ document.addEventListener('load', (event) => {
 
 document.addEventListener('error', (event) => {
   if (event.target.matches?.('[data-thumb]')) event.target.classList.add('failed');
-  if (event.target.matches?.('[data-preview]')) {
-    const message = document.createElement('div');
-    message.className = 'empty';
-    message.textContent = 'Preview unavailable. Download the original to open it on your device.';
-    event.target.replaceWith(message);
-  }
+  if (event.target.matches?.('[data-preview]')) showPreviewUnavailable(event.target);
 }, true);
 
 dialog.addEventListener('keydown', (event) => {

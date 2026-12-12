@@ -402,6 +402,9 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
 .dialog-body > .subtle:first-child { margin-bottom: 13px; }
 .dialog-close { flex: none; }
 .preview { background: #182b25; border-radius: 10px; min-height: 72px; display: grid; place-items: center; overflow: hidden; }
+.preview-loading { display: grid; align-content: center; gap: 10px; width: min(100%, 22rem); min-height: clamp(140px, 30dvh, 240px); padding: 20px; color: var(--white); }
+.preview-loading progress { width: 100%; height: 8px; accent-color: #9ad0b3; }
+.preview-loading [data-preview-percent] { font-variant-numeric: tabular-nums; }
 .text-preview { background: var(--canvas); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
 .text-preview pre { max-height: 54dvh; margin: 0; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 .text-preview .quiet { margin-top: 8px; }

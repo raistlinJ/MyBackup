@@ -6,7 +6,6 @@ import (
 	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -29,7 +28,13 @@ const (
 	idBytes         = 16
 	secretBytes     = 32
 	sessionLifetime = time.Hour
+	MaxLinkUses     = 1<<53 - 1 // Largest integer both JSON clients can represent exactly.
 )
+
+type LinkOptions struct {
+	Lifetime time.Duration // Zero leaves the link open until revoked or used up.
+	MaxUses  int64         // Zero allows unlimited claims.
+}
 
 type Share struct {
 	ID               string     `json:"id"`
@@ -41,30 +46,44 @@ type Share struct {
 	Mode             string     `json:"mode"`
 	CreatedAt        time.Time  `json:"createdAt"`
 	ExpiresAt        time.Time  `json:"expiresAt"`
+	NeverExpires     bool       `json:"neverExpires,omitempty"`
+	MaxUses          *int64     `json:"maxUses,omitempty"`
+	Uses             int64      `json:"uses"`
 	ClaimedAt        *time.Time `json:"claimedAt,omitempty"`
 	SessionExpiresAt time.Time  `json:"-"`
 }
 
 type record struct {
 	Share
-	OwnerUsername    string    `json:"ownerUsername"`
-	OwnerID          string    `json:"ownerId"`
-	FolderGeneration uint64    `json:"folderGeneration,omitempty"`
-	LinkDigest       string    `json:"linkDigest,omitempty"`
-	SessionDigest    string    `json:"sessionDigest,omitempty"`
-	SessionExpires   time.Time `json:"sessionExpires,omitempty"`
+	OwnerUsername    string               `json:"ownerUsername"`
+	OwnerID          string               `json:"ownerId"`
+	FolderGeneration uint64               `json:"folderGeneration,omitempty"`
+	LinkDigest       string               `json:"linkDigest,omitempty"`
+	Sessions         map[string]time.Time `json:"sessions,omitempty"`
+	SessionDigest    string               `json:"sessionDigest,omitempty"` // Legacy registry only.
+	SessionExpires   time.Time            `json:"sessionExpires,omitzero"` // Legacy registry only.
 }
 
 func (r record) snapshot() Share {
 	share := r.Share
 	share.Username = r.OwnerUsername
 	share.UserID = r.OwnerID
-	share.SessionExpiresAt = r.SessionExpires
+	if share.ExpiresAt.IsZero() {
+		share.NeverExpires = true
+		// Older clients require a date even for links that have no deadline.
+		share.ExpiresAt = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
+	}
+	limit := *r.MaxUses
+	share.MaxUses = &limit
 	if share.ClaimedAt != nil {
 		claimedAt := *share.ClaimedAt
 		share.ClaimedAt = &claimedAt
 	}
 	return share
+}
+
+func (r record) active(now time.Time) bool {
+	return r.ExpiresAt.IsZero() || now.Before(r.ExpiresAt)
 }
 
 type Store struct {
@@ -100,6 +119,9 @@ func Open(dataDir string) (*Store, error) {
 		}
 		seenLinks := make(map[string]bool)
 		for _, entry := range saved {
+			if !entry.migrateLegacy() {
+				return nil, errors.New("invalid legacy entry in share registry")
+			}
 			if _, exists := records[entry.ID]; exists || !validRecord(entry) || seenLinks[entry.LinkDigest] {
 				return nil, errors.New("invalid entry in share registry")
 			}
@@ -113,22 +135,22 @@ func Open(dataDir string) (*Store, error) {
 	return store, nil
 }
 
-func (s *Store) Create(username, userID, path, kind, mode string, ttl time.Duration) (Share, string, error) {
+func (s *Store) Create(username, userID, path, kind, mode string, options LinkOptions) (Share, string, error) {
 	if kind != "file" && kind != "folder" {
 		return Share{}, "", ErrInvalid
 	}
-	return s.create(username, userID, path, kind, "", mode, ttl)
+	return s.create(username, userID, path, kind, "", mode, options)
 }
 
-func (s *Store) CreateFolderLink(username, userID, folderID, mode string, ttl time.Duration) (Share, string, error) {
+func (s *Store) CreateFolderLink(username, userID, folderID, mode string, options LinkOptions) (Share, string, error) {
 	if !validHex(folderID, idBytes) {
 		return Share{}, "", ErrInvalid
 	}
-	return s.create(username, userID, "", "collection", folderID, mode, ttl)
+	return s.create(username, userID, "", "collection", folderID, mode, options)
 }
 
-func (s *Store) create(username, userID, path, kind, folderID, mode string, ttl time.Duration) (Share, string, error) {
-	if username == "" || userID == "" || !validMode(mode) || ttl <= 0 {
+func (s *Store) create(username, userID, path, kind, folderID, mode string, options LinkOptions) (Share, string, error) {
+	if username == "" || userID == "" || !validMode(mode) || options.Lifetime < 0 || options.MaxUses < 0 || options.MaxUses > MaxLinkUses {
 		return Share{}, "", ErrInvalid
 	}
 	id := randomHex(idBytes)
@@ -144,8 +166,12 @@ func (s *Store) create(username, userID, path, kind, folderID, mode string, ttl 
 		return Share{}, "", errors.New("could not generate a unique share")
 	}
 	now := s.now().UTC()
+	var expires time.Time
+	if options.Lifetime > 0 {
+		expires = now.Add(options.Lifetime)
+	}
 	entry := record{
-		Share:            Share{ID: id, Path: path, Kind: kind, FolderID: folderID, Mode: mode, CreatedAt: now, ExpiresAt: now.Add(ttl)},
+		Share:            Share{ID: id, Path: path, Kind: kind, FolderID: folderID, Mode: mode, CreatedAt: now, ExpiresAt: expires, MaxUses: &options.MaxUses},
 		OwnerUsername:    username,
 		OwnerID:          userID,
 		FolderGeneration: folder.LinkGeneration,
@@ -165,7 +191,7 @@ func (s *Store) List(userID string) []Share {
 	now := s.now()
 	shares := make([]Share, 0)
 	for _, entry := range s.records {
-		if entry.OwnerID == userID && now.Before(entry.ExpiresAt) && s.folderAvailable(entry) {
+		if entry.OwnerID == userID && entry.active(now) && s.folderAvailable(entry) {
 			shares = append(shares, entry.snapshot())
 		}
 	}
@@ -183,7 +209,7 @@ func (s *Store) Revoke(userID, id string) error {
 	defer s.mu.Unlock()
 	entry, exists := s.records[id]
 	now := s.now()
-	if !exists || entry.OwnerID != userID || !now.Before(entry.ExpiresAt) || !s.folderAvailable(entry) {
+	if !exists || entry.OwnerID != userID || !entry.active(now) || !s.folderAvailable(entry) {
 		return ErrUnavailable
 	}
 	updated := s.activeRecords(now)
@@ -201,45 +227,59 @@ func (s *Store) Claim(token string, ownerActive func(Share) bool) (Share, string
 	id, exists := s.links[linkDigest]
 	entry := s.records[id]
 	now := s.now().UTC()
-	if !exists || !now.Before(entry.ExpiresAt) || !s.folderAvailable(entry) || ownerActive != nil && !ownerActive(entry.snapshot()) {
+	if !exists || !entry.active(now) || !s.folderAvailable(entry) || ownerActive != nil && !ownerActive(entry.snapshot()) {
 		return Share{}, "", time.Time{}, ErrUnavailable
 	}
 	secret := randomHex(secretBytes)
 	entry.ClaimedAt = &now
-	entry.LinkDigest = ""
-	entry.SessionDigest = digest(secret)
-	entry.SessionExpires = now.Add(sessionLifetime)
-	if entry.ExpiresAt.Before(entry.SessionExpires) {
-		entry.SessionExpires = entry.ExpiresAt
+	entry.Uses++
+	if *entry.MaxUses > 0 && entry.Uses == *entry.MaxUses {
+		entry.LinkDigest = ""
 	}
+	expires := now.Add(sessionLifetime)
+	if !entry.ExpiresAt.IsZero() && entry.ExpiresAt.Before(expires) {
+		expires = entry.ExpiresAt
+	}
+	sessions := make(map[string]time.Time, len(entry.Sessions)+1)
+	for digest, until := range entry.Sessions {
+		if now.Before(until) {
+			sessions[digest] = until
+		}
+	}
+	sessions[digest(secret)] = expires
+	entry.Sessions = sessions
 	updated := s.activeRecords(now)
 	updated[id] = entry
 	if err := s.save(updated); err != nil {
 		return Share{}, "", time.Time{}, err
 	}
-	return entry.snapshot(), secret, entry.SessionExpires, nil
+	share := entry.snapshot()
+	share.SessionExpiresAt = expires
+	return share, secret, expires, nil
 }
 
 func (s *Store) Session(id, secret string) (Share, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	entry, ok := s.sessionRecord(id, secret)
+	entry, expires, ok := s.sessionRecord(id, secret)
 	if !ok {
 		return Share{}, ErrUnavailable
 	}
-	return entry.snapshot(), nil
+	share := entry.snapshot()
+	share.SessionExpiresAt = expires
+	return share, nil
 }
 
-func (s *Store) sessionRecord(id, secret string) (record, bool) {
+func (s *Store) sessionRecord(id, secret string) (record, time.Time, bool) {
 	if len(id) != hex.EncodedLen(idBytes) || len(secret) != hex.EncodedLen(secretBytes) {
-		return record{}, false
+		return record{}, time.Time{}, false
 	}
-	sessionDigest := digest(secret)
 	entry, exists := s.records[id]
-	if !exists || !s.now().Before(entry.SessionExpires) || !s.folderAvailable(entry) || subtle.ConstantTimeCompare([]byte(entry.SessionDigest), []byte(sessionDigest)) != 1 {
-		return record{}, false
+	expires := entry.Sessions[digest(secret)]
+	if !exists || !s.now().Before(expires) || !s.folderAvailable(entry) {
+		return record{}, time.Time{}, false
 	}
-	return entry, true
+	return entry, expires, true
 }
 
 func (s *Store) folderAvailable(entry record) bool {
@@ -253,7 +293,7 @@ func (s *Store) folderAvailable(entry record) bool {
 func (s *Store) activeRecords(now time.Time) map[string]record {
 	result := make(map[string]record, len(s.records))
 	for id, entry := range s.records {
-		if now.Before(entry.ExpiresAt) && s.folderAvailable(entry) {
+		if entry.active(now) && s.folderAvailable(entry) {
 			result[id] = entry
 		}
 	}
@@ -309,8 +349,30 @@ func writeRegistry(name, tempPattern string, entries any) (bool, error) {
 	return true, dir.Sync()
 }
 
+func (r *record) migrateLegacy() bool {
+	if r.MaxUses != nil {
+		return r.SessionDigest == "" && r.SessionExpires.IsZero()
+	}
+	limit := int64(1)
+	r.MaxUses = &limit
+	if r.ExpiresAt.IsZero() || r.Uses != 0 || len(r.Sessions) != 0 {
+		return false
+	}
+	if r.ClaimedAt == nil {
+		return r.SessionDigest == "" && r.SessionExpires.IsZero()
+	}
+	if !validHex(r.SessionDigest, sha256.Size) || !r.ClaimedAt.Before(r.SessionExpires) {
+		return false
+	}
+	r.Uses = 1
+	r.Sessions = map[string]time.Time{r.SessionDigest: r.SessionExpires}
+	r.SessionDigest = ""
+	r.SessionExpires = time.Time{}
+	return true
+}
+
 func validRecord(entry record) bool {
-	if !validHex(entry.ID, idBytes) || entry.OwnerUsername == "" || entry.OwnerID == "" || !validMode(entry.Mode) || entry.CreatedAt.IsZero() || !entry.CreatedAt.Before(entry.ExpiresAt) {
+	if !validHex(entry.ID, idBytes) || entry.OwnerUsername == "" || entry.OwnerID == "" || !validMode(entry.Mode) || entry.CreatedAt.IsZero() || !entry.active(entry.CreatedAt) {
 		return false
 	}
 	switch entry.Kind {
@@ -325,10 +387,26 @@ func validRecord(entry record) bool {
 	default:
 		return false
 	}
-	if entry.ClaimedAt == nil {
-		return validHex(entry.LinkDigest, sha256.Size) && entry.SessionDigest == "" && entry.SessionExpires.IsZero()
+	limit := *entry.MaxUses
+	if limit < 0 || limit > MaxLinkUses || entry.Uses < 0 || limit > 0 && entry.Uses > limit || int64(len(entry.Sessions)) > entry.Uses {
+		return false
 	}
-	return entry.LinkDigest == "" && validHex(entry.SessionDigest, sha256.Size) && !entry.ClaimedAt.IsZero() && entry.ClaimedAt.Before(entry.SessionExpires) && !entry.SessionExpires.After(entry.ExpiresAt)
+	acceptsClaims := limit == 0 || entry.Uses < limit
+	if acceptsClaims && !validHex(entry.LinkDigest, sha256.Size) || !acceptsClaims && entry.LinkDigest != "" {
+		return false
+	}
+	if entry.Uses == 0 {
+		return entry.ClaimedAt == nil
+	}
+	if entry.ClaimedAt == nil || entry.ClaimedAt.Before(entry.CreatedAt) || !entry.active(*entry.ClaimedAt) {
+		return false
+	}
+	for digest, expires := range entry.Sessions {
+		if !validHex(digest, sha256.Size) || !entry.CreatedAt.Before(expires) || !entry.ExpiresAt.IsZero() && expires.After(entry.ExpiresAt) {
+			return false
+		}
+	}
+	return true
 }
 
 func validMode(mode string) bool {

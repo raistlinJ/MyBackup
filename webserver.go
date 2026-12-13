@@ -331,14 +331,15 @@ func (app *webApp) writeSession(w http.ResponseWriter, r *http.Request, user acc
 		}
 	}
 	writeJSON(w, http.StatusOK, struct {
-		Direct        *directEndpoint `json:"directSFTP,omitempty"`
-		RemoteStorage bool            `json:"remoteStorage,omitempty"`
-		AccountID     string          `json:"accountId"`
-		Username      string          `json:"username"`
-		Admin         bool            `json:"admin"`
-		SSHKeys       []string        `json:"sshKeys"`
-		SFTP          sftpDetails     `json:"sftp"`
-	}{direct, app.users.RemoteStorage(), user.ID, user.Username, user.Admin, user.SSHKeys, details})
+		Direct           *directEndpoint `json:"directSFTP,omitempty"`
+		RemoteStorage    bool            `json:"remoteStorage,omitempty"`
+		AccountID        string          `json:"accountId"`
+		Username         string          `json:"username"`
+		Admin            bool            `json:"admin"`
+		SSHKeys          []string        `json:"sshKeys"`
+		SFTP             sftpDetails     `json:"sftp"`
+		ShareLinkOptions bool            `json:"shareLinkOptions"`
+	}{direct, app.users.RemoteStorage(), user.ID, user.Username, user.Admin, user.SSHKeys, details, true})
 }
 
 func (app *webApp) newSession(w http.ResponseWriter, r *http.Request, user accounts.User) {

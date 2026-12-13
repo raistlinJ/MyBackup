@@ -187,7 +187,7 @@ function listing(share) {
 async function load(focusHeading = false) {
   listingRequest?.abort();
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(shareId)) {
-    unavailable('Open a share link', 'Use the one-time link you received to access shared files.');
+    unavailable('Open a share link', 'Use the link you received to access shared files.');
     return;
   }
   const controller = new AbortController();

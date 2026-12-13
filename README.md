@@ -6,7 +6,7 @@ MyBackup is a self-hosted file vault with a responsive web client and support fo
 - **Files** supports uploads, folder creation, sorting, filename search with optional regex, and multi-select actions for sharing, ZIP downloads, and recoverable deletion.
 - **Media** shows photos and videos by capture month with thumbnails, previews, and a timeline for jumping between months.
 - **Duplicates** finds exact copies by content and lets you choose a keeper before moving extras to Trash.
-- **Shares** offers one-time read-only or read-write links and shared folders that reference items in your vault.
+- **Shares** offers read-only or read-write links and shared folders that reference items in your vault.
 
 ## Get the source
 
@@ -258,11 +258,11 @@ If the browser detects SFTP changes while you review results, it prompts you to 
 
 **Select extra copies** can queue a large move. MyBackup verifies the file contents and starts with the first verified copy, then moves the rest in small batches. Hover over or tap **Working** in the top bar to see verification and move progress. Choose **Cancel move** to stop remaining work. Files already moved stay in Trash and can be restored. You can close the browser once the move is queued. Return to **Duplicates** to see the outcome. The queue lives in server memory. After a restart, scan again to pick up the remaining copies. For errors involving host imports, see [Repair permissions on host-mounted data](#repair-permissions-on-host-mounted-data).
 
-## Share a file or folder once
+## Share a file or folder
 
-In **Files**, use the Share action on a file or folder. Choose **Read-only** for browsing and downloading, or **Read & write** to also allow uploads to a shared folder and explicit replacement of shared files. Set the link lifetime and copy the generated link when you create it.
+In **Files**, use the Share action on a file or folder. Choose **Read-only** for browsing and downloading, or **Read & write** to also allow uploads to a shared folder and explicit replacement of shared files. Set a maximum number of uses or choose **Public (unlimited)** to let anyone with the link open it. Choose an expiration or **Never expires**, then copy the link.
 
-The recipient opens the link and selects **Open share**. This redeems it once and grants that browser access for up to one hour, bounded by the link's expiry. They can refresh the guest page during that session. Use **Shares** to see which links were opened and revoke access.
+The recipient opens the link and selects **Open share**. This counts as one use and grants that browser access for up to one hour, bounded by the link's expiry. They can refresh the guest page during that session. Use **Shares** to track uses and revoke access.
 
 On a shared-folder link, select files and folders individually or use **Select all** in the current folder. Choose **Download selected** to save them together as a ZIP with their folder structure.
 
@@ -274,9 +274,9 @@ Select the items you want to share and choose **Share selected** in **Files** or
 
 In **Media**, check the box beside a month to select that month’s items of the current media type. On desktop, drag a box around thumbnails to select a group. On phones, tap **Select** and start dragging sideways across thumbnails to draw the box. A vertical swipe scrolls the gallery.
 
-Use **Shares** to find your shared folders, upload files or folders to them, and create additional one-time links for the same collection. A **Read-only** link lets recipients browse and download. A **Read & write** link also lets them add files and folders.
+Use **Shares** to find your shared folders, upload files or folders to them, and create additional links for the same collection. A **Read-only** link lets recipients browse and download. A **Read & write** link also lets them add files and folders.
 
-On mobile, swipe a shared folder or one-time link left to create a link for that item. Swipe right to confirm removing the shared folder or revoking the link.
+On mobile, swipe a shared folder or link left to create a link for that item. Swipe right to confirm removing the shared folder or revoking the link.
 
 Each shared folder has one upload directory at `Shared uploads/<folder-name>--<folder-id>/` in the owner's vault. Owner and guest uploads go there, preserving any nested folder structure. To find the stored path of an upload, open **Shares** and expand **View items**. Earlier uploads can also be found there at their recorded paths.
 

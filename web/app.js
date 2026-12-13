@@ -1505,11 +1505,13 @@ async function saveSharedFolder(fields, form) {
 function createShareForm(path, folder) {
   const target = folder ? `data-folder-id="${escape(folder.id)}"` : `data-path="${escape(path)}"`;
   const permission = folder ? 'uploads to this shared folder' : 'uploads and file replacement';
-  showDialog('Create one-time share', `<form id="share-form" class="stack" ${target}>
-    <p class="subtle break">Share <strong>${escape(folder?.name ?? (path || 'All files'))}</strong>. The first person to open the link can use it for up to one hour.</p>
+  showDialog('Create share link', `<form id="share-form" class="stack" ${target}>
+    <p class="subtle break">Share <strong>${escape(folder?.name ?? (path || 'All files'))}</strong>. Each use grants access for up to one hour.</p>
     <label>Access<select name="mode"><option value="read">Read-only</option><option value="write">Read &amp; write</option></select></label>
     <p class="quiet">Read-only allows downloads. Read &amp; write also allows ${permission}.</p>
-    <label>Link expires after<select name="expiresInHours"><option value="1">1 hour</option><option value="24" selected>24 hours</option><option value="168">7 days</option></select></label>
+    <label>Link uses<select name="useMode"><option value="limited">Limited</option><option value="public">Public (unlimited)</option></select></label>
+    <label>Maximum uses<input name="maxUses" type="number" min="1" max="${Number.MAX_SAFE_INTEGER}" step="1" value="1" required></label>
+    <label>Link expires after<select name="expiresInHours"><option value="1">1 hour</option><option value="24" selected>24 hours</option><option value="168">7 days</option><option value="never">Never expires</option></select></label>
     <p class="form-error" role="alert" hidden></p>
     <div class="row end">${button('Cancel', 'close', {appearance: 'plain'})}<button type="submit" class="button primary">Create link</button></div>
   </form>`);
@@ -1517,17 +1519,20 @@ function createShareForm(path, folder) {
 
 async function createShare(fields, form) {
   const {folderId, path} = form.dataset;
+  const lifetime = fields.get('expiresInHours');
   const record = await api('/api/shares', {method: 'POST', body: {
     ...(folderId ? {folderId} : {path}),
     mode: fields.get('mode'),
-    expiresInHours: Number(fields.get('expiresInHours')),
+    maxUses: fields.get('useMode') === 'public' ? 0 : Number(fields.get('maxUses')),
+    ...(lifetime === 'never' ? {neverExpires: true} : {expiresInHours: Number(lifetime)}),
   }});
   if (!form.isConnected || !dialog.open) return;
   if (route.name === 'shares') await navigate();
   if (!form.isConnected || !dialog.open) return;
   const url = new URL(record.url, location.origin);
-  showDialog('Share link ready', `<div class="stack"><p class="subtle">Copy this link before closing. It expires ${escape(shareDateFormat.format(new Date(record.expiresAt)))}.</p>
-    <label>One-time link<input id="share-url" type="text" value="${escape(url.href)}" readonly spellcheck="false"></label>
+  const expires = record.neverExpires ? 'This link never expires.' : `It expires ${shareDateFormat.format(new Date(record.expiresAt))}.`;
+  showDialog('Share link ready', `<div class="stack"><p class="subtle">Copy this link before closing. ${escape(expires)}</p>
+    <label>Share link<input id="share-url" type="text" value="${escape(url.href)}" readonly spellcheck="false"></label>
     <p id="share-copy-status" class="quiet" role="status"></p>
     <div class="row end">${button('Done', 'close', {appearance: 'plain'})}${button('Copy link', 'copy-share', {appearance: 'primary', glyph: 'link'})}</div>
   </div>`);
@@ -1549,7 +1554,9 @@ async function copyShare() {
 
 function shareStatus(share) {
   const now = Date.now();
-  if (new Date(share.expiresAt).getTime() <= now) return 'Expired';
+  if (!share.neverExpires && new Date(share.expiresAt).getTime() <= now) return 'Expired';
+  if (share.maxUses === 0) return 'Public';
+  if (share.maxUses != null) return `${numberFormat.format(share.uses)} of ${numberFormat.format(share.maxUses)} used`;
   if (!share.claimedAt) return 'Unopened';
   return new Date(share.claimedAt).getTime() + 3600000 <= now ? 'Session ended' : 'Redeemed';
 }
@@ -1558,7 +1565,7 @@ async function sharesView(signal) {
   const create = button('New shared folder', 'new-shared-folder', {appearance: 'primary', glyph: 'plus'});
   const refresh = button('Refresh', 'refresh', {glyph: 'refresh'});
   const removedOpen = el('#removed-shared-folders')?.open;
-  main.innerHTML = `${header('Shares', 'Manage shared folders and one-time links.', `${create}${refresh}`)}<div id="items">${loading()}</div>`;
+  main.innerHTML = `${header('Shares', 'Manage shared folders and share links.', `${create}${refresh}`)}<div id="items">${loading()}</div>`;
   const [linkResult, folderResult] = await Promise.all([api('/api/shares', {signal}), api('/api/shared-folders', {signal})]);
   if (signal.aborted) return;
   const folders = folderResult.folders || [];
@@ -1573,7 +1580,7 @@ async function sharesView(signal) {
       ${folders.length ? folders.map(sharedFolderCard).join('') : '<p class="subtle">Select items in Files or Media to share them together.</p>'}
       ${removed.length ? removedSharedFolders(removed, removedOpen) : ''}
     </section>
-    <section class="stack" aria-labelledby="share-links-title"><h2 id="share-links-title">One-time links</h2>
+    <section class="stack" aria-labelledby="share-links-title"><h2 id="share-links-title">Share links</h2>
       ${records.length ? shareLinkTable(records) : '<p class="subtle">No share links yet.</p>'}
     </section>
   </div>`;
@@ -1632,14 +1639,14 @@ function recordField(label, value, className = '') {
 }
 
 function shareLinkTable(records) {
-  return `<div class="surface table-panel"><table class="data-table record-table one-time-links" role="table" aria-label="One-time share links">
+  return `<div class="surface table-panel"><table class="data-table record-table share-links" role="table" aria-label="Share links">
     <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Shared item</th><th role="columnheader" scope="col">Status</th><th role="columnheader" scope="col" class="optional-cell">Link expires</th><th role="columnheader" scope="col" class="actions">Actions</th></tr></thead>
     <tbody role="rowgroup">${records.map((share) => {
       const status = shareStatus(share);
       const finished = status === 'Expired' || status === 'Session ended';
       return `<tr role="row" data-swipe-item data-share-id="${escape(share.id)}"><td role="cell" data-swipe-content><strong class="break">${escape(shareLabel(share))}</strong><span class="path-label">${share.mode === 'write' ? 'Read &amp; write' : 'Read-only'}</span></td>
         ${recordField('Status', `<span class="pill${finished ? ' disabled' : ''}">${status}</span>`)}
-        ${recordField('Link expires', escape(shareDateFormat.format(new Date(share.expiresAt))), 'optional-cell nowrap')}
+        ${recordField('Link expires', share.neverExpires ? 'Never expires' : escape(shareDateFormat.format(new Date(share.expiresAt))), 'optional-cell nowrap')}
         <td role="cell" class="actions"><div class="row" data-swipe-content>
           ${button('New link', 'new-link-from-share', {value: share.id, appearance: 'secondary small'})}
           ${button('Revoke', 'revoke-share', {value: share.id, appearance: 'danger-text small'})}
@@ -2525,6 +2532,11 @@ document.addEventListener('change', (event) => {
   const input = event.target;
   if (input.matches('#scan-form select[name="scope"]')) updateScope();
   if (input.matches('#shared-folder-form select[name="folderId"]')) selectSharedFolder(input);
+  if (input.matches('#share-form select[name="useMode"]')) {
+    const maximum = input.form.elements.maxUses;
+    maximum.disabled = input.value === 'public';
+    maximum.closest('label').hidden = maximum.disabled;
+  }
   if (input.matches('#file-sort, #trash-sort') && !mobileLayout.matches) {
     const [field, order] = input.value.split(':');
     setListingSort(field, order, `#${input.id}`).catch((error) => showToast(error.message));

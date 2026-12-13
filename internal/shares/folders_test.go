@@ -117,14 +117,14 @@ func TestSharedFolderReferencesAndLinksSurviveRestart(t *testing.T) {
 	if _, err := store.AddFolderItems("other-id", folder.ID, references[:1]); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("another user added a reference: %v", err)
 	}
-	if _, _, err := store.CreateFolderLink("other", "other-id", folder.ID, "read", time.Hour); !errors.Is(err, ErrUnavailable) {
+	if _, _, err := store.CreateFolderLink("other", "other-id", folder.ID, "read", LinkOptions{Lifetime: time.Hour, MaxUses: 1}); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("another user created a link: %v", err)
 	}
 	if _, err := store.AddFolderItems(owner, folder.ID, []Reference{{Path: "Camera/../notes.txt", Kind: "file"}}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("invalid path accepted: %v", err)
 	}
 
-	link, token, err := store.CreateFolderLink("owner", owner, folder.ID, "write", 2*time.Hour)
+	link, token, err := store.CreateFolderLink("owner", owner, folder.ID, "write", LinkOptions{Lifetime: 2 * time.Hour, MaxUses: 1})
 	if err != nil || link.Kind != "collection" || link.FolderID != folder.ID || link.Path != "" {
 		t.Fatalf("unexpected shared folder link: %+v, %v", link, err)
 	}
@@ -193,7 +193,7 @@ func TestSharedFolderAppendWriteFailure(t *testing.T) {
 	if err != nil || folder.Items == nil || len(folder.Items) != 0 {
 		t.Fatalf("could not create an empty shared folder: %+v, %v", folder, err)
 	}
-	_, token, err := store.CreateFolderLink("owner", "owner-id", folder.ID, "read", time.Hour)
+	_, token, err := store.CreateFolderLink("owner", "owner-id", folder.ID, "read", LinkOptions{Lifetime: time.Hour, MaxUses: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,7 @@ func TestSharedFolderPermanentRemovalRevokesLinks(t *testing.T) {
 	}
 	newLink := func(folderID, mode string) (Share, string) {
 		t.Helper()
-		link, token, err := store.CreateFolderLink("owner", owner, folderID, mode, time.Hour)
+		link, token, err := store.CreateFolderLink("owner", owner, folderID, mode, LinkOptions{Lifetime: time.Hour, MaxUses: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -274,7 +274,7 @@ func TestSharedFolderPermanentRemovalRevokesLinks(t *testing.T) {
 	readonlySecret := claim(readonlyToken)
 	unrelated, unrelatedToken := newLink(other.ID, "read")
 	unrelatedSecret := claim(unrelatedToken)
-	direct, directToken, err := store.Create("owner", owner, references[0].Path, "file", "read", time.Hour)
+	direct, directToken, err := store.Create("owner", owner, references[0].Path, "file", "read", LinkOptions{Lifetime: time.Hour, MaxUses: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +304,7 @@ func TestSharedFolderPermanentRemovalRevokesLinks(t *testing.T) {
 	if _, err := store.AddFolderItems(owner, folder.ID, references); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("owner appended items while the folder was removed: %v", err)
 	}
-	if _, _, err := store.CreateFolderLink("owner", owner, folder.ID, "read", time.Hour); !errors.Is(err, ErrUnavailable) {
+	if _, _, err := store.CreateFolderLink("owner", owner, folder.ID, "read", LinkOptions{Lifetime: time.Hour, MaxUses: 1}); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("owner created link to removed folder: %v", err)
 	}
 
@@ -382,11 +382,11 @@ func TestLegacyArchivedFolderRestoreAndDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, token, err := store.CreateFolderLink("owner", owner, archived.ID, "read", time.Hour)
+	_, token, err := store.CreateFolderLink("owner", owner, archived.ID, "read", LinkOptions{Lifetime: time.Hour, MaxUses: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacyLink, _, err := store.CreateFolderLink("owner", owner, archivedToDelete.ID, "read", time.Hour)
+	legacyLink, _, err := store.CreateFolderLink("owner", owner, archivedToDelete.ID, "read", LinkOptions{Lifetime: time.Hour, MaxUses: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -445,7 +445,7 @@ func TestSharedFolderRemovalRevokesLinksWhenCleanupFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	link, token, err := store.CreateFolderLink("owner", owner, folder.ID, "write", time.Hour)
+	link, token, err := store.CreateFolderLink("owner", owner, folder.ID, "write", LinkOptions{Lifetime: time.Hour, MaxUses: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -479,7 +479,7 @@ func TestSharedFolderRemovalRevokesLinksWhenCleanupFails(t *testing.T) {
 	if _, err := store.Session(link.ID, secret); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("stale session record was usable after restart: %v", err)
 	}
-	if _, _, err := store.Create("owner", owner, "private.txt", "file", "read", time.Hour); err != nil {
+	if _, _, err := store.Create("owner", owner, "private.txt", "file", "read", LinkOptions{Lifetime: time.Hour, MaxUses: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if _, exists := store.records[link.ID]; exists {

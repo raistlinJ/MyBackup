@@ -160,6 +160,28 @@ func TestPublicShares(t *testing.T) {
 	call(ownerClient, "DELETE", "/api/shares/"+readID, "", "", 204)
 	call(guest, "GET", readPath, "", "", 404)
 	call(guest, "POST", readPath+"/archive", fileSelection, "", 404)
+	t.Run("use limit and no expiration", func(t *testing.T) {
+		var link struct {
+			ID, URL      string
+			MaxUses      int
+			NeverExpires bool
+		}
+		body := call(ownerClient, "POST", "/api/shares", `{"path":"Shared","mode":"read","maxUses":2,"neverExpires":true}`, "", 201)
+		if err := json.Unmarshal(body, &link); err != nil || link.MaxUses != 2 || !link.NeverExpires {
+			t.Fatalf("unexpected link settings: %+v, %v", link, err)
+		}
+		claimBody := claim(strings.TrimPrefix(link.URL, "/share#"))
+		call(guest, "POST", "/api/public/shares/claim", claimBody, "", 200)
+		call(otherGuest, "POST", "/api/public/shares/claim", claimBody, "", 200)
+		call(newClient(), "POST", "/api/public/shares/claim", claimBody, "", 404)
+		for _, browser := range []*http.Client{guest, otherGuest} {
+			call(browser, "GET", "/api/public/shares/"+link.ID, "", "", 200)
+		}
+		call(ownerClient, "DELETE", "/api/shares/"+link.ID, "", "", 204)
+		call(guest, "GET", "/api/public/shares/"+link.ID, "", "", 404)
+		call(ownerClient, "POST", "/api/shares", `{"path":"Shared","mode":"read","maxUses":-1}`, "", 400)
+		call(ownerClient, "POST", "/api/shares", `{"path":"Shared","mode":"read","neverExpires":true,"expiresInHours":1}`, "", 400)
+	})
 
 	testSharedFolderRoutes(t, vault, ownerClient, member, guest, otherGuest, call)
 	testRemoveSharedFolderRoutes(t, vault, ownerClient, member, guest, otherGuest, call)

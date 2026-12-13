@@ -565,10 +565,10 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
   }
   .row-swipe-reveal { inset-inline-end: 0; clip-path: inset(0 0 0 calc(88px + var(--row-swipe-offset, 0px))); background: var(--green); color: var(--white); }
   .row-swipe-remove { inset-inline-start: 0; clip-path: inset(0 calc(88px - var(--row-swipe-offset, 0px)) 0 0); background: var(--danger); color: var(--white); pointer-events: none; }
-  :is(.one-time-links, .trash-table) th.actions, :is(.one-time-links, .trash-table) .actions > .row { display: none; }
-  :is(.one-time-links, .trash-table) td.actions { position: absolute; inset: 0; pointer-events: none; }
+  :is(.share-links, .trash-table) th.actions, :is(.share-links, .trash-table) .actions > .row { display: none; }
+  :is(.share-links, .trash-table) td.actions { position: absolute; inset: 0; pointer-events: none; }
   .trash-table td.actions { grid-area: auto; }
-  :is(.one-time-links, .trash-table) .row-swipe-reveal { pointer-events: auto; }
+  :is(.share-links, .trash-table) .row-swipe-reveal { pointer-events: auto; }
   .shared-folder [data-swipe-content] :is([data-action="share-folder-link"], [data-action="remove-shared-folder"]) { display: none; }
   .workspace > .sidebar { display: none; }
   .workspace-drawer {

@@ -200,7 +200,7 @@ func (s *Store) RemoveFolderItem(userID, id, name string) (Folder, error) {
 func (s *Store) AddFolderItemsFromLink(id, secret string, items []Reference) (Folder, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	entry, ok := s.sessionRecord(id, secret)
+	entry, _, ok := s.sessionRecord(id, secret)
 	if !ok || entry.Kind != "collection" || entry.Mode != "write" {
 		return Folder{}, ErrUnavailable
 	}

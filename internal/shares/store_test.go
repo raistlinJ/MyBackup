@@ -18,7 +18,7 @@ func TestOneTimeClaimSurvivesRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	share, token, err := store.Create("alex", "alex-id", "Photos", "folder", "write", 24*time.Hour)
+	share, token, err := store.Create("alex", "alex-id", "Photos", "folder", "write", LinkOptions{Lifetime: 24 * time.Hour, MaxUses: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestShareExpiryAndClaimWriteFailure(t *testing.T) {
 	}
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	store.now = func() time.Time { return now }
-	share, token, err := store.Create("alex", "alex-id", "report.txt", "file", "read", 10*time.Minute)
+	share, token, err := store.Create("alex", "alex-id", "report.txt", "file", "read", LinkOptions{Lifetime: 10 * time.Minute, MaxUses: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,5 +144,104 @@ func TestShareExpiryAndClaimWriteFailure(t *testing.T) {
 	}
 	if len(store.List("alex-id")) != 0 {
 		t.Fatal("expired link still listed")
+	}
+}
+
+func TestLimitedAndPublicShareClaims(t *testing.T) {
+	directory := t.TempDir()
+	store, err := Open(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	store.now = func() time.Time { return now }
+	share, token, err := store.Create("alex", "alex-id", "Photos", "folder", "read", LinkOptions{Lifetime: 24 * time.Hour, MaxUses: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, first, firstUntil, err := store.Claim(token, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(30 * time.Minute)
+	store, err = Open(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.now = func() time.Time { return now }
+	secondShare, second, secondUntil, err := store.Claim(token, nil)
+	if err != nil || secondShare.Uses != 2 || *secondShare.MaxUses != 2 {
+		t.Fatalf("second claim did not exhaust the link: %+v, %v", secondShare, err)
+	}
+	if _, _, _, err := store.Claim(token, nil); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("third claim unexpectedly succeeded: %v", err)
+	}
+	store, err = Open(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.now = func() time.Time { return now }
+	if session, err := store.Session(share.ID, first); err != nil || !session.SessionExpiresAt.Equal(firstUntil) {
+		t.Fatalf("second claim replaced the first session: %+v, %v", session, err)
+	}
+	now = firstUntil
+	if _, err := store.Session(share.ID, first); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("first session did not expire: %v", err)
+	}
+	if session, err := store.Session(share.ID, second); err != nil || !session.SessionExpiresAt.Equal(secondUntil) {
+		t.Fatalf("second session ended with the first: %+v, %v", session, err)
+	}
+	public, publicToken, err := store.Create("alex", "alex-id", "Photos", "folder", "read", LinkOptions{})
+	if err != nil || !public.NeverExpires || *public.MaxUses != 0 {
+		t.Fatalf("invalid public link: %+v, %v", public, err)
+	}
+	_, publicSecret, _, err := store.Claim(publicToken, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(365 * 24 * time.Hour)
+	if _, err := store.Session(public.ID, publicSecret); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("never-expiring links should still issue timed sessions: %v", err)
+	}
+	_, publicSecret, _, err = store.Claim(publicToken, nil)
+	if err != nil {
+		t.Fatalf("public link did not remain claimable: %v", err)
+	}
+	if err := store.Revoke("alex-id", public.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Session(public.ID, publicSecret); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("revoked public link still grants access: %v", err)
+	}
+}
+
+func TestLegacyClaimedLinkKeepsItsSession(t *testing.T) {
+	directory := t.TempDir()
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	id := strings.Repeat("1", idBytes*2)
+	secret := strings.Repeat("2", secretBytes*2)
+	legacy, err := json.Marshal([]map[string]any{{
+		"id": id, "ownerUsername": "alex", "ownerId": "alex-id", "path": "Photos", "kind": "folder", "mode": "read",
+		"createdAt": now.Add(-time.Hour), "expiresAt": now.Add(time.Hour), "claimedAt": now.Add(-time.Minute),
+		"sessionDigest": digest(secret), "sessionExpires": now.Add(59 * time.Minute),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(store.path, legacy, 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, err = Open(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.now = func() time.Time { return now }
+	link, err := store.Session(id, secret)
+	if err != nil || link.Uses != 1 || *link.MaxUses != 1 {
+		t.Fatalf("legacy session was not migrated: %+v, %v", link, err)
 	}
 }

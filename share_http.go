@@ -42,29 +42,46 @@ func (app *webApp) createShare(w http.ResponseWriter, r *http.Request) {
 		FolderID       string `json:"folderId"`
 		Mode           string `json:"mode"`
 		ExpiresInHours int    `json:"expiresInHours"`
+		NeverExpires   bool   `json:"neverExpires"`
+		MaxUses        *int64 `json:"maxUses"`
 	}
 	if !readJSON(w, r, &input) {
 		return
 	}
-	if input.ExpiresInHours == 0 {
-		input.ExpiresInHours = 24
+	options := shares.LinkOptions{MaxUses: 1}
+	if input.NeverExpires {
+		if input.ExpiresInHours != 0 {
+			writeError(w, http.StatusBadRequest, "choose one expiration setting for this link")
+			return
+		}
+	} else {
+		if input.ExpiresInHours == 0 {
+			input.ExpiresInHours = 24
+		}
+		if input.ExpiresInHours < 1 || input.ExpiresInHours > 168 {
+			writeError(w, http.StatusBadRequest, "choose a lifetime between one hour and seven days, or Never expires")
+			return
+		}
+		options.Lifetime = time.Duration(input.ExpiresInHours) * time.Hour
 	}
-	if input.ExpiresInHours < 1 || input.ExpiresInHours > 168 {
-		writeError(w, http.StatusBadRequest, "choose a link lifetime between one hour and seven days")
-		return
+	if input.MaxUses != nil {
+		if *input.MaxUses < 0 || *input.MaxUses > shares.MaxLinkUses {
+			writeError(w, http.StatusBadRequest, "choose a valid number of uses or Public")
+			return
+		}
+		options.MaxUses = *input.MaxUses
 	}
 	if input.Mode != "read" && input.Mode != "write" {
 		writeError(w, http.StatusBadRequest, "choose read-only or read and write")
 		return
 	}
 	user := currentUser(r)
-	ttl := time.Duration(input.ExpiresInHours) * time.Hour
 	if input.FolderID != "" {
 		if input.Path != "" {
 			writeError(w, http.StatusBadRequest, "choose a shared folder or an individual vault path")
 			return
 		}
-		share, token, err := app.shares.CreateFolderLink(user.Username, user.ID, input.FolderID, input.Mode, ttl)
+		share, token, err := app.shares.CreateFolderLink(user.Username, user.ID, input.FolderID, input.Mode, options)
 		if err != nil {
 			sharedFolderError(w, err)
 			return
@@ -82,7 +99,7 @@ func (app *webApp) createShare(w http.ResponseWriter, r *http.Request) {
 		shareError(w, err)
 		return
 	}
-	share, token, err := app.shares.Create(user.Username, user.ID, input.Path, kind, input.Mode, ttl)
+	share, token, err := app.shares.Create(user.Username, user.ID, input.Path, kind, input.Mode, options)
 	if err != nil {
 		shareError(w, err)
 		return
@@ -248,7 +265,7 @@ func (app *webApp) uploadShare(w http.ResponseWriter, r *http.Request) {
 func shareError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, shares.ErrUnavailable):
-		writeError(w, http.StatusNotFound, "this share is unavailable, expired, or has already been opened")
+		writeError(w, http.StatusNotFound, "this share is unavailable, expired, or has reached its use limit")
 	case errors.Is(err, shares.ErrInvalid), errors.Is(err, library.ErrInvalidSharePath), errors.Is(err, fs.ErrInvalid):
 		writeError(w, http.StatusBadRequest, "select a valid file or folder to share")
 	case errors.Is(err, fs.ErrNotExist):

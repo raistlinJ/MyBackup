@@ -1537,8 +1537,10 @@ function editShareLink(id) {
   const share = shares.get(id);
   if (!share) return;
   const expiry = share.neverExpires ? 'Never expires' : `Expires ${shareDateFormat.format(new Date(share.expiresAt))}`;
+  const created = shareDateFormat.format(new Date(share.createdAt));
   showDialog('Edit share link', `<form id="edit-share-form" class="stack" data-link-settings data-share-id="${escape(id)}" data-max-uses="${share.maxUses ?? 1}">
     <div><strong class="break">${escape(shareLabel(share))}</strong>
+      <p class="subtle">Created ${escape(created)}</p>
       <p class="subtle">${escape(expiry)} · ${escape(plural(share.uses, 'use'))} so far</p></div>
     ${shareLinkFields(share)}
     <p class="quiet">A new duration starts when you save. Previous uses count toward the new limit.</p>
@@ -1674,12 +1676,13 @@ function recordField(label, value, className = '') {
 
 function shareLinkTable(records) {
   return `<div class="surface table-panel"><table class="data-table record-table share-links" role="table" aria-label="Share links">
-    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Shared item</th><th role="columnheader" scope="col">Status</th><th role="columnheader" scope="col" class="optional-cell">Link expires</th><th role="columnheader" scope="col" class="actions">Actions</th></tr></thead>
+    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Shared item</th><th role="columnheader" scope="col">Status</th><th role="columnheader" scope="col" class="optional-cell">Created</th><th role="columnheader" scope="col" class="optional-cell">Link expires</th><th role="columnheader" scope="col" class="actions">Actions</th></tr></thead>
     <tbody role="rowgroup">${records.map((share) => {
       const status = shareStatus(share);
       const finished = status === 'Expired' || status === 'Session ended' || (share.maxUses > 0 && share.uses >= share.maxUses);
       return `<tr role="row" data-swipe-item data-share-id="${escape(share.id)}"><td role="cell" data-swipe-content><strong class="break">${escape(shareLabel(share))}</strong><span class="path-label">${share.mode === 'write' ? 'Read &amp; write' : 'Read-only'}</span></td>
         ${recordField('Status', `<span class="pill${finished ? ' disabled' : ''}">${status}</span>`)}
+        ${recordField('Created', escape(shareDateFormat.format(new Date(share.createdAt))), 'optional-cell nowrap')}
         ${recordField('Link expires', share.neverExpires ? 'Never expires' : escape(shareDateFormat.format(new Date(share.expiresAt))), 'optional-cell nowrap')}
         <td role="cell" class="actions"><div class="row" data-swipe-content>
           ${button('Edit link', 'edit-share-link', {value: share.id, appearance: 'secondary small'})}

@@ -402,7 +402,7 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.canRenderImage(media) {
-		h.serveJPEG(w, r, file, info, name, 1920, h.workspace(r).Root, false)
+		h.serveJPEG(w, r, file, info, name, previewEdge, h.workspace(r).Root, false)
 		return
 	}
 	if textPreviewSupported(name) {

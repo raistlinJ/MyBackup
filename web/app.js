@@ -560,10 +560,6 @@ function remember(items) {
   for (const item of items) entries.set(item.path, item);
 }
 
-function isHEIF(item) {
-  return /\.hei[cf]$/i.test(item.path);
-}
-
 function previewVersion(item) {
   const version = item.version || item.modified;
   return isHEIF(item) ? `${version || ''}-primary` : version;
@@ -1214,13 +1210,6 @@ async function loadTextPreview(item) {
     if (!signal.aborted && output.isConnected && dialog.open) output.firstElementChild.textContent = error.message;
   }
 }
-function imagePreviewLoading(message) {
-  return `<div class="preview-loading" data-preview-loading>
-    <div class="row spread"><span role="status">${escape(message)}</span><span data-preview-percent aria-hidden="true" hidden></span></div>
-    <progress aria-label="Image preview progress"></progress>
-  </div>`;
-}
-
 function previewPlayer(item) {
   const unavailable = `<div class="empty">${PREVIEW_UNAVAILABLE}</div>`;
   if (item.kind === 'image') {
@@ -1265,10 +1254,7 @@ async function loadImagePreview(item) {
     return;
   }
 
-  signal.addEventListener('abort', () => thumbnail.removeAttribute('src'), {once: true});
-  thumbnail.addEventListener('load', () => { thumbnail.hidden = false; }, {once: true, signal});
-  thumbnail.addEventListener('error', () => thumbnail.remove(), {once: true, signal});
-  thumbnail.src = endpoint('thumb', item.path, {v: previewVersion(item), cached: '1'});
+  loadPreviewThumbnail(thumbnail, endpoint('thumb', item.path, {v: previewVersion(item), cached: '1'}), signal);
 
   try {
     const blob = await downloadImagePreview(src, loading, signal, 'Downloading preview…');
@@ -1276,57 +1262,6 @@ async function loadImagePreview(item) {
     if (!signal.aborted) showLoadedPreview();
   } catch {
     if (!signal.aborted) showPreviewUnavailable(image);
-  }
-}
-
-function downloadImagePreview(src, loading, signal, downloadMessage) {
-  const status = loading.querySelector('[role="status"]');
-  const progress = loading.querySelector('progress');
-  const percent = loading.querySelector('[data-preview-percent]');
-  progress.removeAttribute('value');
-  percent.hidden = true;
-  return new Promise((resolve, reject) => {
-    signal.throwIfAborted();
-    const request = new XMLHttpRequest();
-    const abort = () => {
-      request.abort();
-      reject(signal.reason);
-    };
-    signal.addEventListener('abort', abort, {once: true});
-    request.addEventListener('progress', (event) => {
-      if (downloadMessage && event.loaded > 0 && status.textContent !== downloadMessage) {
-        status.textContent = downloadMessage;
-      }
-      if (!event.lengthComputable || event.total <= 0) return;
-      progress.max = event.total;
-      progress.value = event.loaded;
-      percent.textContent = `${Math.min(100, Math.floor(event.loaded * 100 / event.total))}%`;
-      percent.hidden = false;
-    }, {signal});
-    request.addEventListener('loadend', () => {
-      signal.removeEventListener('abort', abort);
-      if (signal.aborted) reject(signal.reason);
-      else if (request.status >= 200 && request.status < 300 && request.response?.size) resolve(request.response);
-      else reject(new Error(PREVIEW_UNAVAILABLE));
-    }, {once: true});
-    request.open('GET', src);
-    request.responseType = 'blob';
-    request.send();
-  });
-}
-
-async function showPreviewBlob(image, blob, signal) {
-  signal.throwIfAborted();
-  const url = URL.createObjectURL(blob);
-  const release = () => URL.revokeObjectURL(url);
-  signal.addEventListener('abort', release, {once: true});
-  image.src = url;
-  try {
-    await image.decode();
-  } catch (error) {
-    signal.removeEventListener('abort', release);
-    release();
-    throw error;
   }
 }
 
@@ -1382,6 +1317,18 @@ function stopImageViewer() {
   imageViewer.previewRequest?.abort();
   imageViewer.controller.abort();
   imageViewer = undefined;
+}
+
+function toggleViewerFullImage() {
+  const viewer = imageViewer;
+  if (!viewer || viewer.loading) return;
+  const item = viewer.mediaSource ? viewer.position.item : viewer.images[viewer.index];
+  if (!isHEIF(item)) return;
+  const params = {v: previewVersion(item), size: 'full'};
+  return toggleFullImagePreview(viewer, dialog, item.name, {
+    original: endpoint('preview', item.path, {...params, original: '1'}),
+    fallback: endpoint('preview', item.path, params),
+  });
 }
 
 function updateImageControls(viewer) {
@@ -2432,8 +2379,8 @@ const actions = {
   preview,
   'previous-image': () => moveImage(-1),
   'next-image': () => moveImage(1),
-  'toggle-full-size': toggleFullImagePreview,
-  'zoom-full-image': zoomFullImage,
+  'toggle-full-size': toggleViewerFullImage,
+  'zoom-full-image': (action) => zoomFullImage(imageViewer, dialog, action),
   'upload-files': (path) => uploadForm(path, 'files'),
   'upload-folder': (path) => uploadForm(path, 'folder'),
   'upload-media': () => uploadForm('', 'media'),
@@ -2620,18 +2567,11 @@ document.addEventListener('error', (event) => {
   if (event.target.matches?.('video[data-preview], audio[data-preview]')) showPreviewUnavailable(event.target);
 }, true);
 
+bindImageSwipe(dialog, moveImage);
 dialog.addEventListener('keydown', (event) => {
   const viewer = imageViewer;
   if (!viewer) return;
-  if (event.key === 'Escape') {
-    if (!viewer.fullPreviewRequest && !event.repeat) return;
-    event.preventDefault();
-    if (event.repeat) return;
-    const fullSizeHadFocus = event.target.closest('.full-image-preview');
-    stopFullImagePreview(viewer);
-    if (fullSizeHadFocus) dialog.querySelector('[data-action="toggle-full-size"]').focus({preventScroll: true});
-    return;
-  }
+  if (handleFullImageEscape(event, viewer, dialog)) return;
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   if (event.target.closest('.full-image-viewport')) return;
   if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;

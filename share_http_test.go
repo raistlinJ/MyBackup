@@ -18,7 +18,10 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -226,10 +229,58 @@ func TestPublicShares(t *testing.T) {
 		}
 		thumb := folderLink + "/file?view=thumbnail&path=Nested%2FPhoto.PNG"
 		call(otherGuest, "GET", thumb, "", "", 404)
-		if _, err := jpeg.Decode(bytes.NewReader(call(guest, "GET", thumb, "", "", 200))); err != nil {
+		call(guest, "GET", thumb+"&cached=1", "", "", 404)
+		thumbnail := call(guest, "GET", thumb, "", "", 200)
+		if _, err := jpeg.Decode(bytes.NewReader(thumbnail)); err != nil {
 			t.Fatalf("folder thumbnail was not valid JPEG: %v", err)
 		}
+		if cached := call(guest, "GET", thumb+"&cached=1", "", "", 200); !bytes.Equal(cached, thumbnail) {
+			t.Fatal("cached-only request did not reuse the thumbnail")
+		}
 		call(guest, "GET", folderLink+"/file?view=preview&path=..%2Fprivate.txt", "", "", 400)
+
+		heic, err := os.ReadFile("internal/library/testdata/tiled-primary.heic")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := vault.Root.WriteFile("files/Pictures/Nested/Camera.HEIC", heic, 0600); err != nil {
+			t.Fatal(err)
+		}
+		heicPreview := folderLink + "/file?view=preview&path=Nested%2FCamera.HEIC"
+		for _, query := range []string{"", "&size=full"} {
+			nativePreview := heicPreview + "&original=1" + query
+			call(otherGuest, "GET", nativePreview, "", "", 404)
+			response, err := guest.Get(server.URL + nativePreview)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, readErr := io.ReadAll(response.Body)
+			response.Body.Close()
+			if readErr != nil || response.StatusCode != http.StatusOK || !bytes.Equal(data, heic) ||
+				response.Header.Get("Content-Type") != "image/heic" || response.Header.Get("Content-Disposition") != "" ||
+				response.Header.Get("Cache-Control") != "private, no-store" {
+				t.Fatalf("guest native preview did not return the original inline: %d, %v, %v", response.StatusCode, response.Header, readErr)
+			}
+		}
+		call(guest, "GET", fileLink+"/file?view=preview&size=full", "", "", 415)
+		t.Run("HEIC JPEG sizes", func(t *testing.T) {
+			if _, err := exec.LookPath("heif-thumbnailer"); err != nil && runtime.GOOS != "darwin" {
+				t.Skip("A HEIF converter is optional for native installs")
+			}
+			for _, preview := range []struct {
+				query string
+				width int
+			}{
+				{"", 1920},
+				{"&size=full", 2560},
+			} {
+				result := call(guest, "GET", heicPreview+preview.query, "", "", 200)
+				photo, err := jpeg.DecodeConfig(bytes.NewReader(result))
+				if err != nil || photo.Width != preview.width {
+					t.Fatalf("guest HEIC preview width is %d, want %d: %v", photo.Width, preview.width, err)
+				}
+			}
+		})
 
 		var collection shares.Folder
 		body := call(ownerClient, "POST", "/api/shared-folders", `{"name":"Picture links","paths":["Pictures","Pictures/Nested/Photo.PNG"]}`, "", 201)
@@ -251,7 +302,7 @@ func TestPublicShares(t *testing.T) {
 		}
 		checkDefault(folderLink, false)
 		checkDefault(collectionLink, false)
-		call(guest, "GET", folderLink+"/file?view=preview&path=Nested%2Fnotes.txt", "", "", 415)
+		call(guest, "GET", folderLink+"/file?view=preview&original=1&path=Nested%2Fnotes.txt", "", "", 415)
 		call(ownerClient, "DELETE", "/api/shares/"+link.ID, "", "", 204)
 		call(guest, "GET", collectionLink+"/file?view=preview&path=Photo.PNG", "", "", 404)
 	})

@@ -2,40 +2,18 @@
 
 'use strict';
 
-// A generated 16×16 gray HEIC tests native decoding without fetching a photo.
-const heicDecodeProbe = 'data:image/heic;base64,' +
-  'AAAAJGZ0eXBoZWljAAAAAG1pZjFNaVBybWlhZk1pSEJoZWljAAABhm1ldGEAAAAAAAAAIWhkbHIA' +
-  'AAAAAAAAAHBpY3QAAAAAAAAAAAAAAAAAAAAAJGRpbmYAAAAcZHJlZgAAAAAAAAABAAAADHVybCAA' +
-  'AAABAAAADnBpdG0AAAAAAAEAAAAjaWluZgAAAAAAAQAAABVpbmZlAgAAAAABAABodmMxAAAAAOZp' +
-  'cHJwAAAAxWlwY28AAAATY29scm5jbHgAAgACAAaAAAAADGNsbGkAywBAAAAAFGlzcGUAAAAAAAAA' +
-  'EAAAABAAAAAJaXJvdAAAAAAQcGl4aQAAAAADCAgIAAAAcWh2Y0MBA3AAAACwAAAAAAAe8AD8/fj4' +
-  'AAALA6AAAQAXQAEMAf//A3AAAAMAsAAAAwAAAwAecCShAAEAI0IBAQNwAAADALAAAAMAAAMAHqAU' +
-  'IEHAkwziHuRZVNwICBgCogABAAlEAcBhcshEU2QAAAAZaXBtYQAAAAAAAAABAAEGgQIDBYaEAAAA' +
-  'Hmlsb2MAAAAARAAAAQABAAAAAQAAAboAAAAmAAAAAW1kYXQAAAAAAAAANgAAACIoAa+idEfrWH/4' +
-  'Y0TH9563HMr+gCI7tn6wP/D0y5cFQj+b';
-let nativeHEICSupport;
-
-function supportsNativeHEIC() {
-  if (!nativeHEICSupport) {
-    const image = new Image();
-    image.src = heicDecodeProbe;
-    nativeHEICSupport = image.decode().then(() => true, () => false);
-  }
-  return nativeHEICSupport;
-}
-
-function fullImagePreview(item) {
+function fullImagePreview(name) {
   return `<div class="full-image-preview">
     ${imagePreviewLoading('Loading full-size image…')}
     <div class="full-image-viewport" tabindex="0" aria-label="Full-size photo, scroll to pan" hidden>
-      <div class="full-image-canvas"><img alt="${escape(item.name)}" data-preview></div>
+      <div class="full-image-canvas"><img alt="${escape(name)}" data-preview></div>
     </div>
     <div class="full-image-tools row" aria-label="Zoom controls" hidden>
       <button type="button" class="button secondary small icon-only" data-action="zoom-full-image" data-value="out" aria-label="Zoom out">−</button>
       <span data-full-image-scale role="status"></span>
       <button type="button" class="button secondary small icon-only" data-action="zoom-full-image" data-value="in" aria-label="Zoom in">+</button>
-      ${button('Fit', 'zoom-full-image', {value: 'fit', appearance: 'secondary small'})}
-      ${button('100%', 'zoom-full-image', {value: 'actual', appearance: 'secondary small'})}
+      <button type="button" class="button secondary small" data-action="zoom-full-image" data-value="fit">Fit</button>
+      <button type="button" class="button secondary small" data-action="zoom-full-image" data-value="actual">100%</button>
     </div>
   </div>`;
 }
@@ -45,16 +23,22 @@ function stopFullImagePreview(viewer) {
   viewer.fullPreviewRequest = undefined;
 }
 
-async function toggleFullImagePreview() {
-  const viewer = imageViewer;
-  if (!viewer || viewer.loading) return;
+function handleFullImageEscape(event, viewer, dialog) {
+  if (event.key !== 'Escape' || (!viewer.fullPreviewRequest && !event.repeat)) return false;
+  event.preventDefault();
+  if (!event.repeat) {
+    const fullSizeHadFocus = event.target.closest('.full-image-preview');
+    stopFullImagePreview(viewer);
+    if (fullSizeHadFocus) dialog.querySelector('[data-action="toggle-full-size"]').focus({preventScroll: true});
+  }
+  return true;
+}
+
+async function toggleFullImagePreview(viewer, dialog, name, sources, originalImage) {
   if (viewer.fullPreviewRequest) {
     stopFullImagePreview(viewer);
     return;
   }
-  const item = viewer.mediaSource ? viewer.position.item : viewer.images[viewer.index];
-  if (!isHEIF(item)) return;
-
   viewer.zoom = undefined;
   viewer.fullPreviewRequest = new AbortController();
   const {signal} = viewer.fullPreviewRequest;
@@ -63,7 +47,7 @@ async function toggleFullImagePreview() {
   notice.hidden = true;
   toggle.textContent = 'Cancel';
   const preview = dialog.querySelector('.preview');
-  preview.insertAdjacentHTML('beforeend', fullImagePreview(item));
+  preview.insertAdjacentHTML('beforeend', fullImagePreview(name));
   const full = preview.lastElementChild;
   const loading = full.querySelector('[data-preview-loading]');
   signal.addEventListener('abort', () => {
@@ -72,10 +56,24 @@ async function toggleFullImagePreview() {
   }, {once: true});
 
   try {
-    await loadFullImagePreview(item, full.querySelector('img'), loading, signal);
+    const image = full.querySelector('img');
+    if (originalImage) {
+      loading.querySelector('[role="status"]').textContent = 'Opening full-size image…';
+      image.src = originalImage.src;
+      await image.decode();
+    } else {
+      await loadHEICImage(image, loading, signal, sources, {
+        preparing: 'Preparing full-size image…',
+        downloading: 'Downloading full-size image…',
+        opening: 'Opening full-size image…',
+      });
+    }
     if (signal.aborted) return;
     loading.remove();
-    showFullImagePreview(signal);
+    full.querySelector('.full-image-viewport').hidden = false;
+    full.querySelector('.full-image-tools').hidden = false;
+    zoomFullImage(viewer, dialog, 'fit');
+    window.addEventListener('resize', () => zoomFullImage(viewer, dialog, 'current'), {signal});
     toggle.textContent = 'Back to preview';
   } catch {
     if (signal.aborted) return;
@@ -85,40 +83,7 @@ async function toggleFullImagePreview() {
   }
 }
 
-async function loadFullImagePreview(item, image, loading, signal) {
-  const params = {v: previewVersion(item), size: 'full'};
-  const status = loading.querySelector('[role="status"]');
-
-  async function openFullSize(sourceParams) {
-    const source = endpoint('preview', item.path, sourceParams);
-    const blob = await downloadImagePreview(source, loading, signal, 'Downloading full-size image…');
-    signal.throwIfAborted();
-    status.textContent = 'Opening full-size image…';
-    await showPreviewBlob(image, blob, signal);
-  }
-
-  if (await supportsNativeHEIC()) {
-    try {
-      await openFullSize({...params, original: '1'});
-      return;
-    } catch {
-      signal.throwIfAborted();
-      // An individual file can fail to decode even in a browser that supports HEIC.
-    }
-  }
-  signal.throwIfAborted();
-  status.textContent = 'Preparing full-size image…';
-  await openFullSize(params);
-}
-
-function showFullImagePreview(signal) {
-  dialog.querySelector('.full-image-viewport').hidden = false;
-  dialog.querySelector('.full-image-tools').hidden = false;
-  zoomFullImage('fit');
-  window.addEventListener('resize', () => zoomFullImage('current'), {signal});
-}
-
-function zoomFullImage(action) {
+function zoomFullImage(viewer, dialog, action) {
   const viewport = dialog.querySelector('.full-image-viewport:not([hidden])');
   if (!viewport) return;
   const image = viewport.querySelector('img');
@@ -129,11 +94,11 @@ function zoomFullImage(action) {
   const centerX = (viewportBox.left + width / 2 - imageBox.left) / imageBox.width;
   const centerY = (viewportBox.top + height / 2 - imageBox.top) / imageBox.height;
   const fit = Math.min(1, width / image.naturalWidth, height / image.naturalHeight);
-  const current = imageViewer.zoom ?? fit;
+  const current = viewer.zoom ?? fit;
   const limit = 2;
   const requested = {fit, actual: 1, in: current * 1.5, out: current / 1.5, current}[action];
   const zoom = Math.max(fit, Math.min(limit, requested));
-  imageViewer.zoom = zoom === fit ? undefined : zoom;
+  viewer.zoom = zoom === fit ? undefined : zoom;
   image.style.width = `${image.naturalWidth * zoom}px`;
   image.style.height = `${image.naturalHeight * zoom}px`;
   viewport.scrollLeft = image.offsetLeft + centerX * image.offsetWidth - width / 2;

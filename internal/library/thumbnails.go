@@ -31,6 +31,7 @@ import (
 
 const (
 	thumbnailEdge     = 480
+	previewEdge       = 1920
 	fullSizeEdge      = 0
 	fullSizeMaxPixels = 60_000_000
 	fullSizeJPEGMax   = 32 << 20

@@ -9,6 +9,8 @@
   <meta name="robots" content="noindex, nofollow">
   <title>Shared files · MyBackup</title>
   <link rel="stylesheet" href="/style.css">
+  <script src="/image-preview.js" defer></script>
+  <script src="/full-image-preview.js" defer></script>
   <script src="/share.js" defer></script>
 </head>
 <body>
@@ -41,7 +43,19 @@
     </header>
     <div class="dialog-body">
       <div class="preview"></div>
-      <div class="row end preview-details"><a class="button secondary" download>Download original</a></div>
+      <nav class="image-navigation row spread" aria-label="Media navigation" hidden>
+        <button type="button" class="button secondary" data-media-step="-1" aria-label="Previous media" aria-keyshortcuts="ArrowLeft">← Previous</button>
+        <button type="button" class="button secondary" data-media-step="1" aria-label="Next media" aria-keyshortcuts="ArrowRight">Next →</button>
+        <span class="image-announcement" role="status"></span>
+      </nav>
+      <p class="form-error" data-image-error role="alert" hidden></p>
+      <div class="row spread preview-details">
+        <p class="subtle break" data-media-details></p>
+        <div class="row">
+          <button type="button" class="button secondary" data-action="toggle-full-size" hidden>View full size</button>
+          <a class="button secondary" download>Download original</a>
+        </div>
+      </div>
     </div>
   </dialog>
   <dialog id="share-replace" class="dialog" aria-labelledby="share-replace-title">

@@ -10,6 +10,10 @@ const replaceForm = document.querySelector('#replace-form');
 const cancelReplace = document.querySelector('#cancel-replace');
 const mediaDialog = document.querySelector('#share-media-preview');
 const mediaPreview = mediaDialog.querySelector('.preview');
+const mediaNavigation = mediaDialog.querySelector('.image-navigation');
+const previousMedia = mediaNavigation.querySelector('[data-media-step="-1"]');
+const nextMedia = mediaNavigation.querySelector('[data-media-step="1"]');
+const fullSizeButton = mediaDialog.querySelector('[data-action="toggle-full-size"]');
 const mediaLabels = {image: 'Photo', video: 'Video', audio: 'Audio'};
 const dates = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle: 'short'});
 const sizes = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1});
@@ -20,6 +24,7 @@ let currentView = '';
 let currentFiles = new Map();
 const selectedPaths = new Set();
 let listingRequest;
+let mediaViewer;
 let replacementPath;
 let uploading = false;
 
@@ -185,7 +190,86 @@ function mediaGallery(files) {
       '<div class="surface empty"><h2>No media in this folder</h2></div>'}`;
 }
 
-function openMedia(item) {
+async function openSharedHEIC(item, signal) {
+  mediaPreview.innerHTML = `<div class="image-preview">
+    <img alt="${escape(item.name)}" data-preview hidden>
+    <img alt="${escape(item.name)}" data-preview-thumbnail hidden>
+    ${imagePreviewLoading('Loading preview…')}
+  </div>`;
+  const image = mediaPreview.querySelector('[data-preview]');
+  const thumbnail = mediaPreview.querySelector('[data-preview-thumbnail]');
+  const loading = mediaPreview.querySelector('[data-preview-loading]');
+  const preview = mediaEndpoint(item.path, 'preview');
+  loadPreviewThumbnail(thumbnail, `${mediaEndpoint(item.path, 'thumbnail')}&cached=1`, signal);
+
+  try {
+    const native = await loadHEICImage(image, loading, signal, {
+      original: `${preview}&original=1`,
+      fallback: preview,
+    }, {
+      preparing: 'Preparing preview…',
+      downloading: 'Downloading preview…',
+      opening: 'Opening preview…',
+    });
+    if (signal.aborted) return;
+    loading.remove();
+    thumbnail.remove();
+    if (native) image.dataset.nativePreview = '';
+    image.hidden = false;
+  } catch {
+    if (signal.aborted) return;
+    loading.querySelector('[role="status"]').textContent = 'Preview unavailable. You can download the original.';
+    loading.querySelector('progress').hidden = true;
+    loading.querySelector('[data-preview-percent]').hidden = true;
+  }
+}
+
+function openMedia(path) {
+  const items = [...currentFiles.values()].filter((item) => item.media);
+  const index = items.findIndex((item) => item.path === path);
+  if (index < 0) return;
+  mediaViewer = {items, index};
+  renderMedia();
+  mediaDialog.showModal();
+}
+
+function moveMedia(direction) {
+  const viewer = mediaViewer;
+  if (!viewer || !mediaDialog.open || !viewer.items[viewer.index + direction]) return;
+  viewer.index += direction;
+  renderMedia();
+}
+
+function renderMedia() {
+  const viewer = mediaViewer;
+  const item = viewer.items[viewer.index];
+  const focused = document.activeElement;
+  stopFullImagePreview(viewer);
+  viewer.previewRequest?.abort();
+  viewer.previewRequest = new AbortController();
+  const {signal} = viewer.previewRequest;
+
+  mediaDialog.querySelector('h2').textContent = item.name;
+  mediaDialog.querySelector('[download]').href = endpoint(item.path, true);
+  mediaDialog.querySelector('[data-media-details]').textContent = `${size(item.size)} · Modified ${date(item.modified)}`;
+  mediaDialog.querySelector('[data-image-error]').hidden = true;
+  mediaNavigation.hidden = viewer.items.length < 2;
+  previousMedia.disabled = viewer.index === 0;
+  nextMedia.disabled = viewer.index === viewer.items.length - 1;
+  mediaNavigation.querySelector('.image-announcement').textContent = `${item.name}, ${viewer.index + 1} of ${viewer.items.length}`;
+  const heic = item.media === 'image' && isHEIF(item);
+  fullSizeButton.hidden = !heic;
+  if (focused === previousMedia && previousMedia.disabled) nextMedia.focus({preventScroll: true});
+  if (focused === nextMedia && nextMedia.disabled) previousMedia.focus({preventScroll: true});
+  if ((focused === fullSizeButton && !heic) || mediaPreview.contains(focused) || !focused.isConnected) {
+    (heic ? fullSizeButton : mediaDialog.querySelector('.dialog-close')).focus({preventScroll: true});
+  }
+
+  if (heic) {
+    openSharedHEIC(item, signal);
+    return;
+  }
+
   const image = item.media === 'image';
   const player = document.createElement(image ? 'img' : item.media);
   const status = document.createElement('p');
@@ -198,20 +282,30 @@ function openMedia(item) {
     player.controls = true;
     player.preload = 'metadata';
     if (item.media === 'video') player.playsInline = true;
+    signal.addEventListener('abort', () => {
+      player.pause();
+      player.removeAttribute('src');
+      player.load();
+    }, {once: true});
   }
   player.addEventListener(image ? 'load' : 'loadedmetadata', () => {
     status.hidden = true;
     player.hidden = false;
-  }, {once: true});
+  }, {once: true, signal});
   player.addEventListener('error', () => {
     player.hidden = true;
     status.hidden = false;
     status.textContent = 'Preview unavailable. You can download the original.';
-  }, {once: true});
-  mediaDialog.querySelector('h2').textContent = item.name;
-  mediaDialog.querySelector('[download]').href = endpoint(item.path, true);
-  mediaPreview.replaceChildren(status, player);
-  mediaDialog.showModal();
+  }, {once: true, signal});
+  if (image) {
+    const photo = document.createElement('div');
+    photo.className = 'image-preview';
+    photo.append(status, player);
+    mediaPreview.replaceChildren(photo);
+    signal.addEventListener('abort', () => player.removeAttribute('src'), {once: true});
+  } else {
+    mediaPreview.replaceChildren(status, player);
+  }
   player.src = mediaEndpoint(item.path, 'preview');
 }
 
@@ -449,8 +543,7 @@ content.addEventListener('click', (event) => {
   }
   const preview = event.target.closest('[data-preview-path]');
   if (preview) {
-    const item = currentFiles.get(preview.dataset.previewPath);
-    if (item?.media) openMedia(item);
+    openMedia(preview.dataset.previewPath);
     return;
   }
   if (event.target.closest('#clear-share-selection')) {
@@ -474,14 +567,36 @@ content.addEventListener('error', (event) => {
   if (event.target.matches('[data-share-thumbnail]')) event.target.hidden = true;
 }, true);
 
-mediaDialog.querySelector('button').addEventListener('click', () => mediaDialog.close());
+bindImageSwipe(mediaDialog, moveMedia);
+mediaDialog.querySelector('.dialog-close').addEventListener('click', () => mediaDialog.close());
+mediaNavigation.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-media-step]');
+  if (button) moveMedia(Number(button.dataset.mediaStep));
+});
+fullSizeButton.addEventListener('click', () => {
+  const viewer = mediaViewer;
+  const item = viewer.items[viewer.index];
+  const source = `${mediaEndpoint(item.path, 'preview')}&size=full`;
+  toggleFullImagePreview(viewer, mediaDialog, item.name, {original: `${source}&original=1`, fallback: source},
+    mediaPreview.querySelector('[data-native-preview]'));
+});
+mediaPreview.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-action="zoom-full-image"]');
+  if (button) zoomFullImage(mediaViewer, mediaDialog, button.dataset.value);
+});
+mediaDialog.addEventListener('keydown', (event) => {
+  if (!mediaViewer || handleFullImageEscape(event, mediaViewer, mediaDialog)) return;
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (event.target.closest('audio, video, .full-image-viewport')) return;
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+  event.preventDefault();
+  moveMedia(event.key === 'ArrowLeft' ? -1 : 1);
+});
 mediaDialog.addEventListener('close', () => {
-  const player = mediaPreview.querySelector('audio, video');
-  if (player) {
-    player.pause();
-    player.removeAttribute('src');
-    player.load();
-  }
+  if (mediaDialog.open || !mediaViewer) return;
+  stopFullImagePreview(mediaViewer);
+  mediaViewer.previewRequest?.abort();
+  mediaViewer = undefined;
   mediaPreview.replaceChildren();
 });
 

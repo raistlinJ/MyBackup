@@ -417,6 +417,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
 .preview-loading progress { width: 100%; height: 8px; accent-color: #9ad0b3; }
 .preview-loading [data-preview-percent] { font-variant-numeric: tabular-nums; }
 .image-preview, .full-image-preview { grid-area: 1 / 1; display: grid; justify-items: center; width: 100%; }
+.image-preview { touch-action: pan-y pinch-zoom; }
 .image-preview > * { grid-area: 1 / 1; }
 .full-image-preview { align-self: end; }
 .preview:has(> .full-image-preview) > .image-preview:not(:has(> img:not([hidden]))),

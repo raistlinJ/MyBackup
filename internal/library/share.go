@@ -258,17 +258,29 @@ var sharedPreviewHandler = sync.OnceValue(newPreviewHandler)
 
 func serveSharedMedia(w http.ResponseWriter, r *http.Request, file storage.File, info fs.FileInfo, root *storage.Root, name string) {
 	media := mediaFor(name)
-	if r.URL.Query().Get("view") == "thumbnail" {
+	query := r.URL.Query()
+	if query.Get("view") == "thumbnail" {
 		h := sharedPreviewHandler()
 		if media.kind == "image" || media.kind == "video" && h.ffmpeg != "" {
 			h.serveJPEG(w, r, file, info, name, thumbnailEdge, root, true)
 			return
 		}
-	} else if media.inline {
+		errorJSON(w, http.StatusUnsupportedMediaType, "This file is available as an original download.")
+		return
+	}
+	edge := previewEdge
+	if query.Get("size") == "full" {
+		if !media.isHEIF() {
+			errorJSON(w, http.StatusUnsupportedMediaType, "Full-size viewing is available for HEIC and HEIF images.")
+			return
+		}
+		edge = fullSizeEdge
+	}
+	if media.inline || (media.isHEIF() && query.Get("original") == "1") {
 		serveInlineMedia(w, r, file, info, media, path.Base(name))
 		return
 	} else if h := sharedPreviewHandler(); h.canRenderImage(media) {
-		h.serveJPEG(w, r, file, info, name, 1920, root, true)
+		h.serveJPEG(w, r, file, info, name, edge, root, true)
 		return
 	}
 	errorJSON(w, http.StatusUnsupportedMediaType, "This file is available as an original download.")

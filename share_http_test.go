@@ -8,6 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"io/fs"
 	"maps"
@@ -185,6 +188,73 @@ func TestPublicShares(t *testing.T) {
 
 	testSharedFolderRoutes(t, vault, ownerClient, member, guest, otherGuest, call)
 	testRemoveSharedFolderRoutes(t, vault, ownerClient, member, guest, otherGuest, call)
+	t.Run("media views", func(t *testing.T) {
+		for _, folder := range []string{"Pictures", "Pictures/Nested", "Empty"} {
+			if err := vault.Root.Mkdir("files/"+folder, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var original bytes.Buffer
+		if err := png.Encode(&original, image.NewNRGBA(image.Rect(0, 0, 12, 8))); err != nil {
+			t.Fatal(err)
+		}
+		if err := vault.Root.WriteFile("files/Pictures/Nested/Photo.PNG", original.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		open := func(id, token string) string {
+			call(guest, "POST", "/api/public/shares/claim", claim(token), "", 200)
+			return "/api/public/shares/" + id
+		}
+		checkDefault := func(link string, mediaOnly bool) {
+			t.Helper()
+			var listing struct{ MediaOnly bool }
+			body := call(guest, "GET", link+"?classify=1", "", "", 200)
+			if err := json.Unmarshal(body, &listing); err != nil || listing.MediaOnly != mediaOnly {
+				t.Fatalf("expected mediaOnly=%t: %s, %v", mediaOnly, body, err)
+			}
+		}
+		folderLink := open(create("read", "Pictures"))
+		fileLink := open(create("read", "Pictures/Nested/Photo.PNG"))
+		checkDefault(folderLink, true)
+		checkDefault(fileLink, true)
+		checkDefault(open(create("read", "Empty")), false)
+		if items := call(guest, "GET", folderLink+"?path=Nested", "", "", 200); !bytes.Contains(items, []byte(`"kind":"file","media":"image"`)) {
+			t.Fatalf("shared photo should retain its file kind and have a media kind: %s", items)
+		}
+		if data := call(guest, "GET", fileLink+"/file?view=preview", "", "", 200); !bytes.Equal(data, original.Bytes()) {
+			t.Fatal("direct image preview did not return the original PNG")
+		}
+		thumb := folderLink + "/file?view=thumbnail&path=Nested%2FPhoto.PNG"
+		call(otherGuest, "GET", thumb, "", "", 404)
+		if _, err := jpeg.Decode(bytes.NewReader(call(guest, "GET", thumb, "", "", 200))); err != nil {
+			t.Fatalf("folder thumbnail was not valid JPEG: %v", err)
+		}
+		call(guest, "GET", folderLink+"/file?view=preview&path=..%2Fprivate.txt", "", "", 400)
+
+		var collection shares.Folder
+		body := call(ownerClient, "POST", "/api/shared-folders", `{"name":"Picture links","paths":["Pictures","Pictures/Nested/Photo.PNG"]}`, "", 201)
+		if err := json.Unmarshal(body, &collection); err != nil {
+			t.Fatal(err)
+		}
+		var link struct{ ID, URL string }
+		body = call(ownerClient, "POST", "/api/shares", `{"folderId":"`+collection.ID+`","mode":"read"}`, "", 201)
+		if err := json.Unmarshal(body, &link); err != nil {
+			t.Fatal(err)
+		}
+		collectionLink := open(link.ID, strings.TrimPrefix(link.URL, "/share#"))
+		checkDefault(collectionLink, true)
+		call(guest, "GET", collectionLink+"/file?view=preview&path=Photo.PNG", "", "", 200)
+		call(guest, "GET", collectionLink+"/file?view=preview&path=private.txt", "", "", 404)
+
+		if err := vault.Root.WriteFile("files/Pictures/Nested/notes.txt", []byte("Notes"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		checkDefault(folderLink, false)
+		checkDefault(collectionLink, false)
+		call(guest, "GET", folderLink+"/file?view=preview&path=Nested%2Fnotes.txt", "", "", 415)
+		call(ownerClient, "DELETE", "/api/shares/"+link.ID, "", "", 204)
+		call(guest, "GET", collectionLink+"/file?view=preview&path=Photo.PNG", "", "", 404)
+	})
 	t.Run("large selection", func(t *testing.T) {
 		const directory = "Bulk selection"
 		if err := vault.Root.Mkdir("files/"+directory, 0700); err != nil {

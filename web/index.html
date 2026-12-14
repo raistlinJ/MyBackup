@@ -23,7 +23,13 @@
       <p class="subtle">Open your files and media library.</p>
       <form id="signin-form" class="stack">
         <label>Username<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
-        <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+        <div class="password-field">
+          <label for="signin-password">Password</label>
+          <div class="password-entry">
+            <input id="signin-password" name="password" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" required>
+            <button type="button" class="button plain icon-only" data-password-toggle="password" aria-controls="signin-password" aria-label="Show password" title="Show password"><span data-icon="eye" aria-hidden="true"></span></button>
+          </div>
+        </div>
         <div id="sftp-login-options" hidden>
           <label class="choose-label"><input type="checkbox" name="openssh">Sign in with OpenSSH</label>
           <label class="choose-label" id="openssh-admin" hidden><input type="checkbox" name="hostAdmin">Admin mode</label>

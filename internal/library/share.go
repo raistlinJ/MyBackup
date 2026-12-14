@@ -3,11 +3,12 @@
 package library
 
 import (
+	"context"
 	"errors"
 	"io/fs"
-	"mime"
 	"net/http"
 	"path"
+	"sync"
 	"time"
 
 	"mybackup/internal/storage"
@@ -19,6 +20,7 @@ type sharedItem struct {
 	Path     string    `json:"path"`
 	Name     string    `json:"name"`
 	Kind     string    `json:"kind"`
+	Media    string    `json:"media,omitempty"`
 	Size     int64     `json:"size"`
 	Modified time.Time `json:"modified"`
 }
@@ -30,6 +32,7 @@ type shareListing struct {
 	ExpiresAt time.Time    `json:"expiresAt"`
 	Path      string       `json:"path"`
 	Items     []sharedItem `json:"items"`
+	MediaOnly bool         `json:"mediaOnly,omitempty"`
 }
 
 func writeShareListing(w http.ResponseWriter, listing shareListing) {
@@ -41,6 +44,8 @@ func sharedItemFrom(relative string, info fs.FileInfo) sharedItem {
 	item := sharedItem{Path: relative, Name: info.Name(), Kind: "file", Size: info.Size(), Modified: info.ModTime().UTC()}
 	if info.IsDir() {
 		item.Kind, item.Size = "folder", 0
+	} else {
+		item.Media = mediaFor(info.Name()).kind
 	}
 	return item
 }
@@ -107,6 +112,7 @@ func ListShare(w http.ResponseWriter, r *http.Request, workspace *storage.Worksp
 		label = "Files"
 	}
 	items := []sharedItem{sharedItemFrom("", info)}
+	mediaOnly := items[0].Media != ""
 	if kind == "folder" {
 		root, err := openVerifiedFolder(workspace.Root, name, info)
 		if err != nil {
@@ -121,9 +127,53 @@ func ListShare(w http.ResponseWriter, r *http.Request, workspace *storage.Worksp
 			}
 			return
 		}
+		if requested == "" && r.URL.Query().Get("classify") == "1" {
+			mediaOnly = shareContainsOnlyMedia(items, func(folder string, visit sharedMediaVisitor) error {
+				return walkSharedMedia(r.Context(), root, folder, visit)
+			})
+		}
 	}
 	writeShareListing(w, shareListing{
-		Name: label, Kind: kind, Mode: mode, ExpiresAt: expiresAt, Path: requested, Items: items,
+		Name: label, Kind: kind, Mode: mode, ExpiresAt: expiresAt, Path: requested, Items: items, MediaOnly: mediaOnly,
+	})
+}
+
+type sharedMediaVisitor func(string) error
+
+func shareContainsOnlyMedia(items []sharedItem, scan func(string, sharedMediaVisitor) error) bool {
+	foundMedia := false
+	for _, item := range items {
+		if item.Kind != "folder" {
+			if item.Media == "" {
+				return false
+			}
+			foundMedia = true
+		}
+	}
+	nonMedia := errors.New("share contains non-media files")
+	for _, item := range items {
+		if item.Kind != "folder" {
+			continue
+		}
+		if err := scan(item.Path, func(name string) error {
+			if mediaFor(name).kind == "" {
+				return nonMedia
+			}
+			foundMedia = true
+			return nil
+		}); err != nil {
+			return false
+		}
+	}
+	return foundMedia
+}
+
+func walkSharedMedia(ctx context.Context, root *storage.Root, folder string, visit sharedMediaVisitor) error {
+	return walkFiles(ctx, root, folder, func(name string, _ fs.DirEntry) error {
+		if _, valid := relativePath(name, false); !valid {
+			return nil
+		}
+		return visit(name)
 	})
 }
 
@@ -196,9 +246,32 @@ func downloadShare(w http.ResponseWriter, r *http.Request, workspace *storage.Wo
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": info.Name()}))
-	http.ServeContent(w, r, info.Name(), info.ModTime(), file)
+	switch r.URL.Query().Get("view") {
+	case "thumbnail", "preview":
+		serveSharedMedia(w, r, file, info, workspace.Root, path.Join(ownerPath, requested))
+	default:
+		serveOriginal(w, r, file, info, info.Name())
+	}
+}
+
+var sharedPreviewHandler = sync.OnceValue(newPreviewHandler)
+
+func serveSharedMedia(w http.ResponseWriter, r *http.Request, file storage.File, info fs.FileInfo, root *storage.Root, name string) {
+	media := mediaFor(name)
+	if r.URL.Query().Get("view") == "thumbnail" {
+		h := sharedPreviewHandler()
+		if media.kind == "image" || media.kind == "video" && h.ffmpeg != "" {
+			h.serveJPEG(w, r, file, info, name, thumbnailEdge, root, true)
+			return
+		}
+	} else if media.inline {
+		serveInlineMedia(w, r, file, info, media, path.Base(name))
+		return
+	} else if h := sharedPreviewHandler(); h.canRenderImage(media) {
+		h.serveJPEG(w, r, file, info, name, 1920, root, true)
+		return
+	}
+	errorJSON(w, http.StatusUnsupportedMediaType, "This file is available as an original download.")
 }
 
 func UploadShare(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, ownerPath, kind string, stillAllowed func() bool) {

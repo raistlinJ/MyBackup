@@ -269,6 +269,17 @@ input:not([type="checkbox"]):not([type="radio"]), select, textarea {
   color: var(--ink);
   padding: 8px 10px;
 }
+.password-field { display: grid; gap: 6px; }
+.password-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 44px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--white);
+}
+.password-entry input { min-width: 0; min-height: 44px; border: 0; }
+.password-entry .button { width: 44px; min-height: 44px; padding: 0; color: var(--muted); }
+.password-entry :focus-visible { outline-offset: -2px; }
 select:not([multiple], [size]) {
   appearance: none;
   padding-inline-end: 38px;
@@ -451,6 +462,19 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
 .share-claim { max-width: 510px; margin: clamp(16px, 5vw, 52px) auto 0; padding: clamp(18px, 4vw, 28px); }
 .share-claim h1 { font-size: clamp(1.7rem, 4vw, 2.45rem); }
 .public-share .page-header > div { min-width: 0; }
+.share-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: 12px 0; }
+.share-tabs a { display: grid; min-height: 44px; place-items: center; padding: 0 16px; border-bottom: 2px solid transparent; color: var(--muted); font-weight: 650; text-decoration: none; }
+.share-tabs a:hover { color: var(--green-dark); }
+.share-tabs a[aria-current="page"] { border-color: var(--green); color: var(--green-dark); }
+.share-media-folders { margin-bottom: 12px; }
+.share-media-folders a { max-width: 100%; }
+.share-media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 145px), 1fr)); gap: 10px; }
+.share-media-tile { min-width: 0; padding: 0; overflow: hidden; text-align: left; cursor: pointer; }
+.share-media-tile:hover { border-color: var(--green); }
+.share-media-art { position: relative; display: grid; place-items: center; aspect-ratio: 1; background: var(--green-soft); color: var(--green-dark); }
+.share-media-art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.share-media-name { display: block; padding: 8px 10px; font-size: .86rem; }
+.share-play { position: absolute; right: 8px; bottom: 8px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: #182b25d9; color: var(--white); font-size: .8rem; }
 .share-list { margin: 11px 0 16px; }
 .share-list .file-select-name > div { min-width: 0; }
 .share-feedback { margin: 10px 0; color: var(--green-dark); }

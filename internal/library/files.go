@@ -387,26 +387,22 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.URL.Query().Get("original") == "1" {
-			w.Header().Set("Content-Type", media.mime)
-			w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
-			http.ServeContent(w, r, path.Base(name), info.ModTime(), file)
+			serveInlineMedia(w, r, file, info, media, path.Base(name))
 			return
 		}
 		if !h.canRenderImage(media) {
 			errorJSON(w, http.StatusUnsupportedMediaType, "A full-size preview is unavailable.")
 			return
 		}
-		h.serveJPEG(w, r, file, info, name, fullSizeEdge)
+		h.serveJPEG(w, r, file, info, name, fullSizeEdge, h.workspace(r).Root, false)
 		return
 	}
 	if media.inline {
-		w.Header().Set("Content-Type", media.mime)
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
-		http.ServeContent(w, r, path.Base(name), info.ModTime(), file)
+		serveInlineMedia(w, r, file, info, media, path.Base(name))
 		return
 	}
 	if h.canRenderImage(media) {
-		h.serveJPEG(w, r, file, info, name, 1920)
+		h.serveJPEG(w, r, file, info, name, 1920, h.workspace(r).Root, false)
 		return
 	}
 	if textPreviewSupported(name) {
@@ -427,6 +423,12 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	errorJSON(w, http.StatusUnsupportedMediaType, "This file is available as an original download.")
+}
+
+func serveInlineMedia(w http.ResponseWriter, r *http.Request, file storage.File, info fs.FileInfo, media mediaFormat, name string) {
+	w.Header().Set("Content-Type", media.mime)
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	http.ServeContent(w, r, name, info.ModTime(), file)
 }
 
 func textPreviewSupported(name string) bool {

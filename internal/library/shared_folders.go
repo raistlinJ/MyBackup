@@ -39,8 +39,34 @@ func ListSharedFolder(w http.ResponseWriter, r *http.Request, workspace *storage
 		}
 		return
 	}
+	mediaOnly := requested == "" && r.URL.Query().Get("classify") == "1" && sharedFolderContainsOnlyMedia(r, workspace, folder, items)
 	writeShareListing(w, shareListing{
-		Name: folder.Name, Kind: "collection", Mode: mode, ExpiresAt: expiresAt, Path: requested, Items: items,
+		Name: folder.Name, Kind: "collection", Mode: mode, ExpiresAt: expiresAt, Path: requested, Items: items, MediaOnly: mediaOnly,
+	})
+}
+
+func sharedFolderContainsOnlyMedia(r *http.Request, workspace *storage.Workspace, folder shares.Folder, items []sharedItem) bool {
+	paths := make(map[string]string)
+	for _, reference := range folder.Items {
+		if reference.Kind == "folder" {
+			paths[reference.Alias] = reference.Path
+		}
+	}
+	return shareContainsOnlyMedia(items, func(alias string, visit sharedMediaVisitor) error {
+		name, err := shareVaultPath(paths[alias])
+		if err != nil || paths[alias] == "" {
+			return fs.ErrNotExist
+		}
+		info, err := shareInfo(workspace.Root, name, "folder")
+		if err != nil {
+			return err
+		}
+		root, err := openVerifiedFolder(workspace.Root, name, info)
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+		return walkSharedMedia(r.Context(), root, ".", visit)
 	})
 }
 

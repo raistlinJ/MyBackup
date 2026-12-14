@@ -23,6 +23,8 @@ const paths = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   play: '<path d="m9 5 11 7-11 7Z" fill="currentColor" stroke="none"/>',
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
+  eye: '<path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/>',
+  'eye-off': '<path d="M3 3l18 18M10.4 6.2A11 11 0 0 1 12 6c6.4 0 10 6 10 6a14 14 0 0 1-2.8 3.2M6.2 7.9A15 15 0 0 0 2 12s3.6 6 10 6a10.5 10.5 0 0 0 4.1-.8"/>',
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
   'sort-up': '<path d="M12 19V5m-5 5 5-5 5 5"/>',
@@ -134,6 +136,32 @@ function button(text, action, {value, appearance = 'secondary', glyph, disabled 
   return `<button type="button" class="button ${appearance}" data-action="${action}"${value === undefined ? '' : ` data-value="${escape(value)}"`}${disabled ? ' disabled' : ''}>${glyph ? icon(glyph) : ''}${text}</button>`;
 }
 
+function passwordField(id, label, {name = 'password', autocomplete = 'current-password', placeholder, visibilityName = label.toLowerCase()} = {}) {
+  const toggleLabel = escape(`Show ${visibilityName}`);
+  return `<div class="password-field">
+    <label for="${escape(id)}">${escape(label)}</label>
+    <div class="password-entry">
+      <input id="${escape(id)}" name="${escape(name)}" type="password" autocomplete="${escape(autocomplete)}" autocapitalize="none" autocorrect="off" spellcheck="false"${placeholder ? ` placeholder="${escape(placeholder)}"` : ' required'}>
+      <button type="button" class="button plain icon-only" data-password-toggle="${escape(visibilityName)}" aria-controls="${escape(id)}" aria-label="${toggleLabel}" title="${toggleLabel}">${icon('eye')}</button>
+    </div>
+  </div>`;
+}
+
+function setPasswordVisibility(input, visible) {
+  const toggle = input.nextElementSibling;
+  const label = `${visible ? 'Hide' : 'Show'} ${toggle.dataset.passwordToggle}`;
+  const {selectionStart, selectionEnd, selectionDirection} = input;
+  input.type = visible ? 'text' : 'password';
+  if (selectionStart !== null) input.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+  toggle.setAttribute('aria-label', label);
+  toggle.title = label;
+  toggle.innerHTML = icon(visible ? 'eye-off' : 'eye');
+}
+
+function hidePasswords(container) {
+  for (const input of container.querySelectorAll('.password-entry input[type="text"]')) setPasswordVisibility(input, false);
+}
+
 function rowSwipeActions(label, action, value, glyph, removeLabel) {
   return `<span class="row-swipe-remove" aria-hidden="true">${icon('trash')}${removeLabel}</span>
     <button type="button" class="button row-swipe-reveal" data-action="${action}" data-value="${escape(value)}" hidden>${icon(glyph)}${label}</button>`;
@@ -223,6 +251,7 @@ function showSignin(message) {
   el('#signin').hidden = false;
   const form = el('#signin-form');
   form.elements.password.value = '';
+  hidePasswords(form);
   errorIn(form, message);
   document.title = 'Sign in · MyBackup';
   if (message) form.elements.username.focus();
@@ -2255,7 +2284,7 @@ function userForm(user) {
   const edit = Boolean(user);
   showDialog(edit ? `Manage ${user.username}` : 'Add user', `<form id="user-form" class="stack" data-username="${escape(user?.username)}">
     ${edit ? '' : '<label>Username<input name="username" autocomplete="off" spellcheck="false" autocapitalize="none" required></label>'}
-    <label>${edit ? 'New password' : 'Password'}<input type="password" name="password" autocomplete="new-password" ${edit ? 'placeholder="Leave blank to keep the current password"' : 'required'}></label>
+    ${passwordField('user-password', edit ? 'New password' : 'Password', {autocomplete: 'new-password', placeholder: edit ? 'Leave blank to keep the current password' : undefined})}
     ${session.remoteStorage && !edit ? '<label>SFTP folder (optional)<input name="storageFolder" autocomplete="off" placeholder="New private folder"></label><p class="quiet">Choose a folder under the members directory. This user will have access to its existing contents.</p>' : ''}
     ${publicKeysLabel(user?.sshKeys || [])}
     <div class="row">${session.hostManagedAdmin ? '' : `<label class="choose-label"><input type="checkbox" name="admin"${user?.admin ? ' checked' : ''}>Admin access</label>`}${edit ? `<label class="choose-label"><input type="checkbox" name="disabled"${user.disabled ? ' checked' : ''}>Disable account</label>` : ''}</div>
@@ -2300,14 +2329,15 @@ function accountView(signal) {
   const systemUsers = openssh && session.systemAccountsURL
     ? `<p><a class="button" href="${escape(session.systemAccountsURL)}" target="_blank" rel="noopener noreferrer">Manage system users</a></p>` : '';
   const passwordSettings = `<section class="surface panel preferences"><h3>Password</h3><p class="subtle">Update your MyBackup sign-in password.</p>
-      <form id="password-form" class="stack"><label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required></label>
-        <label>New password<input name="password" type="password" autocomplete="new-password" required></label>
-        <label>Confirm new password<input name="confirm" type="password" autocomplete="new-password" required></label>
+      <form id="password-form" class="stack">
+        ${passwordField('account-current-password', 'Current password', {name: 'currentPassword'})}
+        ${passwordField('account-new-password', 'New password', {autocomplete: 'new-password'})}
+        ${passwordField('account-confirm-password', 'Confirm new password', {name: 'confirm', autocomplete: 'new-password', visibilityName: 'password confirmation'})}
         <p class="form-error" role="alert" hidden></p><button type="submit" class="button primary">Change password</button></form>
     </section>`;
   const sshKeySettings = openssh || session.standaloneSFTP ? '' : `<section class="surface panel preferences"><h3>SSH keys</h3><p class="subtle">Use a public key to sign in through your SFTP client.</p>
       <form id="keys-form" class="stack">${publicKeysLabel(session.sshKeys || [])}
-        <label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required></label>
+        ${passwordField('keys-current-password', 'Current password', {name: 'currentPassword'})}
         <p class="form-error" role="alert" hidden></p><button type="submit" class="button primary">Save SSH keys</button></form>
     </section>`;
   main.innerHTML = `${header('Settings', `Signed in as ${escape(session.username)}.`, button('Sign out', 'signout'))}
@@ -2344,6 +2374,7 @@ async function saveKeys(form, fields) {
   await api('/api/account', {method: 'PATCH', body: {currentPassword: fields.get('currentPassword'), sshKeys}});
   session.sshKeys = sshKeys;
   form.elements.currentPassword.value = '';
+  hidePasswords(form);
   showToast('SSH keys saved.');
 }
 
@@ -2509,6 +2540,12 @@ document.addEventListener('click', async (event) => {
     el('#file-name-filter').focus({preventScroll: true});
     return;
   }
+  const passwordToggle = event.target.closest('[data-password-toggle]');
+  if (passwordToggle) {
+    const input = passwordToggle.previousElementSibling;
+    setPasswordVisibility(input, input.type === 'password');
+    return;
+  }
   const target = event.target.closest('[data-action]');
   if (actionMenu.contains(event.target) && (target || event.target.closest('a'))) closeActionMenu(true);
   if (searchDialog.open && (event.target === searchDialog || event.target.closest('#close-file-search') ||
@@ -2519,6 +2556,15 @@ document.addEventListener('click', async (event) => {
   } catch (error) {
     showToast(error.message);
   }
+});
+
+document.addEventListener('mousedown', (event) => {
+  const toggle = event.target.closest('[data-password-toggle]');
+  if (toggle?.previousElementSibling === document.activeElement) event.preventDefault();
+});
+document.addEventListener('reset', (event) => hidePasswords(event.target));
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) hidePasswords(document);
 });
 
 document.addEventListener('submit', (event) => {

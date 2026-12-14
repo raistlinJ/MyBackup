@@ -109,17 +109,16 @@ func (h *handler) thumbnail(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, http.StatusNotFound, "This file has no thumbnail.")
 		return
 	}
-	h.serveJPEG(w, r, file, info, name, thumbnailEdge)
+	h.serveJPEG(w, r, file, info, name, thumbnailEdge, h.workspace(r).Root, false)
 }
 
-func (h *handler) serveJPEG(w http.ResponseWriter, r *http.Request, file storage.File, info fs.FileInfo, name string, edge int) {
+func (h *handler) serveJPEG(w http.ResponseWriter, r *http.Request, file storage.File, info fs.FileInfo, name string, edge int, root *storage.Root, guest bool) {
 	media := mediaFor(name)
 	key := thumbnailKey{file: file.Name(), edge: edge}
 	cache := &h.cache
 	if edge == fullSizeEdge {
 		cache = &h.fullSizeCache
 	}
-	root := h.workspace(r).Root
 	catalog, id := root.Catalog()
 	generation := root.Generation()
 	lookup := func() []byte {
@@ -162,7 +161,9 @@ func (h *handler) serveJPEG(w http.ResponseWriter, r *http.Request, file storage
 	modified := info.ModTime()
 	if media.isHEIF() {
 		// Older clients may have a preview of a different item with the same file mtime.
-		w.Header().Set("Cache-Control", "private, no-cache")
+		if !guest {
+			w.Header().Set("Cache-Control", "private, no-cache")
+		}
 		w.Header().Set("ETag", fmt.Sprintf(`"%x"`, sha256.Sum256(data)))
 		modified = time.Time{}
 	}

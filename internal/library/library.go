@@ -47,18 +47,26 @@ type BackgroundIndexes struct {
 	VisitDescriptions func(context.Context, func(*storage.Workspace))
 }
 
-// RegisterWithIndexes runs background work independently of browser sessions.
-func RegisterWithIndexes(mux *http.ServeMux, workspace func(*http.Request) *storage.Workspace, moveAccess func(*http.Request) func() bool, indexes BackgroundIndexes) func() {
+func newPreviewHandler() *handler {
 	ffmpeg, _ := exec.LookPath("ffmpeg")
 	heifConverter, _ := exec.LookPath("heif-thumbnailer")
 	if heifConverter == "" && runtime.GOOS == "darwin" {
 		heifConverter = "/usr/bin/sips"
 	}
-	h := &handler{
-		workspace: workspace, ffmpeg: ffmpeg, heifConverter: heifConverter, workers: make(chan struct{}, 2), scans: make(chan struct{}, 2),
+	return &handler{
+		ffmpeg: ffmpeg, heifConverter: heifConverter, workers: make(chan struct{}, 2),
 		fullSizeCache: thumbnailCache{maxBytes: 64 << 20},
-		mediaIndex:    newMediaIndex(), trashQueue: newDuplicateTrashQueue(), moveAccess: moveAccess,
 	}
+}
+
+// RegisterWithIndexes runs background work independently of browser sessions.
+func RegisterWithIndexes(mux *http.ServeMux, workspace func(*http.Request) *storage.Workspace, moveAccess func(*http.Request) func() bool, indexes BackgroundIndexes) func() {
+	h := newPreviewHandler()
+	h.workspace = workspace
+	h.scans = make(chan struct{}, 2)
+	h.mediaIndex = newMediaIndex()
+	h.trashQueue = newDuplicateTrashQueue()
+	h.moveAccess = moveAccess
 	mux.HandleFunc("GET /api/files", h.files)
 	mux.HandleFunc("GET /api/files/selection", h.fileSelection)
 	mux.HandleFunc("POST /api/files/download", h.downloadFiles)

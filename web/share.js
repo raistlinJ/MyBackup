@@ -8,11 +8,15 @@ const content = document.querySelector('#share-content');
 const replaceDialog = document.querySelector('#share-replace');
 const replaceForm = document.querySelector('#replace-form');
 const cancelReplace = document.querySelector('#cancel-replace');
+const mediaDialog = document.querySelector('#share-media-preview');
+const mediaPreview = mediaDialog.querySelector('.preview');
+const mediaLabels = {image: 'Photo', video: 'Video', audio: 'Audio'};
 const dates = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle: 'short'});
 const sizes = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1});
 const escapes = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'};
 let shareId = '';
 let currentPath = '';
+let currentView = '';
 let currentFiles = new Map();
 const selectedPaths = new Set();
 let listingRequest;
@@ -34,9 +38,10 @@ function size(bytes) {
   return `${sizes.format(bytes / 1024 ** index)} ${units[index]}`;
 }
 
-function address(path = '') {
+function address(path = '', view = currentView) {
   const parameters = new URLSearchParams({id: shareId});
   if (path) parameters.set('path', path);
+  if (view) parameters.set('view', view);
   return `/share?${parameters}`;
 }
 
@@ -49,6 +54,10 @@ function endpoint(path, file = false, replace = false) {
   const parameters = new URLSearchParams({path});
   if (replace) parameters.set('replace', '1');
   return `/api/public/shares/${encodeURIComponent(shareId)}${file ? '/file' : ''}?${parameters}`;
+}
+
+function mediaEndpoint(path, view) {
+  return `${endpoint(path, true)}&view=${view}`;
 }
 
 function feedback(output, message) {
@@ -141,19 +150,91 @@ function setVisibleSelection(checked) {
   updateShareSelection();
 }
 
+function showShareView(view) {
+  currentView = view;
+  for (const link of content.querySelectorAll('[data-share-view]')) {
+    if (link.dataset.shareView === view) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+  for (const panel of content.querySelectorAll('[data-share-panel]')) {
+    panel.hidden = panel.dataset.sharePanel !== view;
+  }
+  for (const link of content.querySelectorAll('[data-share-folder-link]')) {
+    const url = new URL(link.href);
+    url.searchParams.set('view', view);
+    link.href = url;
+  }
+}
+
+function mediaGallery(files) {
+  const folders = files.filter((item) => item.kind === 'folder');
+  const media = files.filter((item) => item.media);
+  const tiles = media.map((item) => {
+    const label = mediaLabels[item.media] || 'Media';
+    const thumbnail = item.media === 'image' || item.media === 'video'
+      ? `<img data-share-thumbnail src="${escape(mediaEndpoint(item.path, 'thumbnail'))}" alt="" loading="lazy" decoding="async">` : '';
+    return `<button type="button" class="surface share-media-tile" data-preview-path="${escape(item.path).replaceAll('\r', '&#13;')}">
+      <span class="share-media-art" aria-hidden="true">${label}${thumbnail}${item.media === 'video' ? '<span class="share-play">▶</span>' : ''}</span>
+      <span class="share-media-name break">${escape(item.name)}</span>
+    </button>`;
+  });
+  return `
+    ${folders.length ? `<nav class="row share-media-folders" aria-label="Shared folders">${folders.map((item) =>
+      `<a class="button secondary small break" data-share-folder-link href="${escape(address(item.path))}">${escape(item.name)}</a>`).join('')}</nav>` : ''}
+    ${tiles.length ? `<div class="share-media-grid">${tiles.join('')}</div>` :
+      '<div class="surface empty"><h2>No media in this folder</h2></div>'}`;
+}
+
+function openMedia(item) {
+  const image = item.media === 'image';
+  const player = document.createElement(image ? 'img' : item.media);
+  const status = document.createElement('p');
+  status.className = 'preview-loading';
+  status.setAttribute('role', 'status');
+  status.textContent = 'Loading preview…';
+  player.hidden = image;
+  if (image) player.alt = item.name;
+  else {
+    player.controls = true;
+    player.preload = 'metadata';
+    if (item.media === 'video') player.playsInline = true;
+  }
+  player.addEventListener(image ? 'load' : 'loadedmetadata', () => {
+    status.hidden = true;
+    player.hidden = false;
+  }, {once: true});
+  player.addEventListener('error', () => {
+    player.hidden = true;
+    status.hidden = false;
+    status.textContent = 'Preview unavailable. You can download the original.';
+  }, {once: true});
+  mediaDialog.querySelector('h2').textContent = item.name;
+  mediaDialog.querySelector('[download]').href = endpoint(item.path, true);
+  mediaPreview.replaceChildren(status, player);
+  mediaDialog.showModal();
+  player.src = mediaEndpoint(item.path, 'preview');
+}
+
 function listing(share) {
   const writable = share.mode === 'write';
   const collection = share.kind === 'collection';
   const selectable = collection || share.kind === 'folder';
   const files = share.items || [];
   currentPath = share.path;
+  currentView ||= share.mediaOnly ? 'media' : 'files';
   currentFiles = new Map(files.map((item) => [item.path, item]));
   content.innerHTML = `<header class="page-header">
       <div><h1 class="break" tabindex="-1">${escape(share.name)}</h1><p class="subtle">Access ends ${escape(date(share.expiresAt))}.</p></div>
       <span class="pill">${writable ? 'Read &amp; write' : 'Read-only'}</span>
     </header>
+    <nav class="share-tabs" aria-label="Share views">
+      <a data-share-view="media" href="${escape(address(share.path, 'media'))}">Media</a>
+      <a data-share-view="files" href="${escape(address(share.path, 'files'))}">Files</a>
+    </nav>
     ${breadcrumbs(share.name, share.path)}
     <p class="share-feedback" id="upload-feedback" role="status" hidden></p>
+    <section data-share-panel="media" aria-label="Shared media"${currentView === 'media' ? '' : ' hidden'}>${mediaGallery(files)}</section>
+    <section data-share-panel="files" aria-label="Shared files"${currentView === 'files' ? '' : ' hidden'}>
     <div class="share-list">
       ${files.length ? `<div class="surface table-panel"><table class="data-table guest-file-table" role="table" aria-label="Shared files">
         <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">${selectable ? `<div class="file-select-name"><label class="share-select" title="Select all in this folder">
@@ -180,7 +261,9 @@ function listing(share) {
         <p class="form-error" role="alert" hidden></p>
       </form>
     </section>` : ''}
-    ${selectable ? selectionBar() : ''}`;
+    ${selectable ? selectionBar() : ''}
+    </section>`;
+  showShareView(currentView);
   updateShareSelection();
 }
 
@@ -196,7 +279,8 @@ async function load(focusHeading = false) {
   const source = location.href;
   content.setAttribute('aria-busy', 'true');
   try {
-    const share = await request(endpoint(currentPath), {signal});
+    const classify = !currentPath && !currentView ? '&classify=1' : '';
+    const share = await request(`${endpoint(currentPath)}${classify}`, {signal});
     if (!signal.aborted && location.href === source) {
       listing(share);
       if (focusHeading) content.querySelector('h1').focus();
@@ -308,6 +392,7 @@ claimForm.addEventListener('submit', async (event) => {
     if (location.hash.slice(1) !== token) return;
     setShareId(result.id);
     currentPath = '';
+    currentView = '';
     history.replaceState(null, '', address());
     claim.hidden = true;
     content.hidden = false;
@@ -348,12 +433,24 @@ content.addEventListener('change', (event) => {
 });
 
 content.addEventListener('click', (event) => {
+  const tab = event.target.closest('[data-share-view]');
   const folder = event.target.closest('[data-share-folder-link]');
-  if (folder && !uploading && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+  if ((tab || folder) && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
     event.preventDefault();
-    history.pushState(null, '', folder.href);
-    window.scrollTo(0, 0);
-    openLocation(true);
+    if (tab && tab.dataset.shareView !== currentView && !listingRequest) {
+      history.pushState(null, '', tab.href);
+      showShareView(tab.dataset.shareView);
+    } else if (folder && !uploading) {
+      history.pushState(null, '', folder.href);
+      window.scrollTo(0, 0);
+      openLocation(true);
+    }
+    return;
+  }
+  const preview = event.target.closest('[data-preview-path]');
+  if (preview) {
+    const item = currentFiles.get(preview.dataset.previewPath);
+    if (item?.media) openMedia(item);
     return;
   }
   if (event.target.closest('#clear-share-selection')) {
@@ -373,6 +470,21 @@ content.addEventListener('click', (event) => {
   replaceDialog.showModal();
 });
 
+content.addEventListener('error', (event) => {
+  if (event.target.matches('[data-share-thumbnail]')) event.target.hidden = true;
+}, true);
+
+mediaDialog.querySelector('button').addEventListener('click', () => mediaDialog.close());
+mediaDialog.addEventListener('close', () => {
+  const player = mediaPreview.querySelector('audio, video');
+  if (player) {
+    player.pause();
+    player.removeAttribute('src');
+    player.load();
+  }
+  mediaPreview.replaceChildren();
+});
+
 replaceForm.addEventListener('submit', (event) => {
   event.preventDefault();
   upload(replaceForm, replacementPath, true);
@@ -385,6 +497,9 @@ function openLocation(focusHeading = false) {
   const parameters = new URLSearchParams(location.search);
   setShareId(parameters.get('id') || '');
   currentPath = parameters.get('path') || '';
+  const view = parameters.get('view');
+  currentView = view === 'media' || view === 'files' ? view : '';
+  if (mediaDialog.open) mediaDialog.close();
   const awaitingClaim = location.hash.length > 1;
   content.hidden = awaitingClaim;
   claim.hidden = !awaitingClaim;

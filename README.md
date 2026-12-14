@@ -2,7 +2,21 @@
 
 Back up photos and videos from your iPhone or iPad to a server you control. Open MyBackup in a browser to browse your media, manage files, and share albums or individual files.
 
-[Get the iOS app](https://apps.apple.com/us/app/mybackup-sftp-photo-video/id6845248187) · [Run the server](#run-the-server) · [Server setup guide](docs/server-setup.md)
+[Run the server](#run-the-server) · [Server setup guide](docs/server-setup.md)
+
+## MyBackup for iPhone and iPad
+
+[Download MyBackup on the App Store](https://apps.apple.com/us/app/mybackup-sftp-photo-video/id6845248187) for iOS and iPadOS 17 or later.
+
+<p>
+  <a href="docs/screenshots/ios-media.webp"><img src="docs/screenshots/ios-media.webp" width="218" alt="MyBackup on iPhone showing the Media gallery with photos grouped by date"></a>
+  <a href="docs/screenshots/ios-backup.webp"><img src="docs/screenshots/ios-backup.webp" width="218" alt="MyBackup on iPhone showing Back up now, automatic backup settings, and backup status"></a>
+  <a href="docs/screenshots/ios-verify.webp"><img src="docs/screenshots/ios-verify.webp" width="218" alt="MyBackup on iPhone showing the results of a completed backup verification"></a>
+</p>
+
+Choose **MyBackup Server** in the iOS app, enter your server’s HTTPS address, and sign in. Open **Backup** and tap **Back up now** for the first upload. You can also enable automatic backups, browse your uploaded photos, and verify your backups from the app.
+
+Already have an SFTP server? Choose **SFTP** in the app to back up directly to it. MyBackup Server can also provide a web gallery and share links for that storage. [Connect existing SFTP storage](docs/server-setup.md#store-originals-on-an-sftp-server)
 
 ## Run the server
 
@@ -29,20 +43,6 @@ You’ll need Git and Docker with Compose. Run these commands on the computer th
 If the server is remote, run `ssh -L 8080:127.0.0.1:8080 user@server` from your computer, then open the same local URL while the SSH session is open.
 
 To connect from your iPhone or share links with others, give the server a reachable HTTPS address with a trusted certificate. [Set up HTTPS](docs/server-setup.md#add-https-with-nginx)
-
-## MyBackup for iPhone and iPad
-
-Choose **MyBackup Server** in the iOS app, enter your server’s HTTPS address, and sign in. Open **Backup** and tap **Back up now** for the first upload. You can also enable automatic backups, browse your uploaded photos, and verify your backups from the app.
-
-<p>
-  <a href="docs/screenshots/ios-media.webp"><img src="docs/screenshots/ios-media.webp" width="218" alt="MyBackup on iPhone showing the Media gallery with photos grouped by date"></a>
-  <a href="docs/screenshots/ios-backup.webp"><img src="docs/screenshots/ios-backup.webp" width="218" alt="MyBackup on iPhone showing Back up now, automatic backup settings, and backup status"></a>
-  <a href="docs/screenshots/ios-verify.webp"><img src="docs/screenshots/ios-verify.webp" width="218" alt="MyBackup on iPhone showing the results of a completed backup verification"></a>
-</p>
-
-Already have an SFTP server? Choose **SFTP** in the app to back up directly to it. MyBackup Server can also provide a web gallery and share links for that storage. [Connect existing SFTP storage](docs/server-setup.md#store-originals-on-an-sftp-server)
-
-[Download MyBackup on the App Store](https://apps.apple.com/us/app/mybackup-sftp-photo-video/id6845248187) for iOS and iPadOS 17 or later.
 
 ## MyBackup in your browser
 

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io/fs"
 	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -22,6 +23,7 @@ const (
 	mediaIndexTTL        = 15 * time.Second
 	mediaIndexWorkspaces = 32
 	mediaIndexWorkers    = 4
+	mediaStartupLimit    = 24
 )
 
 type datedMedia struct {
@@ -75,6 +77,7 @@ type mediaWorkspace struct {
 	workspace *storage.Workspace
 	refresh   chan struct{}
 	versions  atomic.Pointer[mediaVersions]
+	startup   atomic.Pointer[[]entry]
 }
 
 type mediaIndex struct {
@@ -139,7 +142,15 @@ func (state *mediaWorkspace) snapshot(ctx context.Context, h *handler, force boo
 			return nil, err
 		}
 	}
-	snapshot, err := h.scanMedia(ctx, root, current, force)
+	var publishStartup func([]entry)
+	if current == nil {
+		publishStartup = func(items []entry) {
+			copy := slices.Clone(items)
+			state.startup.Store(&copy)
+		}
+		defer state.startup.Store(nil)
+	}
+	snapshot, err := h.scanMedia(ctx, root, current, force, publishStartup)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +178,7 @@ type pendingMedia struct {
 	record *mediaRecord
 }
 
-func (h *handler) scanMedia(ctx context.Context, root *storage.Root, previous *mediaSnapshot, force bool) (*mediaSnapshot, error) {
+func (h *handler) scanMedia(ctx context.Context, root *storage.Root, previous *mediaSnapshot, force bool, publishStartup func([]entry)) (*mediaSnapshot, error) {
 	catalog, id := root.Catalog()
 	generation := root.Generation()
 	var disk, mapNow map[string]storage.CatalogEntry
@@ -185,6 +196,8 @@ func (h *handler) scanMedia(ctx context.Context, root *storage.Root, previous *m
 	}
 	records := make(map[string]*mediaRecord, len(known))
 	var pending []pendingMedia
+	var startup []entry
+	startupCounts := make(map[string]int)
 	err := walkFiles(ctx, root, ".", func(name string, file fs.DirEntry) error {
 		if catalog == nil && mediaFor(name).kind == "" {
 			return nil
@@ -197,6 +210,13 @@ func (h *handler) scanMedia(ctx context.Context, root *storage.Root, previous *m
 			return nil
 		}
 		kind := mediaFor(name).kind
+		if publishStartup != nil && kind != "" && startupCounts[kind] < mediaStartupLimit {
+			startup = append(startup, h.entry(name, info))
+			startupCounts[kind]++
+			if startupCounts[kind] == 1 || startupCounts[kind]%6 == 0 {
+				publishStartup(startup)
+			}
+		}
 		if catalog != nil {
 			item := storage.CatalogEntry{Size: info.Size(), Modified: info.ModTime().UnixNano(), Kind: kind}
 			mapNow[name] = item
@@ -220,6 +240,9 @@ func (h *handler) scanMedia(ctx context.Context, root *storage.Root, previous *m
 	})
 	if err != nil {
 		return nil, err
+	}
+	if len(startup) > 0 {
+		publishStartup(startup)
 	}
 	if previous != nil && len(pending) == 0 && len(records) == len(known) && (catalog == nil || maps.Equal(disk, mapNow)) {
 		return &mediaSnapshot{revision: previous.revision, records: previous.records, months: previous.months}, nil

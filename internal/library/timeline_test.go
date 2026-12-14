@@ -8,7 +8,47 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+
+	"mybackup/internal/storage"
 )
+
+func TestMediaTimelineStartupIncludesOnlyDiscoveredItemsInScope(t *testing.T) {
+	workspace, _ := testLibrary(t)
+	if err := workspace.Root.MkdirAll("files/Album", 0700); err != nil {
+		t.Fatal(err)
+	}
+	h := &handler{
+		workspace:  func(*http.Request) *storage.Workspace { return workspace },
+		mediaIndex: newMediaIndex(),
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/media/timeline", h.mediaTimeline)
+	url := "/api/media/timeline?path=Album&kind=image&startup=1&first=24"
+	read := func() []entry {
+		t.Helper()
+		var page struct {
+			Starting bool
+			Items    []entry
+		}
+		resp := request(t, mux, "GET", url, "", http.StatusOK)
+		if err := json.Unmarshal(resp.Body.Bytes(), &page); err != nil || !page.Starting {
+			t.Fatalf("expected a startup result: %s, %v", resp.Body, err)
+		}
+		return page.Items
+	}
+	if items := read(); len(items) != 0 {
+		t.Fatalf("discovered media before inventory started: %+v", items)
+	}
+	discovered := []entry{
+		{Path: "Album/photo.jpg", Kind: "image"},
+		{Path: "Album/clip.mp4", Kind: "video"},
+		{Path: "Albums/other.jpg", Kind: "image"},
+	}
+	h.mediaIndex.forWorkspace(workspace).startup.Store(&discovered)
+	if items := read(); len(items) != 1 || items[0].Path != "Album/photo.jpg" {
+		t.Fatalf("startup showed media outside the requested folder or type: %+v", items)
+	}
+}
 
 func TestMediaTimelineOrdersAndVersionsScopedMonthPages(t *testing.T) {
 	workspace, mux := testLibrary(t)
@@ -35,6 +75,10 @@ func TestMediaTimelineOrdersAndVersionsScopedMonthPages(t *testing.T) {
 		Total             int
 		Revision          string
 		WorkspaceRevision string
+		FirstPage         struct {
+			Month string
+			Items []datedMedia
+		}
 	}
 	timeline := func(refresh string) timelinePage {
 		t.Helper()
@@ -45,9 +89,12 @@ func TestMediaTimelineOrdersAndVersionsScopedMonthPages(t *testing.T) {
 		}
 		return page
 	}
-	first := timeline("")
+	first := timeline("&first=24")
 	if first.Total != 3 || len(first.Months) != 2 || first.Months[0] != (mediaMonthSummary{"2021-07", 1, 1}) || first.Months[1] != (mediaMonthSummary{"2021-06", 2, 2}) {
 		t.Fatalf("unexpected month order or scoped counts: %+v", first)
+	}
+	if first.FirstPage.Month != "2021-07" || len(first.FirstPage.Items) != 1 || first.FirstPage.Items[0].Path != "Album/next-month.tiff" {
+		t.Fatalf("unexpected inline first page: %+v", first.FirstPage)
 	}
 	if identical := timeline("&refresh=1"); identical.Revision != first.Revision {
 		t.Fatalf("unchanged scan advanced the timeline revision: %+v", identical)
@@ -91,6 +138,10 @@ func TestMediaTimelineOrdersAndVersionsScopedMonthPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	workspace.MarkChanged()
+	cached := timeline("&startup=1&first=24")
+	if cached.Revision != updated.Revision || cached.Total != 4 || cached.WorkspaceRevision != updated.WorkspaceRevision {
+		t.Fatalf("startup did not return the existing snapshot immediately: %+v", cached)
+	}
 	updated = timeline("")
 	if updated.Total != 3 || updated.WorkspaceRevision != "1" {
 		t.Fatalf("workspace change did not update the snapshot: %+v", updated)

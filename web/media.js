@@ -66,8 +66,9 @@ function mediaDay(timestamp) {
 }
 
 function mediaCard(item) {
+  const detail = item.date ? `${item.path} · ${mediaDay(item.date)}` : item.path;
   return `<div class="media-tile">${shareCheckbox(item)}<button type="button" class="media-card media-card-${item.kind}" data-action="preview" data-value="${escape(item.path)}"
-    aria-label="Open ${escape(item.name)}" title="${escape(item.path)} · ${escape(mediaDay(item.date))}">${thumb(item)}
+    aria-label="Open ${escape(item.name)}" title="${escape(detail)}">${thumb(item)}
     <span class="media-label">${escape(item.name)}</span></button></div>`;
 }
 
@@ -90,15 +91,17 @@ async function mediaView(signal) {
     <div class="toolbar media-toolbar"><nav id="media-type-filters" class="filter-group" aria-label="Media type">${buttons}</nav>${menuButton(mediaType, 'media-type-filters', `Media type · ${mediaType}`)}${shareSelectionControls()}</div>
     ${kind === 'video' || kind === 'audio' ? '' : mediaDescriptionSearch()}
     ${path ? `<p class="breadcrumbs">${linkButton('All folders', '#media', 'plain small')}<span aria-current="location">${escape(path)}</span></p>` : ''}
-    <div id="items"><div class="surface load-state" role="status">Loading media timeline…</div></div>${shareSelectionToolbar()}`;
+    <p class="quiet media-refresh-status" id="media-refresh-status" role="status" hidden></p><div id="items"></div>${shareSelectionToolbar()}`;
 
   const container = el('#items');
+  const refreshStatus = el('#media-refresh-status');
   let snapshot;
   let revision;
   let workspaceRevision;
   let lastRead = -Infinity;
   let pending;
   let searching = false;
+  let startup;
   let positionTimer;
 
   function savePosition() {
@@ -114,29 +117,7 @@ async function mediaView(signal) {
     entries.clear();
   }
 
-  async function update(force, observedRevision) {
-    if (searching) return;
-    let result;
-    try {
-      result = await api(endpoint('media/timeline', path, {kind, ...(force ? {refresh: '1'} : {})}), {signal});
-    } catch (error) {
-      if (signal.aborted || searching) return;
-      if (!path || error.status !== 404) throw error;
-      lastRead = performance.now();
-      workspaceRevision = observedRevision;
-      if (revision !== 'missing') {
-        revision = 'missing';
-        clearGallery();
-        const parent = path.split('/').slice(0, -1).join('/');
-        const href = parent ? withQuery('#media', {kind, path: parent}) : '#media';
-        container.innerHTML = empty('folder', 'Folder unavailable', 'This folder may have been moved or deleted.',
-          linkButton(parent ? 'Open parent folder' : 'Open all folders', href));
-      }
-      return;
-    }
-    if (signal.aborted || searching) return;
-    lastRead = performance.now();
-    workspaceRevision = result.workspaceRevision ?? observedRevision;
+  function displayTimeline(result) {
     if (revision === result.revision) return;
     revision = result.revision;
     const anchor = snapshot?.anchor() ?? savedTimelinePositions.get(timelineView);
@@ -150,6 +131,41 @@ async function mediaView(signal) {
     snapshot.restore(anchor);
   }
 
+  async function update(force, observedRevision) {
+    if (searching) return;
+    let result;
+    try {
+      result = await api(endpoint('media/timeline', path, {kind, first: MEDIA_CHUNK_SIZE, ...(force ? {refresh: '1'} : {})}), {signal});
+    } catch (error) {
+      if (signal.aborted || searching) return;
+      if (!path || error.status !== 404) {
+        if (!snapshot && !container.querySelector('.media-card')) throw error;
+        refreshStatus.textContent = 'Could not update the media timeline. Try Refresh.';
+        refreshStatus.hidden = false;
+        return;
+      }
+      startup?.abort();
+      refreshStatus.hidden = true;
+      lastRead = performance.now();
+      workspaceRevision = observedRevision;
+      if (revision !== 'missing') {
+        revision = 'missing';
+        clearGallery();
+        const parent = path.split('/').slice(0, -1).join('/');
+        const href = parent ? withQuery('#media', {kind, path: parent}) : '#media';
+        container.innerHTML = empty('folder', 'Folder unavailable', 'This folder may have been moved or deleted.',
+          linkButton(parent ? 'Open parent folder' : 'Open all folders', href));
+      }
+      return;
+    }
+    if (signal.aborted || searching) return;
+    startup?.abort();
+    refreshStatus.hidden = true;
+    lastRead = performance.now();
+    workspaceRevision = result.workspaceRevision ?? observedRevision;
+    displayTimeline(result);
+  }
+
   function read(force = false, observedRevision) {
     if (!pending) {
       pending = update(force, observedRevision).finally(() => { pending = undefined; });
@@ -157,12 +173,46 @@ async function mediaView(signal) {
     return pending;
   }
 
+  function openTimeline() {
+    if (searching || signal.aborted) return;
+    startup?.abort();
+    const controller = new AbortController();
+    startup = controller;
+    const startupSignal = controller.signal;
+    signal.addEventListener('abort', () => controller.abort(), {once: true, signal: startupSignal});
+    const previewGrid = (tiles) => `<div class="media-months media-startup"><div class="media-month-chunks">
+      <div class="media-chunk"><div class="gallery-grid">${tiles}</div></div></div></div>`;
+    container.innerHTML = previewGrid('<span class="media-placeholder" aria-hidden="true"></span>'.repeat(12));
+    refreshStatus.textContent = 'Finding media on the server…';
+    refreshStatus.hidden = false;
+    let previewCount = 0;
+    watchUpdates(startupSignal, async () => {
+      const early = await api(endpoint('media/timeline', path, {kind, startup: '1', first: MEDIA_CHUNK_SIZE}), {signal: startupSignal});
+      if (startupSignal.aborted) return;
+      if (!early.starting) {
+        controller.abort();
+        displayTimeline(early);
+        refreshStatus.textContent = 'Checking for updates…';
+      } else if (early.items.length > previewCount) {
+        const added = early.items.slice(previewCount);
+        remember(added);
+        if (previewCount === 0) container.innerHTML = previewGrid(added.map(mediaCard).join(''));
+        else container.querySelector('.gallery-grid').insertAdjacentHTML('beforeend', added.map(mediaCard).join(''));
+        previewCount = early.items.length;
+        refreshStatus.textContent = 'Loading media timeline…';
+      }
+    }, true, () => 650);
+    return read().finally(() => controller.abort());
+  }
+
   const descriptions = mountMediaDescription(path, signal, (active) => {
     if (active) savePosition();
+    startup?.abort();
+    refreshStatus.hidden = true;
     searching = active;
     clearGallery();
     revision = undefined;
-    if (!active) return read();
+    if (!active) return openTimeline();
   }, (change) => {
     const anchor = snapshot?.anchor();
     change();
@@ -178,13 +228,13 @@ async function mediaView(signal) {
     snapshot?.dispose();
   }, {once: true});
   try {
-    await read();
+    await openTimeline();
   } finally {
     watchChanges(signal, (current, resumed) => {
       if (resumed || current !== workspaceRevision || performance.now() - lastRead >= FILESYSTEM_REFRESH_MS) {
         return read(resumed, current);
       }
-    });
+    }, () => !searching);
   }
 }
 
@@ -203,6 +253,8 @@ function mountMediaTimeline(container, path, kind, result, reload) {
   let scrollFrame;
   let activeMonth;
   let activeYear;
+  const thumbnails = new Map([...container.querySelectorAll('img[data-thumb].loaded')]
+    .slice(0, MEDIA_CHUNK_SIZE * 3).map((image) => [image.getAttribute('src'), image]));
 
   const years = new Map();
   for (const month of months) {
@@ -425,7 +477,7 @@ function mountMediaTimeline(container, path, kind, result, reload) {
       }
       updateMonthCheckbox(month);
       chunk.items = items;
-      chunk.node.innerHTML = `<div class="gallery-grid">${items.map(mediaCard).join('')}</div>`;
+      replaceItems(`<div class="gallery-grid">${items.map(mediaCard).join('')}</div>`, chunk.node, thumbnails);
       rendered.set(chunk, items);
       trimRendered();
     } catch (error) {
@@ -550,6 +602,14 @@ function mountMediaTimeline(container, path, kind, result, reload) {
   }, {signal});
   window.addEventListener('scroll', trackScroll, {signal, passive: true});
   window.addEventListener('resize', trackScroll, {signal});
+
+  if (result.firstPage) {
+    const firstChunk = months[byMonth.get(result.firstPage.month)]?.chunks[0];
+    if (firstChunk && result.firstPage.items.length === firstChunk.count) {
+      pages.set(firstChunk, result.firstPage.items);
+      load(firstChunk);
+    }
+  }
 
   return {
     images: {

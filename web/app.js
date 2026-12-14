@@ -473,14 +473,17 @@ function watchUpdates(signal, update, immediately = false, interval = () => CHAN
   schedule();
 }
 
-function replaceItems(markup) {
-  const container = el('#items');
+function replaceItems(markup, container = el('#items'), thumbnails) {
   const next = document.createElement('template');
   next.innerHTML = markup;
-  const thumbnails = new Map([...container.querySelectorAll('img[data-thumb]')].map((image) => [image.getAttribute('src'), image]));
+  thumbnails ??= new Map([...container.querySelectorAll('img[data-thumb]')].map((image) => [image.getAttribute('src'), image]));
   for (const image of next.content.querySelectorAll('img[data-thumb]')) {
-    const previous = thumbnails.get(image.getAttribute('src'));
-    if (previous) image.replaceWith(previous);
+    const src = image.getAttribute('src');
+    const previous = thumbnails.get(src);
+    if (previous) {
+      image.replaceWith(previous);
+      thumbnails.delete(src);
+    }
   }
   container.replaceChildren(next.content);
 }
@@ -565,9 +568,13 @@ function previewVersion(item) {
   return isHEIF(item) ? `${version || ''}-primary` : version;
 }
 
+function thumbnailURL(item) {
+  return endpoint('thumb', item.path, {v: previewVersion(item)});
+}
+
 function thumb(item, compact = false) {
   const image = ['image', 'video'].includes(item.kind)
-    ? `<img src="${escape(endpoint('thumb', item.path, {v: previewVersion(item)}))}" alt="" loading="lazy" decoding="async" data-thumb>` : '';
+    ? `<img src="${escape(thumbnailURL(item))}" alt="" loading="lazy" decoding="async" data-thumb>` : '';
   const play = !compact && item.kind === 'video' ? icon('play', 'play-icon') : '';
   return `<span class="${compact ? 'mini-art' : 'media-art'}" aria-hidden="true">${icon(item.kind)}${image}${play}</span>`;
 }
@@ -1216,7 +1223,7 @@ function previewPlayer(item) {
     const heif = isHEIF(item);
     const preview = item.previewable
       ? `<img alt="${escape(item.name)}" data-preview hidden>
-        ${heif ? `<img alt="${escape(item.name)}" data-preview-thumbnail hidden>` : ''}
+        <img alt="" data-preview-thumbnail hidden>
         ${imagePreviewLoading(heif ? 'Preparing preview…' : 'Loading preview…')}`
       : unavailable;
     return `<div class="image-preview">${preview}</div>`;
@@ -1224,10 +1231,29 @@ function previewPlayer(item) {
   const path = item.path;
   const src = escape(endpoint('preview', path, {v: previewVersion(item)}));
   const types = {
-    video: `<video controls playsinline preload="metadata" src="${src}" data-preview></video>`,
+    video: `<video controls playsinline preload="metadata" poster="${escape(thumbnailURL(item))}" src="${src}" data-preview></video>`,
     audio: `<audio controls preload="metadata" src="${src}" data-preview></audio>`,
   };
   return item.previewable && types[item.kind] ? types[item.kind] : unavailable;
+}
+
+function showImageThumbnail(placeholder, item, signal) {
+  const tile = main.querySelector(`[data-action="preview"][data-value="${CSS.escape(item.path)}"] img[data-thumb]`);
+  if (tile?.complete && tile.naturalWidth > 0) {
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('2d');
+    if (context) {
+      canvas.width = tile.naturalWidth;
+      canvas.height = tile.naturalHeight;
+      canvas.dataset.previewThumbnail = '';
+      canvas.setAttribute('aria-hidden', 'true');
+      context.drawImage(tile, 0, 0);
+      placeholder.replaceWith(canvas);
+      return canvas;
+    }
+  }
+  loadPreviewThumbnail(placeholder, thumbnailURL(item), signal);
+  return placeholder;
 }
 
 async function loadImagePreview(item) {
@@ -1238,30 +1264,35 @@ async function loadImagePreview(item) {
   imageViewer.previewRequest = new AbortController();
   const {signal} = imageViewer.previewRequest;
   const loading = preview.querySelector('[data-preview-loading]');
-  const thumbnail = preview.querySelector('[data-preview-thumbnail]');
+  const thumbnail = showImageThumbnail(preview.querySelector('[data-preview-thumbnail]'), item, signal);
   function showLoadedPreview() {
     loading.remove();
-    thumbnail?.remove();
+    thumbnail.removeAttribute('src');
+    thumbnail.remove();
     image.hidden = false;
+  }
+  function showFailedPreview() {
+    loading.querySelector('[role="status"]').textContent = PREVIEW_UNAVAILABLE;
+    loading.querySelector('progress').hidden = true;
+    loading.querySelector('[data-preview-percent]').hidden = true;
   }
 
   const src = endpoint('preview', item.path, {v: previewVersion(item)});
-  if (!thumbnail) {
+  if (!isHEIF(item)) {
     signal.addEventListener('abort', () => image.removeAttribute('src'), {once: true});
     image.addEventListener('load', showLoadedPreview, {once: true, signal});
-    image.addEventListener('error', () => showPreviewUnavailable(image), {once: true, signal});
+    image.addEventListener('error', showFailedPreview, {once: true, signal});
     image.src = src;
     return;
   }
 
-  loadPreviewThumbnail(thumbnail, endpoint('thumb', item.path, {v: previewVersion(item), cached: '1'}), signal);
-
   try {
     const blob = await downloadImagePreview(src, loading, signal, 'Downloading preview…');
+    loading.querySelector('[role="status"]').textContent = 'Opening preview…';
     await showPreviewBlob(image, blob, signal);
     if (!signal.aborted) showLoadedPreview();
   } catch {
-    if (!signal.aborted) showPreviewUnavailable(image);
+    if (!signal.aborted) showFailedPreview();
   }
 }
 

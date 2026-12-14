@@ -75,18 +75,54 @@ func (h *handler) mediaTimeline(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	snapshot, err := state.snapshot(r.Context(), h, r.URL.Query().Get("refresh") == "1")
-	if err != nil {
-		if r.Context().Err() == nil {
-			fileError(w, err)
+	query := r.URL.Query()
+	var snapshot *mediaSnapshot
+	if query.Get("startup") == "1" {
+		if versions := state.versions.Load(); versions != nil {
+			snapshot = versions.current
+		} else {
+			items := make([]entry, 0, mediaStartupLimit)
+			if startup := state.startup.Load(); startup != nil {
+				for _, item := range *startup {
+					if filter.matches(datedMedia{entry: item}) {
+						items = append(items, item)
+						if len(items) == mediaStartupLimit {
+							break
+						}
+					}
+				}
+			}
+			jsonResponse(w, struct {
+				Starting bool    `json:"starting"`
+				Items    []entry `json:"items"`
+			}{true, items})
+			return
 		}
-		return
+	} else {
+		var err error
+		snapshot, err = state.snapshot(r.Context(), h, query.Get("refresh") == "1")
+		if err != nil {
+			if r.Context().Err() == nil {
+				fileError(w, err)
+			}
+			return
+		}
 	}
+	type firstPage struct {
+		Month string       `json:"month"`
+		Items []datedMedia `json:"items"`
+	}
+	firstLimit, _ := strconv.Atoi(query.Get("first"))
+	var first *firstPage
 	months := make([]mediaMonthSummary, 0, len(snapshot.months))
 	total := 0
 	for _, month := range snapshot.months {
 		summary := month.summary(filter)
 		if summary.Count > 0 {
+			if first == nil && firstLimit > 0 {
+				items, _ := month.page(filter, 0, min(firstLimit, mediaStartupLimit))
+				first = &firstPage{month.month, items}
+			}
 			months = append(months, summary)
 			total += summary.Count
 		}
@@ -96,7 +132,8 @@ func (h *handler) mediaTimeline(w http.ResponseWriter, r *http.Request) {
 		Total             int                 `json:"total"`
 		Revision          string              `json:"revision"`
 		WorkspaceRevision string              `json:"workspaceRevision"`
-	}{months, total, snapshot.revision, strconv.FormatUint(snapshot.workspaceRevision, 10)})
+		FirstPage         *firstPage          `json:"firstPage,omitempty"`
+	}{months, total, snapshot.revision, strconv.FormatUint(snapshot.workspaceRevision, 10), first})
 }
 
 func (h *handler) mediaMonth(w http.ResponseWriter, r *http.Request) {

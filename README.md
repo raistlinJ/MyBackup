@@ -262,7 +262,7 @@ If the browser detects SFTP changes while you review results, it prompts you to 
 
 In **Files**, use the Share action on a file or folder. Choose **Read-only** for browsing and downloading, or **Read & write** to also allow uploads to a shared folder and explicit replacement of shared files. Set a maximum number of uses or choose **Public (unlimited)** to let anyone with the link open it. Choose an expiration or **Never expires**, then copy the link.
 
-The recipient opens the link and selects **Open share**. This counts as one use and grants that browser access for up to one hour, bounded by the link's expiry. They can refresh the guest page during that session. Use **Shares** to track uses and revoke access.
+The recipient opens the link and selects **Open share**. This counts as one use and grants that browser access for up to one hour, bounded by the link's expiry. They can refresh the guest page during that session. Under **Shares**, choose **Edit link** to change the use limit or start a new expiration period. Previous uses count toward the updated limit. Older links that ran out of uses may need a replacement URL when you allow more uses. Choose **Revoke** to end access immediately.
 
 On a shared-folder link, select files and folders individually or use **Select all** in the current folder. Choose **Download selected** to save them together as a ZIP with their folder structure.
 

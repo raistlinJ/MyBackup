@@ -1478,16 +1478,33 @@ async function saveSharedFolder(fields, form) {
   if (form.isConnected && dialog.open) createShareForm('', folder);
 }
 
+function shareLinkFields(share) {
+  const maximum = share?.maxUses ?? 1;
+  const isPublic = maximum === 0;
+  return `<label>Link uses<select name="useMode"><option value="limited">Limited</option><option value="public"${isPublic ? ' selected' : ''}>Public (unlimited)</option></select></label>
+    <label${isPublic ? ' hidden' : ''}>Maximum uses<input name="maxUses" type="number" min="1" max="${Number.MAX_SAFE_INTEGER}" step="1" value="${maximum || 1}" required${isPublic ? ' disabled' : ''}></label>
+    <label>Link expiration<select name="expiresInHours">
+      ${share ? '<option value="keep" selected>Keep current expiration</option>' : ''}
+      <option value="1">1 hour</option><option value="24"${share ? '' : ' selected'}>24 hours</option><option value="168">7 days</option><option value="never">Never expires</option>
+    </select></label>`;
+}
+
+function shareLinkSettings(fields) {
+  const lifetime = fields.get('expiresInHours');
+  const settings = {maxUses: fields.get('useMode') === 'public' ? 0 : Number(fields.get('maxUses'))};
+  if (lifetime === 'never') settings.neverExpires = true;
+  else if (lifetime !== 'keep') settings.expiresInHours = Number(lifetime);
+  return settings;
+}
+
 function createShareForm(path, folder) {
   const target = folder ? `data-folder-id="${escape(folder.id)}"` : `data-path="${escape(path)}"`;
   const permission = folder ? 'uploads to this shared folder' : 'uploads and file replacement';
-  showDialog('Create share link', `<form id="share-form" class="stack" ${target}>
+  showDialog('Create share link', `<form id="share-form" class="stack" data-link-settings ${target}>
     <p class="subtle break">Share <strong>${escape(folder?.name ?? (path || 'All files'))}</strong>. Each use grants access for up to one hour.</p>
     <label>Access<select name="mode"><option value="read">Read-only</option><option value="write">Read &amp; write</option></select></label>
     <p class="quiet">Read-only allows downloads. Read &amp; write also allows ${permission}.</p>
-    <label>Link uses<select name="useMode"><option value="limited">Limited</option><option value="public">Public (unlimited)</option></select></label>
-    <label>Maximum uses<input name="maxUses" type="number" min="1" max="${Number.MAX_SAFE_INTEGER}" step="1" value="1" required></label>
-    <label>Link expires after<select name="expiresInHours"><option value="1">1 hour</option><option value="24" selected>24 hours</option><option value="168">7 days</option><option value="never">Never expires</option></select></label>
+    ${shareLinkFields()}
     <p class="form-error" role="alert" hidden></p>
     <div class="row end">${button('Cancel', 'close', {appearance: 'plain'})}<button type="submit" class="button primary">Create link</button></div>
   </form>`);
@@ -1495,23 +1512,60 @@ function createShareForm(path, folder) {
 
 async function createShare(fields, form) {
   const {folderId, path} = form.dataset;
-  const lifetime = fields.get('expiresInHours');
   const record = await api('/api/shares', {method: 'POST', body: {
     ...(folderId ? {folderId} : {path}),
     mode: fields.get('mode'),
-    maxUses: fields.get('useMode') === 'public' ? 0 : Number(fields.get('maxUses')),
-    ...(lifetime === 'never' ? {neverExpires: true} : {expiresInHours: Number(lifetime)}),
+    ...shareLinkSettings(fields),
   }});
   if (!form.isConnected || !dialog.open) return;
   if (route.name === 'shares') await navigate();
   if (!form.isConnected || !dialog.open) return;
+  showShareLink(record, 'Share link ready');
+}
+
+function showShareLink(record, title) {
   const url = new URL(record.url, location.origin);
   const expires = record.neverExpires ? 'This link never expires.' : `It expires ${shareDateFormat.format(new Date(record.expiresAt))}.`;
-  showDialog('Share link ready', `<div class="stack"><p class="subtle">Copy this link before closing. ${escape(expires)}</p>
+  showDialog(title, `<div class="stack"><p class="subtle">Copy this link before closing. ${escape(expires)}</p>
     <label>Share link<input id="share-url" type="text" value="${escape(url.href)}" readonly spellcheck="false"></label>
     <p id="share-copy-status" class="quiet" role="status"></p>
     <div class="row end">${button('Done', 'close', {appearance: 'plain'})}${button('Copy link', 'copy-share', {appearance: 'primary', glyph: 'link'})}</div>
   </div>`);
+}
+
+function editShareLink(id) {
+  const share = shares.get(id);
+  if (!share) return;
+  const expiry = share.neverExpires ? 'Never expires' : `Expires ${shareDateFormat.format(new Date(share.expiresAt))}`;
+  showDialog('Edit share link', `<form id="edit-share-form" class="stack" data-link-settings data-share-id="${escape(id)}" data-max-uses="${share.maxUses ?? 1}">
+    <div><strong class="break">${escape(shareLabel(share))}</strong>
+      <p class="subtle">${escape(expiry)} · ${escape(plural(share.uses, 'use'))} so far</p></div>
+    ${shareLinkFields(share)}
+    <p class="quiet">A new duration starts when you save. Previous uses count toward the new limit.</p>
+    ${share.needsNewURL ? '<p class="quiet">If you allow more uses, MyBackup will give you a replacement URL for this older link.</p>' : ''}
+    <p class="form-error" role="alert" hidden></p>
+    <div class="row end">${button('Cancel', 'close', {appearance: 'plain'})}<button type="submit" class="button primary">Save changes</button></div>
+  </form>`);
+}
+
+async function saveShareLink(fields, form) {
+  const id = form.dataset.shareId;
+  const body = shareLinkSettings(fields);
+  if (body.maxUses === Number(form.dataset.maxUses)) delete body.maxUses;
+  if (!Object.keys(body).length) {
+    dialog.close();
+    return;
+  }
+  const {signal} = viewRequest;
+  const record = await api(`/api/shares/${encodeURIComponent(id)}`, {method: 'PATCH', body, signal});
+  if (signal.aborted || !form.isConnected || !dialog.open) return;
+  if (record.url) showShareLink(record, 'Replacement link ready');
+  else {
+    dialog.close();
+    showToast('Share link updated.');
+  }
+  await navigate();
+  if (!dialog.open) el(`[data-action="edit-share-link"][data-value="${CSS.escape(id)}"]`)?.focus({preventScroll: true});
 }
 
 async function copyShare() {
@@ -1531,8 +1585,12 @@ async function copyShare() {
 function shareStatus(share) {
   const now = Date.now();
   if (!share.neverExpires && new Date(share.expiresAt).getTime() <= now) return 'Expired';
-  if (share.maxUses === 0) return 'Public';
-  if (share.maxUses != null) return `${numberFormat.format(share.uses)} of ${numberFormat.format(share.maxUses)} used`;
+  const uses = numberFormat.format(share.uses);
+  if (share.maxUses === 0) return `Public · ${uses} used`;
+  if (share.maxUses != null) {
+    const limit = numberFormat.format(share.maxUses);
+    return share.uses > share.maxUses ? `${uses} used · Limit ${limit}` : `${uses} of ${limit} used`;
+  }
   if (!share.claimedAt) return 'Unopened';
   return new Date(share.claimedAt).getTime() + 3600000 <= now ? 'Session ended' : 'Redeemed';
 }
@@ -1619,11 +1677,12 @@ function shareLinkTable(records) {
     <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Shared item</th><th role="columnheader" scope="col">Status</th><th role="columnheader" scope="col" class="optional-cell">Link expires</th><th role="columnheader" scope="col" class="actions">Actions</th></tr></thead>
     <tbody role="rowgroup">${records.map((share) => {
       const status = shareStatus(share);
-      const finished = status === 'Expired' || status === 'Session ended';
+      const finished = status === 'Expired' || status === 'Session ended' || (share.maxUses > 0 && share.uses >= share.maxUses);
       return `<tr role="row" data-swipe-item data-share-id="${escape(share.id)}"><td role="cell" data-swipe-content><strong class="break">${escape(shareLabel(share))}</strong><span class="path-label">${share.mode === 'write' ? 'Read &amp; write' : 'Read-only'}</span></td>
         ${recordField('Status', `<span class="pill${finished ? ' disabled' : ''}">${status}</span>`)}
         ${recordField('Link expires', share.neverExpires ? 'Never expires' : escape(shareDateFormat.format(new Date(share.expiresAt))), 'optional-cell nowrap')}
         <td role="cell" class="actions"><div class="row" data-swipe-content>
+          ${button('Edit link', 'edit-share-link', {value: share.id, appearance: 'secondary small'})}
           ${button('New link', 'new-link-from-share', {value: share.id, appearance: 'secondary small'})}
           ${button('Revoke', 'revoke-share', {value: share.id, appearance: 'danger-text small'})}
         </div>${rowSwipeActions('New link', 'new-link-from-share', share.id, 'link', 'Revoke')}</td></tr>`;
@@ -2401,6 +2460,7 @@ const actions = {
   'new-shared-folder': () => sharedFolderForm(),
   'share-folder-link': shareFolderLink,
   'new-link-from-share': newLinkFromShare,
+  'edit-share-link': editShareLink,
   'upload-shared-files': (id) => uploadToSharedFolder(id, 'files'),
   'upload-shared-folder': (id) => uploadToSharedFolder(id, 'folder'),
   'copy-share': copyShare,
@@ -2459,6 +2519,7 @@ const forms = {
   'file-filter-form': filterFiles,
   'trash-filter-form': filterTrash,
   'share-form': createShare,
+  'edit-share-form': saveShareLink,
   'shared-folder-form': saveSharedFolder,
   'confirm-form': (_, form) => confirmations[form.dataset.operation](form.dataset.value, form),
   'upstream-form': saveUpstream,
@@ -2525,7 +2586,7 @@ document.addEventListener('change', (event) => {
   const input = event.target;
   if (input.matches('#scan-form select[name="scope"]')) updateScope();
   if (input.matches('#shared-folder-form select[name="folderId"]')) selectSharedFolder(input);
-  if (input.matches('#share-form select[name="useMode"]')) {
+  if (input.matches('[data-link-settings] select[name="useMode"]')) {
     const maximum = input.form.elements.maxUses;
     maximum.disabled = input.value === 'public';
     maximum.closest('label').hidden = maximum.disabled;

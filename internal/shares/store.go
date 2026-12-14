@@ -36,6 +36,11 @@ type LinkOptions struct {
 	MaxUses  int64         // Zero allows unlimited claims.
 }
 
+type LinkUpdate struct {
+	Lifetime *time.Duration
+	MaxUses  *int64
+}
+
 type Share struct {
 	ID               string     `json:"id"`
 	Username         string     `json:"-"`
@@ -49,6 +54,7 @@ type Share struct {
 	NeverExpires     bool       `json:"neverExpires,omitempty"`
 	MaxUses          *int64     `json:"maxUses,omitempty"`
 	Uses             int64      `json:"uses"`
+	NeedsNewURL      bool       `json:"needsNewURL,omitempty"`
 	ClaimedAt        *time.Time `json:"claimedAt,omitempty"`
 	SessionExpiresAt time.Time  `json:"-"`
 }
@@ -68,8 +74,9 @@ func (r record) snapshot() Share {
 	share := r.Share
 	share.Username = r.OwnerUsername
 	share.UserID = r.OwnerID
-	if share.ExpiresAt.IsZero() {
-		share.NeverExpires = true
+	share.NeedsNewURL = r.LinkDigest == ""
+	share.NeverExpires = share.ExpiresAt.IsZero()
+	if share.NeverExpires {
 		// Older clients require a date even for links that have no deadline.
 		share.ExpiresAt = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
 	}
@@ -84,6 +91,10 @@ func (r record) snapshot() Share {
 
 func (r record) active(now time.Time) bool {
 	return r.ExpiresAt.IsZero() || now.Before(r.ExpiresAt)
+}
+
+func (r record) acceptsClaims() bool {
+	return *r.MaxUses == 0 || r.Uses < *r.MaxUses
 }
 
 type Store struct {
@@ -204,6 +215,57 @@ func (s *Store) List(userID string) []Share {
 	return shares
 }
 
+// Update keeps the same link and its redemption history. Older exhausted links
+// whose digest was discarded need a replacement token before accepting new claims.
+func (s *Store) Update(userID, id string, update LinkUpdate) (Share, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, exists := s.records[id]
+	now := s.now().UTC()
+	if !exists || entry.OwnerID != userID || !entry.active(now) || !s.folderAvailable(entry) {
+		return Share{}, "", ErrUnavailable
+	}
+	if update.Lifetime == nil && update.MaxUses == nil {
+		return Share{}, "", ErrInvalid
+	}
+	if update.MaxUses != nil {
+		limit := *update.MaxUses
+		if limit < 0 || limit > MaxLinkUses {
+			return Share{}, "", ErrInvalid
+		}
+		entry.MaxUses = &limit
+	}
+	if update.Lifetime != nil {
+		if *update.Lifetime < 0 {
+			return Share{}, "", ErrInvalid
+		}
+		entry.ExpiresAt = time.Time{}
+		if *update.Lifetime > 0 {
+			entry.ExpiresAt = now.Add(*update.Lifetime)
+			entry.Sessions = maps.Clone(entry.Sessions)
+			for digest, expires := range entry.Sessions {
+				if expires.After(entry.ExpiresAt) {
+					entry.Sessions[digest] = entry.ExpiresAt
+				}
+			}
+		}
+	}
+	var token string
+	if entry.LinkDigest == "" && entry.acceptsClaims() {
+		token = randomHex(secretBytes)
+		entry.LinkDigest = digest(token)
+		if s.links[entry.LinkDigest] != "" {
+			return Share{}, "", errors.New("could not generate a unique share")
+		}
+	}
+	updated := s.activeRecords(now)
+	updated[id] = entry
+	if err := s.save(updated); err != nil {
+		return Share{}, "", err
+	}
+	return entry.snapshot(), token, nil
+}
+
 func (s *Store) Revoke(userID, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -227,15 +289,12 @@ func (s *Store) Claim(token string, ownerActive func(Share) bool) (Share, string
 	id, exists := s.links[linkDigest]
 	entry := s.records[id]
 	now := s.now().UTC()
-	if !exists || !entry.active(now) || !s.folderAvailable(entry) || ownerActive != nil && !ownerActive(entry.snapshot()) {
+	if !exists || !entry.active(now) || !entry.acceptsClaims() || !s.folderAvailable(entry) || ownerActive != nil && !ownerActive(entry.snapshot()) {
 		return Share{}, "", time.Time{}, ErrUnavailable
 	}
 	secret := randomHex(secretBytes)
 	entry.ClaimedAt = &now
 	entry.Uses++
-	if *entry.MaxUses > 0 && entry.Uses == *entry.MaxUses {
-		entry.LinkDigest = ""
-	}
 	expires := now.Add(sessionLifetime)
 	if !entry.ExpiresAt.IsZero() && entry.ExpiresAt.Before(expires) {
 		expires = entry.ExpiresAt
@@ -388,11 +447,10 @@ func validRecord(entry record) bool {
 		return false
 	}
 	limit := *entry.MaxUses
-	if limit < 0 || limit > MaxLinkUses || entry.Uses < 0 || limit > 0 && entry.Uses > limit || int64(len(entry.Sessions)) > entry.Uses {
+	if limit < 0 || limit > MaxLinkUses || entry.Uses < 0 || int64(len(entry.Sessions)) > entry.Uses {
 		return false
 	}
-	acceptsClaims := limit == 0 || entry.Uses < limit
-	if acceptsClaims && !validHex(entry.LinkDigest, sha256.Size) || !acceptsClaims && entry.LinkDigest != "" {
+	if entry.LinkDigest == "" && entry.acceptsClaims() || entry.LinkDigest != "" && !validHex(entry.LinkDigest, sha256.Size) {
 		return false
 	}
 	if entry.Uses == 0 {

@@ -82,7 +82,7 @@ func TestPublicShares(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if method == http.MethodPost {
+		if method == http.MethodPost || method == http.MethodPatch {
 			contentType := "application/json"
 			if strings.HasSuffix(path, "/archive") {
 				contentType = "application/x-www-form-urlencoded"
@@ -187,6 +187,38 @@ func TestPublicShares(t *testing.T) {
 		call(guest, "GET", "/api/public/shares/"+link.ID, "", "", 404)
 		call(ownerClient, "POST", "/api/shares", `{"path":"Shared","mode":"read","maxUses":-1}`, "", 400)
 		call(ownerClient, "POST", "/api/shares", `{"path":"Shared","mode":"read","neverExpires":true,"expiresInHours":1}`, "", 400)
+	})
+	t.Run("edit link settings", func(t *testing.T) {
+		id, token := create("read", "Shared")
+		path := "/api/shares/" + id
+		claimBody := claim(token)
+		call(guest, "POST", "/api/public/shares/claim", claimBody, "", 200)
+		call(otherGuest, "POST", "/api/public/shares/claim", claimBody, "", 404)
+		const settings = `{"maxUses":2,"neverExpires":true}`
+		call(newClient(), "PATCH", path, settings, "", 401)
+		call(member, "PATCH", path, settings, "", 404)
+		call(ownerClient, "PATCH", path, settings, "https://other.example", 403)
+		call(ownerClient, "PATCH", path, `{"neverExpires":true,"expiresInHours":1}`, "", 400)
+		call(ownerClient, "PATCH", path, `{"maxUses":9007199254740992}`, "", 400)
+		call(ownerClient, "PATCH", path, `{"mode":"write"}`, "", 400)
+		var update struct {
+			shares.Share
+			URL string
+		}
+		data := call(ownerClient, "PATCH", path, settings, "", 200)
+		if err := json.Unmarshal(data, &update); err != nil || update.ID != id || update.URL != "" ||
+			update.Uses != 1 || update.MaxUses == nil || *update.MaxUses != 2 || !update.NeverExpires {
+			t.Fatalf("unexpected share edit: %s, %v", data, err)
+		}
+		call(guest, "GET", "/api/public/shares/"+id, "", "", 200)
+		call(otherGuest, "POST", "/api/public/shares/claim", claimBody, "", 200)
+		call(newClient(), "POST", "/api/public/shares/claim", claimBody, "", 404)
+		data = call(ownerClient, "PATCH", path, `{"expiresInHours":7}`, "", 200)
+		update.Share = shares.Share{}
+		if err := json.Unmarshal(data, &update); err != nil || update.NeverExpires || update.Uses != 2 ||
+			update.MaxUses == nil || *update.MaxUses != 2 {
+			t.Fatalf("changing only the expiration affected link uses: %s, %v", data, err)
+		}
 	})
 
 	testSharedFolderRoutes(t, vault, ownerClient, member, guest, otherGuest, call)

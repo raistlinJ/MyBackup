@@ -21,6 +21,7 @@ const shareCookie = "mybackup_share"
 func (app *webApp) registerShares(root, api *http.ServeMux, webRoot fs.FS) {
 	api.HandleFunc("POST /api/shares", app.createShare)
 	api.HandleFunc("GET /api/shares", app.listShares)
+	api.HandleFunc("PATCH /api/shares/{id}", app.updateShare)
 	api.HandleFunc("DELETE /api/shares/{id}", app.revokeShare)
 	app.registerSharedFolders(api)
 
@@ -36,40 +37,51 @@ func (app *webApp) registerShares(root, api *http.ServeMux, webRoot fs.FS) {
 	root.HandleFunc("PUT /api/public/shares/{id}/file", app.uploadShare)
 }
 
+type shareLinkSettings struct {
+	ExpiresInHours int    `json:"expiresInHours"`
+	NeverExpires   bool   `json:"neverExpires"`
+	MaxUses        *int64 `json:"maxUses"`
+}
+
+func (input shareLinkSettings) update() (shares.LinkUpdate, error) {
+	if input.NeverExpires && input.ExpiresInHours != 0 {
+		return shares.LinkUpdate{}, errors.New("choose one expiration setting for this link")
+	}
+	if input.ExpiresInHours < 0 || input.ExpiresInHours > 168 {
+		return shares.LinkUpdate{}, errors.New("choose a lifetime between one hour and seven days, or Never expires")
+	}
+	if input.MaxUses != nil && (*input.MaxUses < 0 || *input.MaxUses > shares.MaxLinkUses) {
+		return shares.LinkUpdate{}, errors.New("choose a valid number of uses or Public")
+	}
+	update := shares.LinkUpdate{MaxUses: input.MaxUses}
+	if input.NeverExpires || input.ExpiresInHours != 0 {
+		lifetime := time.Duration(input.ExpiresInHours) * time.Hour
+		update.Lifetime = &lifetime
+	}
+	return update, nil
+}
+
 func (app *webApp) createShare(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Path           string `json:"path"`
-		FolderID       string `json:"folderId"`
-		Mode           string `json:"mode"`
-		ExpiresInHours int    `json:"expiresInHours"`
-		NeverExpires   bool   `json:"neverExpires"`
-		MaxUses        *int64 `json:"maxUses"`
+		Path     string `json:"path"`
+		FolderID string `json:"folderId"`
+		Mode     string `json:"mode"`
+		shareLinkSettings
 	}
 	if !readJSON(w, r, &input) {
 		return
 	}
-	options := shares.LinkOptions{MaxUses: 1}
-	if input.NeverExpires {
-		if input.ExpiresInHours != 0 {
-			writeError(w, http.StatusBadRequest, "choose one expiration setting for this link")
-			return
-		}
-	} else {
-		if input.ExpiresInHours == 0 {
-			input.ExpiresInHours = 24
-		}
-		if input.ExpiresInHours < 1 || input.ExpiresInHours > 168 {
-			writeError(w, http.StatusBadRequest, "choose a lifetime between one hour and seven days, or Never expires")
-			return
-		}
-		options.Lifetime = time.Duration(input.ExpiresInHours) * time.Hour
+	update, err := input.update()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
-	if input.MaxUses != nil {
-		if *input.MaxUses < 0 || *input.MaxUses > shares.MaxLinkUses {
-			writeError(w, http.StatusBadRequest, "choose a valid number of uses or Public")
-			return
-		}
-		options.MaxUses = *input.MaxUses
+	options := shares.LinkOptions{Lifetime: 24 * time.Hour, MaxUses: 1}
+	if update.Lifetime != nil {
+		options.Lifetime = *update.Lifetime
+	}
+	if update.MaxUses != nil {
+		options.MaxUses = *update.MaxUses
 	}
 	if input.Mode != "read" && input.Mode != "write" {
 		writeError(w, http.StatusBadRequest, "choose read-only or read and write")
@@ -86,7 +98,7 @@ func (app *webApp) createShare(w http.ResponseWriter, r *http.Request) {
 			sharedFolderError(w, err)
 			return
 		}
-		writeShareLink(w, share, token)
+		writeShareLink(w, http.StatusCreated, share, token)
 		return
 	}
 	workspace, err := app.workspace(user.Username, user.ID)
@@ -104,20 +116,46 @@ func (app *webApp) createShare(w http.ResponseWriter, r *http.Request) {
 		shareError(w, err)
 		return
 	}
-	writeShareLink(w, share, token)
+	writeShareLink(w, http.StatusCreated, share, token)
 }
 
-func writeShareLink(w http.ResponseWriter, share shares.Share, token string) {
-	writeJSON(w, http.StatusCreated, struct {
+func writeShareLink(w http.ResponseWriter, status int, share shares.Share, token string) {
+	var url string
+	if token != "" {
+		url = "/share#" + token
+	}
+	writeJSON(w, status, struct {
 		shares.Share
-		URL string `json:"url"`
-	}{share, "/share#" + token})
+		URL string `json:"url,omitempty"`
+	}{share, url})
 }
 
 func (app *webApp) listShares(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, struct {
 		Shares []shares.Share `json:"shares"`
 	}{app.shares.List(currentUser(r).ID)})
+}
+
+func (app *webApp) updateShare(w http.ResponseWriter, r *http.Request) {
+	var input shareLinkSettings
+	if !readJSON(w, r, &input) {
+		return
+	}
+	update, err := input.update()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if update.Lifetime == nil && update.MaxUses == nil {
+		writeError(w, http.StatusBadRequest, "choose a new expiration or use limit")
+		return
+	}
+	share, token, err := app.shares.Update(currentUser(r).ID, r.PathValue("id"), update)
+	if err != nil {
+		shareError(w, err)
+		return
+	}
+	writeShareLink(w, http.StatusOK, share, token)
 }
 
 func (app *webApp) revokeShare(w http.ResponseWriter, r *http.Request) {

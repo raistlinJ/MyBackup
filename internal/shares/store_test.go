@@ -244,4 +244,79 @@ func TestLegacyClaimedLinkKeepsItsSession(t *testing.T) {
 	if err != nil || link.Uses != 1 || *link.MaxUses != 1 {
 		t.Fatalf("legacy session was not migrated: %+v, %v", link, err)
 	}
+	if !link.NeedsNewURL {
+		t.Fatal("exhausted legacy link no longer has a reusable URL")
+	}
+	limit := int64(2)
+	updated, token, err := store.Update("alex-id", id, LinkUpdate{MaxUses: &limit})
+	if err != nil || token == "" || updated.ID != id || updated.NeedsNewURL || updated.Uses != 1 {
+		t.Fatalf("legacy link did not reopen with a replacement URL: %+v, %v", updated, err)
+	}
+	if _, err := store.Session(id, secret); err != nil {
+		t.Fatalf("replacing the unused link secret ended the existing guest session: %v", err)
+	}
+	if claimed, _, _, err := store.Claim(token, nil); err != nil || claimed.Uses != 2 {
+		t.Fatalf("replacement link did not retain the prior use count: %+v, %v", claimed, err)
+	}
+}
+
+func TestUpdateLinkKeepsURLAndSessions(t *testing.T) {
+	directory := t.TempDir()
+	store, err := Open(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	store.now = func() time.Time { return now }
+	link, token, err := store.Create("alex", "alex-id", "Photos", "folder", "read", LinkOptions{Lifetime: time.Hour, MaxUses: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, first, _, err := store.Claim(token, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	short := 5 * time.Minute
+	limit := int64(2)
+	edit := LinkUpdate{MaxUses: &limit, Lifetime: &short}
+	if _, _, err := store.Update("other-id", link.ID, edit); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("different account updated the link: %v", err)
+	}
+	updated, replacement, err := store.Update("alex-id", link.ID, edit)
+	if err != nil || replacement != "" || updated.Uses != 1 || *updated.MaxUses != limit || !updated.ExpiresAt.Equal(now.Add(short)) {
+		t.Fatalf("unexpected updated settings: %+v, %v", updated, err)
+	}
+	claimed, _, _, err := store.Claim(token, nil)
+	if err != nil || claimed.Uses != 2 {
+		t.Fatalf("the original URL did not accept one more use: %+v, %v", claimed, err)
+	}
+	limit = 1
+	neverExpires := time.Duration(0)
+	updated, _, err = store.Update("alex-id", link.ID, LinkUpdate{MaxUses: &limit, Lifetime: &neverExpires})
+	if err != nil || !updated.NeverExpires || updated.Uses != 2 || *updated.MaxUses != 1 {
+		t.Fatalf("reducing a limit lost the past usage: %+v, %v", updated, err)
+	}
+	store, err = Open(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.now = func() time.Time { return now }
+	if _, _, _, err := store.Claim(token, nil); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("the reduced limit accepted another claim after restart: %v", err)
+	}
+	if session, err := store.Session(link.ID, first); err != nil || !session.SessionExpiresAt.Equal(now.Add(short)) {
+		t.Fatalf("editing the link changed the already-issued session unexpectedly: %+v, %v", session, err)
+	}
+	limit = 0
+	if _, replacement, err := store.Update("alex-id", link.ID, LinkUpdate{MaxUses: &limit}); err != nil || replacement != "" {
+		t.Fatalf("changing a link to unlimited after restart replaced its URL: %v", err)
+	}
+	now = now.Add(short)
+	if _, err := store.Session(link.ID, first); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("the old guest session was extended: %v", err)
+	}
+	if claimed, _, _, err := store.Claim(token, nil); err != nil || claimed.Uses != 3 {
+		t.Fatalf("the unlimited link did not accept another use: %+v, %v", claimed, err)
+	}
 }

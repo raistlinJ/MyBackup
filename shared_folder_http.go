@@ -25,6 +25,7 @@ func (app *webApp) registerSharedFolders(api *http.ServeMux) {
 	api.Handle("POST /api/shared-folders/{id}/items", app.withWorkspace(http.HandlerFunc(app.addSharedFolderItems)))
 	api.HandleFunc("DELETE /api/shared-folders/{id}/items", app.removeSharedFolderItem)
 	api.Handle("PUT /api/shared-folders/{id}/file", app.vaultWrite(app.uploadOwnSharedFolder))
+	api.Handle("PATCH /api/shared-folders/{id}/file", app.vaultWrite(app.uploadOwnSharedFolder))
 }
 
 func (app *webApp) listSharedFolders(w http.ResponseWriter, r *http.Request) {

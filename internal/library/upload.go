@@ -49,6 +49,21 @@ type uploadDestination struct {
 	file   fs.FileInfo
 }
 
+type preparedUpload struct {
+	vault  *storage.Root
+	file   storage.File
+	stage  string
+	before uploadDestination
+}
+
+func (upload *preparedUpload) close() {
+	if upload.file != nil {
+		_ = upload.file.Close()
+	}
+	_ = upload.vault.Remove(upload.stage)
+	_ = upload.vault.Close()
+}
+
 func UploadFile(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, stillAllowed func() bool) {
 	query := r.URL.Query()
 	name, valid := relativePath(query.Get("path"), false)
@@ -65,8 +80,8 @@ func UploadFile(w http.ResponseWriter, r *http.Request, workspace *storage.Works
 			return
 		}
 	}
-	if stageUpload(w, r, workspace, uploadTarget{scope: "files", name: path.Join("files", name), kind: "folder",
-		replace: replacing, expectedSHA256: strings.ToLower(expected)}, stillAllowed) {
+	if _, ok := stageUpload(w, r, workspace, uploadTarget{scope: "files", name: path.Join("files", name), kind: "folder",
+		replace: replacing, expectedSHA256: strings.ToLower(expected)}, stillAllowed); ok {
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
@@ -85,10 +100,10 @@ func UploadMedia(w http.ResponseWriter, r *http.Request, workspace *storage.Work
 	folder := mediaUploadFolder(time.Now())
 	savedPath := path.Join(folder, name)
 	target := uploadTarget{scope: "files", name: path.Join("files", savedPath), kind: "folder", parentToCreate: folder}
-	if stageUpload(w, r, workspace, target, stillAllowed) {
+	if uploaded, ok := stageUpload(w, r, workspace, target, stillAllowed); ok {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": savedPath})
+		_ = json.NewEncoder(w).Encode(map[string]string{"path": strings.TrimPrefix(uploaded, "files/")})
 	}
 }
 
@@ -219,7 +234,19 @@ func (target uploadTarget) destination(vault *storage.Root) (uploadDestination, 
 	return uploadDestination{scope: scope, parent: parent, file: file}, nil
 }
 
-func stageUpload(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, target uploadTarget, stillAllowed func() bool) bool {
+func stageUpload(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, target uploadTarget, stillAllowed func() bool) (string, bool) {
+	if r.Method == http.MethodPatch {
+		uploads, _ := r.Context().Value(chunkUploadContextKey{}).(*ChunkUploads)
+		if uploads == nil || target.replace {
+			errorJSON(w, http.StatusBadRequest, "This destination does not support chunked uploads.")
+			return "", false
+		}
+		return uploads.put(w, r, workspace, target, stillAllowed)
+	}
+	return target.name, stageSingleUpload(w, r, workspace, target, stillAllowed)
+}
+
+func stageSingleUpload(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, target uploadTarget, stillAllowed func() bool) bool {
 	maxBytes, limitErr := target.policy.Limits.Bound()
 	if limitErr != nil {
 		if r.ContentLength > maxBytes {
@@ -228,37 +255,52 @@ func stageUpload(w http.ResponseWriter, r *http.Request, workspace *storage.Work
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 	}
-	if target.parentToCreate != "" && !createFolder(w, r, workspace, target.parentToCreate, false, stillAllowed) {
+	upload := prepareUpload(w, r, workspace, target, stillAllowed)
+	if upload == nil {
 		return false
+	}
+	defer upload.close()
+	checksum, stagedInfo, ok := receiveUpload(w, r, upload.file, upload.before.file, limitErr)
+	upload.file = nil
+	if !ok {
+		return false
+	}
+	return commitStagedUpload(w, r, workspace, upload.vault, target, upload.before, upload.stage, checksum, stagedInfo, stillAllowed)
+}
+
+func prepareUpload(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, target uploadTarget, stillAllowed func() bool) *preparedUpload {
+	if target.parentToCreate != "" && !createFolder(w, r, workspace, target.parentToCreate, false, stillAllowed) {
+		return nil
 	}
 	vault, err := workspace.Root.OpenRoot(".")
 	if err != nil {
 		fileError(w, err)
-		return false
+		return nil
 	}
-	defer vault.Close()
 	workspace.Mu.Lock()
 	before, err := target.destination(vault)
 	workspace.Mu.Unlock()
-	if errors.Is(err, fs.ErrExist) {
-		errorJSON(w, http.StatusConflict, "That destination is already in use.")
-		return false
-	}
 	if err != nil {
-		fileError(w, err)
-		return false
+		_ = vault.Close()
+		if errors.Is(err, fs.ErrExist) {
+			errorJSON(w, http.StatusConflict, "That destination is already in use.")
+		} else {
+			fileError(w, err)
+		}
+		return nil
 	}
 	stage := ".upload-" + rand.Text()
 	temp, err := vault.OpenFile(stage, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
+		_ = vault.Close()
 		fileError(w, err)
-		return false
+		return nil
 	}
-	defer vault.Remove(stage)
-	checksum, stagedInfo, ok := receiveUpload(w, r, temp, before.file, limitErr)
-	if !ok {
-		return false
-	}
+	return &preparedUpload{vault: vault, file: temp, stage: stage, before: before}
+}
+
+func commitStagedUpload(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, vault *storage.Root, target uploadTarget,
+	before uploadDestination, stage, checksum string, stagedInfo fs.FileInfo, stillAllowed func() bool) bool {
 	if target.expectedSHA256 != "" {
 		observed, verified, err := digestFile(r.Context(), vault, target.name, make([]byte, 64*1024), nil)
 		if err != nil || observed != target.expectedSHA256 || !sameVersion(before.file, verified) {
@@ -372,6 +414,7 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, temp storage.File, ex
 		errorJSON(w, http.StatusRequestTimeout, "The upload stopped sending data. Try again.")
 		return "", nil, false
 	case errors.Is(err, unix.EFBIG):
+		w.Header().Set("X-MyBackup-Storage-Limit", "1")
 		errorJSON(w, http.StatusRequestEntityTooLarge, "The server’s storage rejected the file size.")
 		return "", nil, false
 	case errors.Is(err, io.ErrUnexpectedEOF):

@@ -172,11 +172,11 @@ func UploadSharedFolder(w http.ResponseWriter, r *http.Request, workspace *stora
 		policy:         policy,
 		afterPublish:   func(size int64) error { return addReference(reference, savedPath, size) },
 	}
-	if stageUpload(w, r, workspace, target, stillAllowed) {
+	if uploaded, ok := stageUpload(w, r, workspace, target, stillAllowed); ok {
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": savedPath})
+		_ = json.NewEncoder(w).Encode(map[string]string{"path": strings.TrimPrefix(uploaded, "files/")})
 	}
 }
 

@@ -176,17 +176,22 @@ function download(item, compact = false) {
   });
 }
 
-async function api(path, {method = 'GET', body, signal, keepalive = false} = {}) {
+async function api(path, {method = 'GET', body, signal, keepalive = false, headers = {}} = {}) {
   const raw = body instanceof Blob;
   const response = await fetch(path, {
-    method, signal, keepalive, cache: 'no-store', headers: body === undefined ? {} : {'Content-Type': raw ? 'application/octet-stream' : 'application/json'},
+    method, signal, keepalive, cache: 'no-store',
+    headers: body === undefined ? headers : {'Content-Type': raw ? 'application/octet-stream' : 'application/json', ...headers},
     body: raw ? body : JSON.stringify(body),
   });
   if (response.ok) return response.status === 204 ? null : response.json();
   const problem = await response.json().catch(() => ({}));
   if (response.status === 401 && session && !signal?.aborted) showSignin('Your session ended. Sign in to continue.');
-  const error = new Error(problem.error || `Request failed (${response.status}).`);
+  const message = raw && response.status === 413
+    ? `The server or reverse proxy rejected this ${size(body.size)} upload as too large (413).`
+    : `Request failed (${response.status}).`;
+  const error = new Error(problem.error || message);
   error.status = response.status;
+  error.uploadSizeRejected = raw && response.status === 413 && !response.headers.has('X-MyBackup-Storage-Limit');
   throw error;
 }
 
@@ -1116,6 +1121,65 @@ function uploadForm(path, mode, folder) {
   </form>`);
 }
 
+async function uploadVaultFile(url, file, signal, onProgress) {
+  let chunkSize = 16 * 1024 * 1024;
+  if (file.size <= chunkSize) {
+    try {
+      return await api(url, {method: 'PUT', body: file, signal});
+    } catch (error) {
+      if (!error.uploadSizeRejected || file.size < 2) throw error;
+      chunkSize = Math.floor(file.size / 2);
+    }
+  }
+
+  const uploadID = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+  let offset = 0;
+  let retries = 0;
+  let completed = false;
+  try {
+    while (offset < file.size) {
+      if (signal.aborted) throw signal.reason;
+      const end = Math.min(offset + chunkSize, file.size);
+      const body = file.slice(offset, end);
+      let result;
+      try {
+        result = await api(url, {method: 'PATCH', body, signal, headers: {
+          'X-MyBackup-Upload-ID': uploadID,
+          'X-MyBackup-Upload-Length': String(file.size),
+          'X-MyBackup-Upload-Offset': String(offset),
+          'X-MyBackup-Chunk-Length': String(body.size),
+        }});
+      } catch (error) {
+        if (signal.aborted) throw error;
+        if (error.uploadSizeRejected && body.size > 1) {
+          chunkSize = Math.floor(body.size / 2);
+          retries = 0;
+          continue;
+        }
+        if ((error instanceof TypeError || [408, 429, 500, 502, 503, 504].includes(error.status)) && retries < 2) {
+          await new Promise(resolve => setTimeout(resolve, 400 * ++retries));
+          continue;
+        }
+        throw error;
+      }
+      retries = 0;
+      if (result?.offset === undefined && end === file.size) {
+        completed = true;
+        return result;
+      }
+      if (!Number.isSafeInteger(result?.offset) || result.offset < end || result.offset >= file.size) {
+        throw new Error('The server returned an invalid upload offset.');
+      }
+      offset = result.offset;
+      onProgress(offset);
+    }
+  } finally {
+    if (!completed) {
+      fetch(`/api/chunk-uploads/${uploadID}`, {method: 'DELETE', keepalive: true}).catch(() => {});
+    }
+  }
+}
+
 async function uploadFiles(_, form) {
   const picker = form.elements.files;
   const directory = form.dataset.mode === 'folder';
@@ -1171,7 +1235,10 @@ async function uploadFiles(_, form) {
         let url = endpoint('file', path);
         if (sharedFolder) url = withQuery(`/api/shared-folders/${encodeURIComponent(sharedFolder)}/file`, {path});
         else if (media) url = withQuery('/api/media', {name: file.name});
-        const result = await api(url, {method: 'PUT', body: file, signal});
+        const result = await uploadVaultFile(url, file, signal, (offset) => {
+          progress.value = processed + offset / file.size;
+          status.textContent = `Uploading file ${processed + 1} of ${files.length} · ${size(offset)} of ${size(file.size)}`;
+        });
         if (media) uploadedFolders.add(result.path.slice(0, result.path.lastIndexOf('/')));
         uploaded++;
       } catch (error) {

@@ -317,8 +317,8 @@ func UploadShare(w http.ResponseWriter, r *http.Request, workspace *storage.Work
 		errorJSON(w, http.StatusBadRequest, "Choose a valid upload destination in this share.")
 		return
 	}
-	if stageUpload(w, r, workspace, uploadTarget{scope: scope, name: path.Join(scope, relative), kind: kind, replace: replace,
-		shared: true, policy: policy, afterPublish: afterPublish}, stillAllowed) {
+	if _, ok := stageUpload(w, r, workspace, uploadTarget{scope: scope, name: path.Join(scope, relative), kind: kind, replace: replace,
+		shared: true, policy: policy, afterPublish: afterPublish}, stillAllowed); ok {
 		w.WriteHeader(http.StatusNoContent)
 	}
 }

@@ -69,6 +69,7 @@ type webApp struct {
 	loginSweep  time.Time
 	loginLimits map[string]loginLimit
 
+	chunkUploads       library.ChunkUploads
 	stopDuplicateMoves func()
 }
 
@@ -88,8 +89,11 @@ func (app *webApp) handler(webRoot fs.FS) http.Handler {
 	api.Handle("PATCH /api/users/{username}", requireAdmin(http.HandlerFunc(app.updateUser)))
 	api.Handle("DELETE /api/users/{username}", requireAdmin(http.HandlerFunc(app.deleteUser)))
 	api.Handle("PUT /api/file", app.vaultWrite(library.UploadFile))
+	api.Handle("PATCH /api/file", app.vaultWrite(library.UploadFile))
 	api.Handle("PUT /api/folder", app.vaultWrite(library.CreateFolder))
 	api.Handle("PUT /api/media", app.vaultWrite(library.UploadMedia))
+	api.Handle("PATCH /api/media", app.vaultWrite(library.UploadMedia))
+	api.Handle("DELETE /api/chunk-uploads/{id}", app.vaultWrite(app.chunkUploads.Cancel))
 
 	files := http.NewServeMux()
 	var indexes library.BackgroundIndexes
@@ -126,7 +130,7 @@ func (app *webApp) handler(webRoot fs.FS) http.Handler {
 			}
 		}
 	}
-	app.stopDuplicateMoves = library.RegisterWithIndexes(files, func(r *http.Request) *storage.Workspace {
+	stopLibrary := library.RegisterWithIndexes(files, func(r *http.Request) *storage.Workspace {
 		workspace, _ := r.Context().Value(requestWorkspace{}).(*storage.Workspace)
 		return workspace
 	}, func(r *http.Request) func() bool {
@@ -136,6 +140,10 @@ func (app *webApp) handler(webRoot fs.FS) http.Handler {
 			return err == nil
 		}
 	}, indexes)
+	app.stopDuplicateMoves = func() {
+		app.chunkUploads.Close()
+		stopLibrary()
+	}
 	api.Handle("/api/", app.withWorkspace(files))
 
 	root := http.NewServeMux()
@@ -228,6 +236,9 @@ func (app *webApp) vaultWrite(write func(http.ResponseWriter, *http.Request, *st
 	return app.withWorkspace(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		workspace := r.Context().Value(requestWorkspace{}).(*storage.Workspace)
 		expected := currentUser(r)
+		if r.Method == http.MethodPatch {
+			r = r.WithContext(app.chunkUploads.Context(r.Context()))
+		}
 		write(w, r, workspace, func() bool {
 			user, ok := app.signedInUser(r)
 			return ok && user.ID == expected.ID

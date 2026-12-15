@@ -143,6 +143,25 @@ func TestPublicShares(t *testing.T) {
 	if err := json.Unmarshal(body, &recovered); err != nil || recovered.URL != "/share#"+readToken || recovered.Uses != 0 {
 		t.Fatalf("owner did not recover the original unused URL: %v", err)
 	}
+	qrPath := copyPath + "?format=qr&origin=" + url.QueryEscape("https://vault.example:8443")
+	call(guest, "GET", qrPath, "", "", 401)
+	call(member, "GET", qrPath, "", "", 404)
+	call(ownerClient, "GET", copyPath+"?format=qr&origin="+url.QueryEscape("https://vault.example/path"), "", "", 400)
+	response, err := ownerClient.Get(server.URL + qrPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	qr, err := png.DecodeConfig(response.Body)
+	response.Body.Close()
+	if err != nil || response.StatusCode != http.StatusOK || response.Header.Get("Content-Type") != "image/png" ||
+		response.Header.Get("Cache-Control") != "no-store" || response.Header.Get("Cross-Origin-Resource-Policy") != "same-origin" ||
+		qr.Width == 0 || qr.Height != qr.Width {
+		t.Fatalf("invalid private share QR code: %d, %v, %v", response.StatusCode, response.Header, err)
+	}
+	body = call(ownerClient, "GET", copyPath, "", "", 200)
+	if err := json.Unmarshal(body, &recovered); err != nil || recovered.Uses != 0 {
+		t.Fatalf("showing the QR code consumed a share use: %v", err)
+	}
 	call(member, "DELETE", "/api/shares/"+readID, "", "", 404)
 	call(guest, "GET", readPath, "", "", 404)
 	call(guest, "POST", "/api/public/shares/claim", claim(readToken), "https://other.example", 403)

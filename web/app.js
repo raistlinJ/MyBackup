@@ -8,6 +8,8 @@ const paths = {
   folder: '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
   layers: '<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>',
   link: '<path d="M10 13a4 4 0 0 0 6 .5l4-4a4 4 0 0 0-5.7-5.7l-2.3 2.3m2 5a4 4 0 0 0-6-.5l-4 4a4 4 0 0 0 5.7 5.7l2.3-2.3"/>',
+  external: '<path d="M13 4h7v7m0-7-9 9m8 1v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/>',
+  qr: '<path d="M3 3h7v7H3zm11 0h7v7h-7zM3 14h7v7H3zm11 0h3v3h-3zm7 0v3m-7 4h3m4-2v2M6.5 6.5h.01m11 0h.01m-11 11h.01"/>',
   trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7"/>',
   users: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2M16 5a3 3 0 0 1 0 6m2 3a4 4 0 0 1 3 4v2"/>',
   terminal: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 8 4 4-4 4m6 0h4"/>',
@@ -1244,27 +1246,7 @@ function previewPlayer(item) {
   return item.previewable && types[item.kind] ? types[item.kind] : unavailable;
 }
 
-function showImageThumbnail(placeholder, item, signal) {
-  const tile = main.querySelector(`[data-action="preview"][data-value="${CSS.escape(item.path)}"] img[data-thumb]`);
-  if (tile?.complete && tile.naturalWidth > 0) {
-    const canvas = document.createElement('canvas');
-    const context = canvas.getContext('2d');
-    if (context) {
-      canvas.width = tile.naturalWidth;
-      canvas.height = tile.naturalHeight;
-      canvas.dataset.previewThumbnail = '';
-      canvas.setAttribute('aria-hidden', 'true');
-      context.drawImage(tile, 0, 0);
-      placeholder.replaceWith(canvas);
-      return canvas;
-    }
-  }
-  const src = isHEIF(item) ? endpoint('thumb', item.path, {v: previewVersion(item), cached: '1'}) : thumbnailURL(item);
-  loadPreviewThumbnail(placeholder, src, signal);
-  return placeholder;
-}
-
-async function loadImagePreview(item) {
+async function loadImagePreview(item, direction = 1) {
   const viewer = imageViewer;
   viewer.previewRequest?.abort();
   const preview = dialog.querySelector('.image-preview');
@@ -1276,7 +1258,19 @@ async function loadImagePreview(item) {
   const sources = imageSources(item);
   const placeholder = preview.querySelector('[data-preview-thumbnail]');
   const ready = showCachedPhotoPreview(image, sources, signal);
-  const thumbnail = ready || hasCachedPhotoPreview(sources) ? placeholder : showImageThumbnail(placeholder, item, signal);
+  const tile = main.querySelector(`[data-action="preview"][data-value="${CSS.escape(item.path)}"] img[data-thumb]`);
+  const thumbnail = ready ? placeholder : showPhotoThumbnail(placeholder, tile, thumbnailURL(item), signal);
+  const currentPhoto = ready ? null : loadPhotoPreview(image, loading, signal, sources, {
+    preparing: 'Preparing preview…',
+    downloading: 'Downloading preview…',
+    opening: 'Opening preview…',
+  });
+  prefetchPhotoPreviews(async (step) => {
+    if (!viewer.mediaSource) return viewer.images[viewer.index + step];
+    const position = await viewer.mediaSource.adjacent(viewer.position, step, signal, 1);
+    return position?.item;
+  }, imageSources, signal, direction, currentPhoto);
+
   function showFailedPreview() {
     loading.querySelector('[role="status"]').textContent = PREVIEW_UNAVAILABLE;
     loading.querySelector('progress').hidden = true;
@@ -1284,12 +1278,8 @@ async function loadImagePreview(item) {
   }
 
   try {
-    if (!ready) {
-      const native = await loadPhotoPreview(image, loading, signal, sources, {
-        preparing: 'Preparing preview…',
-        downloading: 'Downloading preview…',
-        opening: 'Opening preview…',
-      });
+    if (currentPhoto) {
+      const native = await currentPhoto;
       if (signal.aborted) return;
       if (native) image.dataset.nativePreview = '';
       image.hidden = false;
@@ -1297,11 +1287,6 @@ async function loadImagePreview(item) {
     loading.remove();
     thumbnail.removeAttribute('src');
     thumbnail.remove();
-    prefetchPhotoPreviews(async (direction) => {
-      if (!viewer.mediaSource) return viewer.images[viewer.index + direction];
-      const position = await viewer.mediaSource.adjacent(viewer.position, direction, signal, 1);
-      return position?.item;
-    }, imageSources, signal);
   } catch {
     if (!signal.aborted) showFailedPreview();
   }
@@ -1367,6 +1352,7 @@ function imageSources(item, full = false) {
   return {
     original: isHEIF(item) ? endpoint('preview', item.path, {...params, size: 'full', original: '1'}) : undefined,
     fallback: endpoint('preview', item.path, full ? {...params, size: 'full'} : params),
+    converted: item.convertedPreview,
   };
 }
 
@@ -1457,7 +1443,7 @@ async function moveImage(direction) {
     dialog.querySelector('#dialog-title').textContent = item.name;
     stopFullImagePreview(viewer);
     dialog.querySelector('.preview').innerHTML = previewPlayer(item);
-    loadImagePreview(item);
+    loadImagePreview(item, direction);
     details.innerHTML = previewDetails(item);
     if (focused) details.querySelector(focused).focus({preventScroll: true});
     dialog.querySelector('.image-announcement').textContent = item.name;
@@ -1597,13 +1583,98 @@ async function createShare(fields, form) {
 }
 
 function showShareLink(record, title) {
-  const url = new URL(record.url, location.origin);
   const expires = record.neverExpires ? 'This link never expires.' : `It expires ${shareDateFormat.format(new Date(record.expiresAt))}.`;
-  showDialog(title, `<div class="stack"><p class="subtle">Copy this link before closing. ${escape(expires)}</p>
-    <label>Share link<input id="share-url" type="text" value="${escape(url.href)}" readonly spellcheck="false"></label>
-    <p id="share-copy-status" class="quiet" role="status"></p>
-    <div class="row end">${button('Done', 'close', {appearance: 'plain'})}${button('Copy link', 'copy-share', {appearance: 'primary', glyph: 'link'})}</div>
+  showDialog(title, `<div class="stack"><p class="subtle">${escape(expires)}</p>
+    ${shareLinkTools()}
+    <div class="row end">${button('Done', 'close', {appearance: 'plain'})}</div>
   </div>`);
+  fillShareLinkTools(el('.share-link-tools'), record);
+}
+
+function shareLinkTools() {
+  return `<section class="share-link-tools" aria-label="Link actions">
+    <p class="quiet" data-share-link-message role="status">Loading share link…</p>
+    <div class="stack" data-share-link-actions hidden>
+      <label>Share link<input id="share-url" type="text" readonly spellcheck="false"></label>
+      <div class="row">
+        ${button('Copy link', 'copy-share', {appearance: 'primary small', glyph: 'layers'})}
+        <a class="button secondary small" data-share-open target="_blank" rel="noopener noreferrer">${icon('external')}Go to link</a>
+        <button type="button" class="button secondary small" data-action="toggle-share-qr" aria-expanded="false" aria-controls="share-qr">${icon('qr')}Show QR code</button>
+        ${navigator.share ? button('Share link', 'system-share', {appearance: 'secondary small', glyph: 'upload'}) : ''}
+      </div>
+      <p id="share-copy-status" class="quiet" role="status"></p>
+      <figure class="share-qr" id="share-qr" hidden>
+        <p class="quiet" data-share-qr-status role="status"></p>
+        <img alt="Share link QR code" hidden>
+        <figcaption class="quiet" hidden>Scan to open this share.</figcaption>
+      </figure>
+    </div>
+  </section>`;
+}
+
+function shareURLPath(id) {
+  return `/api/shares/${encodeURIComponent(id)}/url`;
+}
+
+function fillShareLinkTools(tools, record) {
+  if (!record.url?.startsWith('/share#')) throw new Error('The server did not return a share link.');
+  const url = new URL(record.url, location.origin);
+  tools.dataset.shareId = record.id;
+  tools.querySelector('#share-url').value = url.href;
+  tools.querySelector('[data-share-open]').href = url.href;
+  tools.querySelector('[data-share-link-message]').hidden = true;
+  tools.querySelector('[data-share-link-actions]').hidden = false;
+}
+
+async function loadShareLinkTools(id) {
+  const tools = el('.share-link-tools');
+  const {signal} = viewRequest;
+  try {
+    const record = await api(shareURLPath(id), {signal});
+    if (tools.isConnected && dialog.open) fillShareLinkTools(tools, record);
+  } catch (error) {
+    if (!signal.aborted && tools.isConnected && dialog.open) {
+      tools.querySelector('[data-share-link-message]').textContent = error.message;
+    }
+  }
+}
+
+function viewShareLink(id) {
+  showDialog('Share link', shareLinkTools());
+  return loadShareLinkTools(id);
+}
+
+function toggleShareQRCode() {
+  const tools = el('.share-link-tools');
+  const figure = tools.querySelector('#share-qr');
+  const button = tools.querySelector('[data-action="toggle-share-qr"]');
+  const open = figure.hidden;
+  figure.hidden = !open;
+  button.setAttribute('aria-expanded', String(open));
+  button.innerHTML = `${icon('qr')}${open ? 'Hide QR code' : 'Show QR code'}`;
+  const image = figure.querySelector('img');
+  if (!open || image.hasAttribute('src')) return;
+
+  const status = figure.querySelector('[data-share-qr-status]');
+  status.textContent = 'Generating QR code…';
+  image.onload = () => {
+    image.hidden = false;
+    figure.querySelector('figcaption').hidden = false;
+    status.textContent = '';
+  };
+  image.onerror = () => {
+    image.removeAttribute('src');
+    status.textContent = 'Could not load the QR code.';
+  };
+  image.src = withQuery(shareURLPath(tools.dataset.shareId), {format: 'qr', origin: location.origin});
+}
+
+async function systemShareLink() {
+  try {
+    await navigator.share({url: el('#share-url').value});
+  } catch (error) {
+    if (error.name !== 'AbortError') throw error;
+  }
 }
 
 function editShareLink(id) {
@@ -1615,6 +1686,7 @@ function editShareLink(id) {
     <div><strong class="break">${escape(shareLabel(share))}</strong>
       <p class="subtle">Created ${escape(created)}</p>
       <p class="subtle">${escape(expiry)} · ${escape(plural(share.uses, 'use'))} so far</p></div>
+    ${share.canCopyURL ? shareLinkTools() : ''}
     ${share.kind === 'file' ? '' : shareUploadFields(share)}
     ${shareLinkFields(share)}
     <p class="quiet">A new duration starts when you save. Previous uses count toward the new limit.</p>
@@ -1622,6 +1694,7 @@ function editShareLink(id) {
     <p class="form-error" role="alert" hidden></p>
     <div class="row end">${button('Cancel', 'close', {appearance: 'plain'})}<button type="submit" class="button primary">Save changes</button></div>
   </form>`);
+  if (share.canCopyURL) return loadShareLinkTools(id);
 }
 
 async function saveShareLink(fields, form) {
@@ -1778,6 +1851,7 @@ function shareLinkTable(records) {
         ${recordField('Created', escape(shareDateFormat.format(new Date(share.createdAt))), 'optional-cell nowrap')}
         ${recordField('Link expires', share.neverExpires ? 'Never expires' : escape(shareDateFormat.format(new Date(share.expiresAt))), 'optional-cell nowrap')}
         <td role="cell" class="actions"><div class="row" data-swipe-content>
+          ${share.canCopyURL ? button('View link', 'view-share-link', {value: share.id, appearance: 'secondary small', glyph: 'link'}) : ''}
           ${button('Edit link', 'edit-share-link', {value: share.id, appearance: 'secondary small'})}
           ${button('New link', 'new-link-from-share', {value: share.id, appearance: 'secondary small'})}
           ${button('Revoke', 'revoke-share', {value: share.id, appearance: 'danger-text small'})}
@@ -2578,10 +2652,13 @@ const actions = {
   'new-shared-folder': () => sharedFolderForm(),
   'share-folder-link': shareFolderLink,
   'new-link-from-share': newLinkFromShare,
+  'view-share-link': viewShareLink,
   'edit-share-link': editShareLink,
   'upload-shared-files': (id) => uploadToSharedFolder(id, 'files'),
   'upload-shared-folder': (id) => uploadToSharedFolder(id, 'folder'),
   'copy-share': copyShare,
+  'toggle-share-qr': toggleShareQRCode,
+  'system-share': systemShareLink,
   'revoke-share': confirmRevokeShare,
   'remove-shared-folder': confirmRemoveSharedFolder,
   'remove-shared-item': confirmRemoveSharedItem,

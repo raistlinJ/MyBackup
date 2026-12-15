@@ -5,6 +5,7 @@ go 1.26.0
 require (
 	github.com/compose-spec/compose-go/v2 v2.16.2
 	github.com/pkg/sftp v1.13.13
+	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	golang.org/x/crypto v0.60.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/text v0.44.0

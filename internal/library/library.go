@@ -128,14 +128,15 @@ func RegisterWithIndexes(mux *http.ServeMux, workspace func(*http.Request) *stor
 }
 
 type entry struct {
-	Path        string    `json:"path"`
-	Name        string    `json:"name"`
-	Kind        string    `json:"kind"`
-	Size        int64     `json:"size"`
-	Modified    time.Time `json:"modified"`
-	Version     string    `json:"version"`
-	MIME        string    `json:"mime,omitempty"`
-	Previewable bool      `json:"previewable,omitempty"`
+	Path             string    `json:"path"`
+	Name             string    `json:"name"`
+	Kind             string    `json:"kind"`
+	Size             int64     `json:"size"`
+	Modified         time.Time `json:"modified"`
+	Version          string    `json:"version"`
+	MIME             string    `json:"mime,omitempty"`
+	Previewable      bool      `json:"previewable,omitempty"`
+	ConvertedPreview bool      `json:"convertedPreview,omitempty"`
 }
 
 type pathSelection struct {
@@ -159,6 +160,7 @@ func (h *handler) entry(name string, info fs.FileInfo) entry {
 		item.Kind = media.kind
 		item.MIME = media.mime
 		item.Previewable = media.inline || h.canRenderImage(media)
+		item.ConvertedPreview = media.needsConvertedPreview()
 	} else {
 		item.Previewable = textPreviewSupported(name)
 	}

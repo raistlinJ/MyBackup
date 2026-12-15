@@ -13,9 +13,11 @@ function photoDownloadButton(item, url, {appearance, label = 'Download original'
 
   const jpeg = new URL(url, location.href);
   jpeg.searchParams.set('format', 'jpg');
+  const jpegName = item.name.replace(/\.hei[cf]$/i, '') + '.jpg';
   const format = /\.heif$/i.test(item.name) ? 'HEIF' : 'HEIC';
   const options = `<a href="${escape(url)}" aria-label="Download ${format}">${format}</a>
-    <a href="${escape(jpeg.pathname + jpeg.search)}" aria-label="Download JPG">JPG</a>`;
+    <a href="${escape(jpeg.pathname + jpeg.search)}" aria-label="Download JPG" data-jpg-name="${escape(jpegName)}">JPG</a>
+    <p class="download-format-status" role="status"></p>`;
   const toggle = `class="button ${appearance} download-format-toggle" aria-label="Download formats for ${escape(item.name)}"`;
   const chevron = '<span class="download-format-chevron" aria-hidden="true"></span>';
   if (!supportsDownloadPopover) {
@@ -44,10 +46,60 @@ function positionDownloadOptions(menu) {
   const viewport = document.documentElement;
   const below = viewport.clientHeight - trigger.bottom;
   const above = trigger.top;
-  const openAbove = below < 104 && above > below;
+  const openAbove = below < Math.max(104, menu.getBoundingClientRect().height + 4) && above > below;
   menu.style.right = `${Math.max(8, viewport.clientWidth - trigger.right)}px`;
   menu.style.top = openAbove ? 'auto' : `${trigger.bottom + 4}px`;
   menu.style.bottom = openAbove ? `${viewport.clientHeight - trigger.top + 4}px` : 'auto';
+}
+
+async function prepareJPGDownload(link) {
+  if (link.getAttribute('aria-busy') === 'true') return;
+  const menu = link.parentElement;
+  const status = menu.querySelector('[role="status"]');
+  const source = link.href;
+  const update = (message) => {
+    status.textContent = message;
+    if (supportsDownloadPopover && menu.matches(':popover-open')) positionDownloadOptions(menu);
+  };
+  link.setAttribute('aria-busy', 'true');
+  update('Preparing JPG…');
+
+  try {
+    const response = await fetch(source, {cache: 'no-store'});
+    if (!response.ok) {
+      const problem = await response.json().catch(() => null);
+      throw new Error(problem?.error || 'Could not download the JPG. Try again.');
+    }
+    if (response.headers.get('Content-Type')?.split(';')[0] !== 'image/jpeg') {
+      throw new Error('The server did not return a JPG.');
+    }
+    const blob = await response.blob();
+    if (!blob.size) throw new Error('The server returned an empty JPG.');
+    const url = URL.createObjectURL(blob);
+    if (link.isConnected) {
+      link.href = url;
+      link.download = link.dataset.jpgName;
+      update('JPG ready.');
+      link.click();
+    } else {
+      const save = document.createElement('a');
+      save.href = url;
+      save.download = link.dataset.jpgName;
+      document.body.append(save);
+      save.click();
+      save.remove();
+    }
+    setTimeout(() => {
+      URL.revokeObjectURL(url);
+      link.href = source;
+      link.removeAttribute('download');
+      update('');
+    }, 60_000);
+  } catch (error) {
+    update(error instanceof TypeError ? 'Could not reach the server. Try again.' : error.message);
+  } finally {
+    link.removeAttribute('aria-busy');
+  }
 }
 
 if (supportsDownloadPopover) {
@@ -73,6 +125,16 @@ document.addEventListener('keydown', (event) => {
 }, true);
 
 document.addEventListener('click', (event) => {
-  const menu = event.target.closest('.download-options a')?.parentElement;
-  if (menu) closeDownloadOptions(menu);
+  const link = event.target.closest('.download-options a');
+  if (!link || event.defaultPrevented) return;
+  if (link.hasAttribute('data-jpg-name')) {
+    if (link.hasAttribute('download')) return;
+    event.preventDefault();
+    prepareJPGDownload(link);
+    return;
+  }
+  const menu = link.parentElement;
+  setTimeout(() => {
+    if (openDownloadOptions(document) === menu) closeDownloadOptions(menu);
+  }, 0);
 });

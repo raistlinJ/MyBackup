@@ -18,13 +18,14 @@ import (
 var ErrInvalidSharePath = errors.New("choose a valid file or folder")
 
 type sharedItem struct {
-	Path     string    `json:"path"`
-	Name     string    `json:"name"`
-	Kind     string    `json:"kind"`
-	Media    string    `json:"media,omitempty"`
-	Size     int64     `json:"size"`
-	Modified time.Time `json:"modified"`
-	Version  string    `json:"version,omitempty"`
+	Path             string    `json:"path"`
+	Name             string    `json:"name"`
+	Kind             string    `json:"kind"`
+	Media            string    `json:"media,omitempty"`
+	Size             int64     `json:"size"`
+	Modified         time.Time `json:"modified"`
+	Version          string    `json:"version,omitempty"`
+	ConvertedPreview bool      `json:"convertedPreview,omitempty"`
 }
 
 type shareListing struct {
@@ -55,7 +56,9 @@ func sharedItemFrom(relative string, info fs.FileInfo) sharedItem {
 	if info.IsDir() {
 		item.Kind, item.Size = "folder", 0
 	} else {
-		item.Media = mediaFor(info.Name()).kind
+		media := mediaFor(info.Name())
+		item.Media = media.kind
+		item.ConvertedPreview = media.needsConvertedPreview()
 		item.Version = fileVersion(info)
 	}
 	return item

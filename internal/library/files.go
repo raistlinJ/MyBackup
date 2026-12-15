@@ -329,6 +329,10 @@ func mediaFor(name string) mediaFormat {
 	return mediaFormats[strings.ToLower(path.Ext(name))]
 }
 
+func (format mediaFormat) needsConvertedPreview() bool {
+	return format.kind == "image" && !format.inline
+}
+
 func (h *handler) mediaFile(w http.ResponseWriter, r *http.Request) (storage.File, fs.FileInfo, string, bool) {
 	name, valid := relativePath(r.URL.Query().Get("path"), false)
 	if !valid {

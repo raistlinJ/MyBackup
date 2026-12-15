@@ -8,8 +8,11 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
+
+	"github.com/skip2/go-qrcode"
 
 	"mybackup/internal/library"
 	"mybackup/internal/shares"
@@ -169,7 +172,30 @@ func (app *webApp) shareLinkURL(w http.ResponseWriter, r *http.Request) {
 		shareError(w, err)
 		return
 	}
+	if r.URL.Query().Get("format") == "qr" {
+		writeShareQRCode(w, r.URL.Query().Get("origin"), token)
+		return
+	}
 	writeShareLink(w, http.StatusOK, share, token)
+}
+
+func writeShareQRCode(w http.ResponseWriter, rawOrigin, token string) {
+	origin, err := url.Parse(rawOrigin)
+	if err != nil || len(rawOrigin) > 512 || (origin.Scheme != "https" && origin.Scheme != "http") ||
+		origin.Hostname() == "" || origin.User != nil || origin.Path != "" || origin.RawQuery != "" ||
+		origin.ForceQuery || strings.Contains(rawOrigin, "#") {
+		writeError(w, http.StatusBadRequest, "choose a valid web origin for the share link")
+		return
+	}
+	shareURL := origin.ResolveReference(&url.URL{Path: "/share", Fragment: token})
+	png, err := qrcode.Encode(shareURL.String(), qrcode.Medium, -8)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not create a QR code for this link")
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+	_, _ = w.Write(png)
 }
 
 func (app *webApp) updateShare(w http.ResponseWriter, r *http.Request) {

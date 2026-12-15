@@ -23,10 +23,12 @@ const imagePreviewTransfers = new Map();
 const decodedPhotoPreviews = new Map();
 const imagePreviewCacheBytes = 48 * 1024 * 1024;
 const imagePreviewPrefetchBytes = 12 * 1024 * 1024;
+const convertedPreviewPrefetchBytes = 64 * 1024 * 1024;
 const imagePreviewCacheEntries = 10;
-const imagePreviewCacheAge = 60_000;
+const imagePreviewCacheAge = 5 * 60_000;
 const decodedPhotoCacheBytes = 96 * 1024 * 1024;
 const decodedPhotoCacheEntries = 3;
+const nativePreviewEdge = 2560;
 let imagePreviewBytes = 0;
 let decodedPhotoBytes = 0;
 
@@ -46,11 +48,36 @@ function imagePreviewLoading(message) {
   </div>`;
 }
 
-function loadPreviewThumbnail(image, src, signal) {
-  signal.addEventListener('abort', () => image.removeAttribute('src'), {once: true});
-  image.addEventListener('load', () => { image.hidden = false; }, {once: true, signal});
-  image.addEventListener('error', () => image.remove(), {once: true, signal});
-  image.src = src;
+function showPhotoThumbnail(placeholder, tile, src, signal) {
+  if (tile?.complete && tile.naturalWidth > 0) {
+    const canvas = copyPreviewPixels(tile, 480);
+    if (canvas) {
+      canvas.dataset.previewThumbnail = '';
+      canvas.setAttribute('aria-hidden', 'true');
+      placeholder.replaceWith(canvas);
+      return canvas;
+    }
+  }
+  signal.addEventListener('abort', () => placeholder.removeAttribute('src'), {once: true});
+  placeholder.addEventListener('load', () => { placeholder.hidden = false; }, {once: true, signal});
+  placeholder.addEventListener('error', () => placeholder.remove(), {once: true, signal});
+  placeholder.src = src;
+  return placeholder;
+}
+
+function copyPreviewPixels(image, edge) {
+  const scale = Math.min(1, edge / Math.max(image.naturalWidth, image.naturalHeight));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  try {
+    const context = canvas.getContext('2d');
+    if (!context) return;
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return canvas;
+  } catch {
+    // A browser may decline to copy pixels from a format it can display.
+  }
 }
 
 async function loadPhotoPreview(image, loading, signal, sources, {preparing, downloading, opening, retainDecoded = true}) {
@@ -73,7 +100,7 @@ async function loadPhotoPreview(image, loading, signal, sources, {preparing, dow
     signal.throwIfAborted();
     status.textContent = opening;
     try {
-      await showPreviewBlob(image, blob, signal, retainDecoded ? src : undefined);
+      await showPreviewBlob(image, blob, signal, retainDecoded ? src : undefined, sources.expiresAt);
     } catch (error) {
       if (!signal.aborted && imagePreviewCache.get(src)?.blob === blob) removeImagePreview(src);
       throw error;
@@ -100,7 +127,6 @@ function removeImagePreview(src) {
   if (!entry) return;
   imagePreviewBytes -= entry.blob.size;
   imagePreviewCache.delete(src);
-  removeDecodedPhotoPreview(src);
 }
 
 function clearImagePreviewCache() {
@@ -127,8 +153,8 @@ function cachedImagePreview(src, expiresAt = Infinity) {
   if (entry) removeImagePreview(src);
 }
 
-function hasCachedPhotoPreview({original, fallback, expiresAt}) {
-  return !!(cachedImagePreview(original, expiresAt) || cachedImagePreview(fallback, expiresAt));
+function previewDeadline(expiresAt = Infinity) {
+  return Math.min(expiresAt, Date.now() + imagePreviewCacheAge);
 }
 
 function removeDecodedPhotoPreview(src) {
@@ -136,49 +162,67 @@ function removeDecodedPhotoPreview(src) {
   if (!entry) return;
   decodedPhotoPreviews.delete(src);
   decodedPhotoBytes -= entry.bytes;
-  if (!entry.inUse) URL.revokeObjectURL(entry.url);
+  if (!entry.inUse && entry.url) URL.revokeObjectURL(entry.url);
 }
 
 function holdDecodedPhotoPreview(entry, signal) {
   entry.inUse = true;
   signal.addEventListener('abort', () => {
     entry.inUse = false;
-    if (decodedPhotoPreviews.get(entry.src) !== entry) URL.revokeObjectURL(entry.url);
+    if (entry.url && decodedPhotoPreviews.get(entry.src) !== entry) URL.revokeObjectURL(entry.url);
   }, {once: true});
 }
 
-function rememberDecodedPhotoPreview(src, blob, image, url, signal) {
-  const bytes = image.naturalWidth * image.naturalHeight * 4;
-  if (!bytes || bytes > decodedPhotoCacheBytes || decodedPhotoPreviews.has(src) ||
-      cachedImagePreview(src)?.blob !== blob) return false;
+function cachedDecodedPhotoPreview(src, expiresAt = Infinity) {
+  const entry = decodedPhotoPreviews.get(src);
+  if (entry && Math.min(entry.expiresAt, expiresAt) > Date.now()) return entry;
+  if (entry) removeDecodedPhotoPreview(src);
+}
+
+function rememberDecodedPhotoPreview(src, blob, image, url, signal, expiresAt, replaceOldest) {
+  const deadline = Math.min(cachedImagePreview(src)?.expiresAt ?? Infinity, previewDeadline(expiresAt));
+  if (deadline <= Date.now() || cachedDecodedPhotoPreview(src, expiresAt)) return;
+  const native = blob.type === 'image/heic' || blob.type === 'image/heif';
+  const longestEdge = Math.max(image.naturalWidth, image.naturalHeight);
+  // Keep a screen-sized copy of large native HEIC photos for quick browsing.
+  const frame = native && longestEdge > nativePreviewEdge ? copyPreviewPixels(image, nativePreviewEdge) : image;
+  if (!frame) return;
+  const bytes = (frame.naturalWidth ?? frame.width) * (frame.naturalHeight ?? frame.height) * 4;
+  if (!bytes || bytes > decodedPhotoCacheBytes) return;
   const visible = image.isConnected;
   while (decodedPhotoPreviews.size >= decodedPhotoCacheEntries || decodedPhotoBytes + bytes > decodedPhotoCacheBytes) {
-    if (!visible) return false;
+    if (!visible && !replaceOldest) return;
     const oldest = [...decodedPhotoPreviews.values()].find((entry) => !entry.inUse);
-    if (!oldest) return false;
+    if (!oldest) return;
     removeDecodedPhotoPreview(oldest.src);
   }
-  const entry = {src, image, url, bytes, inUse: false};
+  const entry = {src, image: frame, url: frame === image ? url : undefined, bytes, expiresAt: deadline, inUse: false};
   decodedPhotoPreviews.set(src, entry);
   decodedPhotoBytes += bytes;
   if (visible) holdDecodedPhotoPreview(entry, signal);
-  return true;
+  return entry;
 }
 
 function showCachedPhotoPreview(placeholder, {original, fallback, expiresAt}, signal) {
   for (const src of [original, fallback]) {
-    const cached = cachedImagePreview(src, expiresAt);
-    if (!cached) continue;
-    const entry = decodedPhotoPreviews.get(src);
+    const entry = cachedDecodedPhotoPreview(src, expiresAt);
     if (!entry || entry.inUse) continue;
     decodedPhotoPreviews.delete(src);
     decodedPhotoPreviews.set(src, entry);
-    imagePreviewCache.delete(src);
-    imagePreviewCache.set(src, cached);
+    const cached = cachedImagePreview(src, expiresAt);
+    if (cached) {
+      imagePreviewCache.delete(src);
+      imagePreviewCache.set(src, cached);
+    }
     const {image} = entry;
-    image.alt = placeholder.alt;
+    if (image instanceof HTMLCanvasElement) {
+      image.setAttribute('role', 'img');
+      image.setAttribute('aria-label', placeholder.alt);
+    } else {
+      image.alt = placeholder.alt;
+      image.toggleAttribute('data-native-preview', src === original);
+    }
     image.dataset.preview = '';
-    image.toggleAttribute('data-native-preview', src === original);
     image.hidden = false;
     holdDecodedPhotoPreview(entry, signal);
     placeholder.replaceWith(image);
@@ -204,7 +248,7 @@ function readImagePreview(src, signal, expiresAt = Infinity, progress) {
       for (const reader of readers) reader.progress?.(event);
     }).then((blob) => {
       controller.signal.throwIfAborted();
-      rememberImagePreview(src, blob, Math.min(expiresAt, Date.now() + imagePreviewCacheAge));
+      rememberImagePreview(src, blob, previewDeadline(expiresAt));
       return blob;
     }).finally(() => {
       if (imagePreviewTransfers.get(src)?.controller === controller) imagePreviewTransfers.delete(src);
@@ -239,35 +283,43 @@ function readImagePreview(src, signal, expiresAt = Infinity, progress) {
   });
 }
 
-async function prefetchPhotoPreviews(neighbor, sourcesFor, signal) {
+async function prefetchPhotoPreviews(neighbor, sourcesFor, signal, preferred, currentPhoto) {
   if (navigator.connection?.saveData) return;
-  for (const direction of [1, -1]) {
+  for (const direction of [preferred, -preferred]) {
     try {
       signal.throwIfAborted();
       const item = await neighbor(direction);
-      if (!item || !item.size || item.size > imagePreviewPrefetchBytes) continue;
+      if (!item?.size) continue;
       const sources = sourcesFor(item);
       if (!sources || sources.expiresAt <= Date.now()) continue;
-      if (sources.original && await supportsNativeHEIC()) {
+      const native = sources.original && await supportsNativeHEIC();
+      const converted = !native && sources.converted;
+      const limit = converted ? convertedPreviewPrefetchBytes : imagePreviewPrefetchBytes;
+      if (item.size > limit) continue;
+      // Start the server's JPEG conversion while the current photo is still loading.
+      if (!converted) await currentPhoto;
+      signal.throwIfAborted();
+      if (native) {
         try {
-          await warmPhotoPreview(sources.original, signal, sources.expiresAt);
+          await warmPhotoPreview(sources.original, signal, sources.expiresAt, direction === preferred);
           continue;
         } catch {
           signal.throwIfAborted();
         }
       }
-      await warmPhotoPreview(sources.fallback, signal, sources.expiresAt);
+      await warmPhotoPreview(sources.fallback, signal, sources.expiresAt, direction === preferred);
     } catch {
       if (signal.aborted) return;
     }
   }
 }
 
-async function warmPhotoPreview(src, signal, expiresAt) {
+async function warmPhotoPreview(src, signal, expiresAt, replaceOldest) {
+  if (cachedDecodedPhotoPreview(src, expiresAt)) return;
   const blob = await readImagePreview(src, signal, expiresAt);
-  if (decodedPhotoPreviews.has(src) || decodedPhotoPreviews.size >= decodedPhotoCacheEntries) return;
+  if (cachedDecodedPhotoPreview(src, expiresAt) || (!replaceOldest && decodedPhotoPreviews.size >= decodedPhotoCacheEntries)) return;
   try {
-    await showPreviewBlob(new Image(), blob, signal, src);
+    await showPreviewBlob(new Image(), blob, signal, src, expiresAt, replaceOldest);
   } catch (error) {
     if (!signal.aborted && imagePreviewCache.get(src)?.blob === blob) removeImagePreview(src);
     throw error;
@@ -296,7 +348,7 @@ function downloadImagePreview(src, signal, onProgress) {
   });
 }
 
-async function showPreviewBlob(image, blob, signal, src) {
+async function showPreviewBlob(image, blob, signal, src, expiresAt, replaceOldest = false) {
   signal.throwIfAborted();
   const url = URL.createObjectURL(blob);
   const release = () => URL.revokeObjectURL(url);
@@ -310,7 +362,8 @@ async function showPreviewBlob(image, blob, signal, src) {
     release();
     throw error;
   }
-  if (src && rememberDecodedPhotoPreview(src, blob, image, url, signal)) {
+  const cached = src && rememberDecodedPhotoPreview(src, blob, image, url, signal, expiresAt, replaceOldest);
+  if (cached?.url) {
     signal.removeEventListener('abort', release);
   } else if (!image.isConnected) {
     signal.removeEventListener('abort', release);

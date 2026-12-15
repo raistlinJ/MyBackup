@@ -18,6 +18,7 @@ const mediaLabels = {image: 'Photo', video: 'Video', audio: 'Audio'};
 const dates = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle: 'short'});
 const sizes = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1});
 const escapes = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'};
+const guestPreviewCacheAge = 60_000;
 let shareId = '';
 let shareExpiresAt = Infinity;
 let currentPath = '';
@@ -202,39 +203,40 @@ function sharedImageSources(item, full = false) {
   return {
     original: isHEIF(item) ? `${preview}&size=full&original=1` : undefined,
     fallback: full ? `${preview}&size=full` : preview,
-    expiresAt: shareExpiresAt,
+    converted: item.convertedPreview,
+    expiresAt: Math.min(shareExpiresAt, Date.now() + guestPreviewCacheAge),
   };
 }
 
-async function openSharedImage(item, viewer, signal) {
+async function openSharedImage(item, viewer, signal, direction) {
   mediaPreview.innerHTML = `<div class="image-preview">
     <img alt="${escape(item.name)}" data-preview hidden>
     <img alt="${escape(item.name)}" data-preview-thumbnail hidden>
     ${imagePreviewLoading('Loading preview…')}
   </div>`;
   const image = mediaPreview.querySelector('[data-preview]');
-  const thumbnail = mediaPreview.querySelector('[data-preview-thumbnail]');
+  const placeholder = mediaPreview.querySelector('[data-preview-thumbnail]');
   const loading = mediaPreview.querySelector('[data-preview-loading]');
   const sources = sharedImageSources(item);
   const ready = showCachedPhotoPreview(image, sources, signal);
-  if (!ready && sources.original && !hasCachedPhotoPreview(sources)) {
-    loadPreviewThumbnail(thumbnail, `${mediaEndpoint(item.path, 'thumbnail')}&cached=1`, signal);
-  }
+  const tile = content.querySelector(`[data-preview-path="${CSS.escape(item.path)}"] img[data-share-thumbnail]`);
+  const thumbnail = ready ? placeholder : showPhotoThumbnail(placeholder, tile, mediaEndpoint(item.path, 'thumbnail'), signal);
+  const currentPhoto = ready ? null : loadPhotoPreview(image, loading, signal, sources, {
+    preparing: 'Preparing preview…',
+    downloading: 'Downloading preview…',
+    opening: 'Opening preview…',
+  });
+  prefetchPhotoPreviews((step) => viewer.items[viewer.index + step], sharedImageSources, signal, direction, currentPhoto);
 
   try {
-    if (!ready) {
-      const native = await loadPhotoPreview(image, loading, signal, sources, {
-        preparing: 'Preparing preview…',
-        downloading: 'Downloading preview…',
-        opening: 'Opening preview…',
-      });
+    if (currentPhoto) {
+      const native = await currentPhoto;
       if (signal.aborted) return;
       if (native) image.dataset.nativePreview = '';
       image.hidden = false;
     }
     loading.remove();
     thumbnail.remove();
-    prefetchPhotoPreviews((direction) => viewer.items[viewer.index + direction], sharedImageSources, signal);
   } catch {
     if (signal.aborted) return;
     loading.querySelector('[role="status"]').textContent = 'Preview unavailable. You can download the original.';
@@ -264,10 +266,10 @@ function moveMedia(direction) {
   const viewer = mediaViewer;
   if (!viewer || !mediaDialog.open || !viewer.items[viewer.index + direction]) return;
   viewer.index += direction;
-  renderMedia();
+  renderMedia(direction);
 }
 
-function renderMedia() {
+function renderMedia(direction = 1) {
   const viewer = mediaViewer;
   const item = viewer.items[viewer.index];
   const focused = document.activeElement;
@@ -293,7 +295,7 @@ function renderMedia() {
   }
 
   if (item.media === 'image') {
-    openSharedImage(item, viewer, signal);
+    openSharedImage(item, viewer, signal, direction);
     return;
   }
 

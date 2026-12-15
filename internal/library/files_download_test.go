@@ -168,7 +168,14 @@ func TestDownloadSelectionAsJPGArchive(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	response := requestSelectionDownload(t, mux, "/api/files/download", url.Values{"path": {"Album"}, "format": {"jpg"}},
+	progressURL := "/api/download/progress"
+	created := request(t, mux, http.MethodPost, progressURL, "", http.StatusOK)
+	var progress zipProgressStatus
+	if err := json.Unmarshal(created.Body.Bytes(), &progress); err != nil || progress.ID == "" || progress.State != "waiting" {
+		t.Fatalf("unexpected ZIP progress reservation: %s, %v", created.Body, err)
+	}
+	endpoint := "/api/files/download?progress=" + url.QueryEscape(progress.ID)
+	response := requestSelectionDownload(t, mux, endpoint, url.Values{"path": {"Album"}, "format": {"jpg"}},
 		[]string{"Album/Camera.HEIC", "Album/Camera.heif", "Album/Camera.JPG", "Album/Broken.heic", "Album/Nested"})
 	if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/zip" {
 		t.Fatalf("expected ZIP download, got %d %v", response.Code, response.Header())
@@ -216,10 +223,36 @@ func TestDownloadSelectionAsJPGArchive(t *testing.T) {
 	if len(want) != 0 {
 		t.Fatalf("missing ZIP entries: %v", want)
 	}
+	statusURL := progressURL + "/" + progress.ID
+	finished := request(t, mux, http.MethodGet, statusURL, "", http.StatusOK)
+	if err := json.Unmarshal(finished.Body.Bytes(), &progress); err != nil || progress.State != "completed" ||
+		progress.Total != 4 || progress.Processed != 4 || progress.Originals != 1 || progress.Current != "" {
+		t.Fatalf("unexpected ZIP conversion progress: %s, %v", finished.Body, err)
+	}
+	request(t, mux, http.MethodDelete, statusURL, "", http.StatusNoContent)
+	request(t, mux, http.MethodGet, statusURL, "", http.StatusNotFound)
 
 	original := requestSelectionDownload(t, mux, "/api/download", url.Values{"format": {"original"}},
 		[]string{"Album/Camera.HEIC"})
 	assertShareArchive(t, original, "Camera.HEIC.zip", map[string]string{"Album/Camera.HEIC": string(heic)})
+}
+
+func TestTrackedZIPFailureDoesNotNavigate(t *testing.T) {
+	_, mux := testLibrary(t)
+	created := request(t, mux, http.MethodPost, "/api/download/progress", "", http.StatusOK)
+	var progress zipProgressStatus
+	if err := json.Unmarshal(created.Body.Bytes(), &progress); err != nil || progress.ID == "" {
+		t.Fatalf("unexpected ZIP progress reservation: %s, %v", created.Body, err)
+	}
+	failed := requestSelectionDownload(t, mux, "/api/download?progress="+url.QueryEscape(progress.ID),
+		url.Values{"format": {"jpg"}}, []string{"missing.heic"})
+	if failed.Code != http.StatusNoContent || failed.Body.Len() != 0 || failed.Header().Get("Content-Disposition") != "" {
+		t.Fatalf("failed tracked ZIP turned into a navigation: %d %v %q", failed.Code, failed.Header(), failed.Body)
+	}
+	status := request(t, mux, http.MethodGet, "/api/download/progress/"+progress.ID, "", http.StatusOK)
+	if err := json.Unmarshal(status.Body.Bytes(), &progress); err != nil || progress.State != "failed" {
+		t.Fatalf("ZIP progress did not record the failure: %s, %v", status.Body, err)
+	}
 }
 
 func requestFileDownload(t *testing.T, mux http.Handler, folder string, paths []string) *httptest.ResponseRecorder {

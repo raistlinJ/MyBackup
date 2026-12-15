@@ -1008,6 +1008,15 @@ async function downloadFileSelection(format) {
 
 function submitSelectionDownload(url, paths, fields = {}) {
   if (!paths.length) return;
+  if (fields.format === 'jpg') {
+    const folder = fields.path?.split('/').filter(Boolean).at(-1);
+    enqueueJPGDownload(url, `${folder || 'Selected files'} - JPG.zip`, {paths, fields});
+    return;
+  }
+  submitSelectionDownloadForm(url, paths, fields);
+}
+
+function submitSelectionDownloadForm(url, paths, fields) {
   const form = document.createElement('form');
   form.hidden = true;
   form.method = 'post';

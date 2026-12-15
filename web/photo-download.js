@@ -89,8 +89,9 @@ function updateJPGDownloadCount() {
   jpgDownloadPanel.querySelector('[data-download-count]').textContent = count ? `(${count})` : '';
 }
 
-function enqueueJPGDownload(source, name) {
-  const previous = jpgDownloads.get(source);
+function enqueueJPGDownload(source, name, archive) {
+  const key = archive ? Symbol() : source;
+  const previous = jpgDownloads.get(key);
   if (previous?.state === 'failed') removeJPGDownload(previous);
   openJPGDownloadPanel();
   if (previous?.state === 'ready') {
@@ -107,7 +108,7 @@ function enqueueJPGDownload(source, name) {
     <button type="button" class="button plain small">Cancel</button></div>`;
   row.querySelector('[data-download-name]').textContent = name;
   const job = {
-    source, name, row, state: 'queued',
+    key, source, name, row, archive, state: 'queued',
     status: row.querySelector('[role="status"]'),
     percent: row.querySelector('[data-download-percent]'),
     progress: row.querySelector('progress'),
@@ -117,7 +118,7 @@ function enqueueJPGDownload(source, name) {
   job.progress.setAttribute('aria-label', `Download progress for ${name}`);
   job.dismiss.setAttribute('aria-label', `Cancel ${name}`);
   job.dismiss.addEventListener('click', () => removeJPGDownload(job));
-  jpgDownloads.set(source, job);
+  jpgDownloads.set(key, job);
   jpgDownloadPanel.querySelector('ol').append(row);
   updateJPGDownloadCount();
   processJPGDownloads();
@@ -125,10 +126,11 @@ function enqueueJPGDownload(source, name) {
 
 function removeJPGDownload(job) {
   job.controller?.abort();
+  releaseZIPProgress(job);
   clearTimeout(job.expiry);
   if (job.url) URL.revokeObjectURL(job.url);
   job.row.remove();
-  jpgDownloads.delete(job.source);
+  jpgDownloads.delete(job.key);
   if (jpgDownloads.size) {
     updateJPGDownloadCount();
   } else {
@@ -168,6 +170,79 @@ async function readJPGDownload(response, job) {
   return new Blob(chunks, {type: 'image/jpeg'});
 }
 
+function releaseZIPProgress(job) {
+  if (!job.progressURL) return;
+  fetch(job.progressURL, {method: 'DELETE', keepalive: true}).catch(() => {});
+  job.progressURL = '';
+}
+
+async function streamJPGArchive(job) {
+  const {signal} = job.controller;
+  const {id} = await api('/api/download/progress', {method: 'POST', signal});
+  job.progressURL = `/api/download/progress/${encodeURIComponent(id)}`;
+  signal.throwIfAborted();
+  const url = new URL(job.source, location.href);
+  url.searchParams.set('progress', id);
+  submitSelectionDownloadForm(url.href, job.archive.paths, job.archive.fields);
+
+  let failedPolls = 0;
+  while (!signal.aborted) {
+    let status;
+    try {
+      status = await api(job.progressURL, {signal});
+      failedPolls = 0;
+    } catch (error) {
+      if (signal.aborted || !(error instanceof TypeError) || ++failedPolls >= 3) throw error;
+    }
+    if (status?.state === 'completed') {
+      if (!status.originals) return 'ZIP sent to browser';
+      const label = status.originals === 1 ? 'photo kept as an original' : 'photos kept as originals';
+      return `ZIP sent to browser · ${status.originals} ${label}`;
+    }
+    if (status?.state === 'failed') throw new Error('The server could not create the ZIP. Try again.');
+    if (status?.state === 'canceled') throw new Error('The ZIP download was canceled.');
+    if (status) showZIPConversionProgress(job, status);
+    await new Promise((resolve) => setTimeout(resolve, 450));
+  }
+  signal.throwIfAborted();
+}
+
+function showZIPConversionProgress(job, {state, total, processed, current}) {
+  const measuring = state === 'archiving' && total > 0 && processed < total;
+  const percent = measuring ? Math.floor(processed * 100 / total) : 0;
+  let message = 'Finding HEIC photos…';
+  if (state === 'archiving') {
+    if (measuring) message = `Processed ${processed} of ${total} HEIC photos`;
+    else message = total ? 'Finishing ZIP…' : 'Building ZIP…';
+    if (current) message += ` · Converting ${current}`;
+  }
+  if (job.status.textContent !== message) job.status.textContent = message;
+  job.percent.textContent = measuring ? `${percent}%` : '';
+  if (measuring) job.progress.value = percent;
+  else job.progress.removeAttribute('value');
+}
+
+async function prepareSingleJPG(job) {
+  const response = await fetch(job.source, {cache: 'no-store', signal: job.controller.signal});
+  if (!response.ok) {
+    const problem = await response.json().catch(() => null);
+    throw new Error(problem?.error || 'Could not download the JPG. Try again.');
+  }
+  if (response.headers.get('Content-Type')?.split(';')[0] !== 'image/jpeg') {
+    throw new Error('The server did not return a JPG.');
+  }
+  const blob = await readJPGDownload(response, job);
+  if (!blob.size) throw new Error('The server returned an empty JPG.');
+  job.controller.signal.throwIfAborted();
+  job.url = URL.createObjectURL(blob);
+  job.save.href = job.url;
+  job.save.download = job.name;
+  job.save.hidden = false;
+  mountJPGDownloadPanel();
+  job.save.click();
+  return 'Ready to save';
+}
+
 async function processJPGDownloads() {
   if (activeJPGDownload) return;
   const job = [...jpgDownloads.values()].find((entry) => entry.state === 'queued');
@@ -175,29 +250,14 @@ async function processJPGDownloads() {
   activeJPGDownload = job;
   job.state = 'preparing';
   job.controller = new AbortController();
-  job.status.textContent = 'Preparing JPG on server…';
+  job.status.textContent = job.archive ? 'Finding HEIC photos…' : 'Preparing JPG on server…';
   job.progress.hidden = false;
 
   try {
-    const response = await fetch(job.source, {cache: 'no-store', signal: job.controller.signal});
-    if (!response.ok) {
-      const problem = await response.json().catch(() => null);
-      throw new Error(problem?.error || 'Could not download the JPG. Try again.');
-    }
-    if (response.headers.get('Content-Type')?.split(';')[0] !== 'image/jpeg') {
-      throw new Error('The server did not return a JPG.');
-    }
-    const blob = await readJPGDownload(response, job);
-    if (!blob.size) throw new Error('The server returned an empty JPG.');
+    const message = await (job.archive ? streamJPGArchive(job) : prepareSingleJPG(job));
     job.controller.signal.throwIfAborted();
     job.state = 'ready';
-    job.url = URL.createObjectURL(blob);
-    job.save.href = job.url;
-    job.save.download = job.name;
-    job.save.hidden = false;
-    job.status.textContent = 'Ready to save';
-    mountJPGDownloadPanel();
-    job.save.click();
+    job.status.textContent = message;
     job.expiry = setTimeout(() => removeJPGDownload(job), 60_000);
   } catch (error) {
     if (!job.controller.signal.aborted) {
@@ -205,6 +265,7 @@ async function processJPGDownloads() {
       job.status.textContent = error instanceof TypeError ? 'Could not reach the server. Try again.' : error.message;
     }
   } finally {
+    releaseZIPProgress(job);
     job.progress.hidden = true;
     job.percent.textContent = '';
     job.dismiss.textContent = 'Dismiss';

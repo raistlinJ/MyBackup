@@ -32,6 +32,7 @@ type handler struct {
 	mediaIndex       *mediaIndex
 	descriptionIndex *descriptionIndex
 	trashQueue       *duplicateTrashQueue
+	zipProgress      zipProgressStore
 	moveAccess       func(*http.Request) func() bool
 }
 
@@ -75,6 +76,9 @@ func RegisterWithIndexes(mux *http.ServeMux, workspace func(*http.Request) *stor
 	mux.HandleFunc("POST /api/download", func(w http.ResponseWriter, r *http.Request) {
 		h.downloadSelection(w, r, false)
 	})
+	mux.HandleFunc("POST /api/download/progress", h.createZIPProgress)
+	mux.HandleFunc("GET /api/download/progress/{id}", h.getZIPProgress)
+	mux.HandleFunc("DELETE /api/download/progress/{id}", h.deleteZIPProgress)
 	mux.HandleFunc("POST /api/files/trash", h.trashFiles)
 	mux.HandleFunc("GET /api/media", h.media)
 	mux.HandleFunc("GET /api/media/timeline", h.mediaTimeline)

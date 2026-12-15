@@ -20,6 +20,22 @@ func (h *handler) downloadSelection(w http.ResponseWriter, r *http.Request, curr
 		errorJSON(w, http.StatusUnauthorized, "Sign in to access your files.")
 		return
 	}
+	var progress *zipProgressJob
+	if id := r.URL.Query().Get("progress"); id != "" {
+		progress = h.zipProgress.find(id, workspace)
+		if progress == nil {
+			errorJSON(w, http.StatusNotFound, "This ZIP download is unavailable.")
+			return
+		}
+		ctx, ok := progress.start(r.Context())
+		if !ok {
+			errorJSON(w, http.StatusConflict, "This ZIP download has already started or expired.")
+			return
+		}
+		defer progress.finish(ctx)
+		r = r.WithContext(ctx)
+		w = &zipProgressResponse{ResponseWriter: w}
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
 	if err := r.ParseForm(); err != nil {
 		var tooLarge *http.MaxBytesError
@@ -42,7 +58,7 @@ func (h *handler) downloadSelection(w http.ResponseWriter, r *http.Request, curr
 		return
 	}
 	format := r.PostForm.Get("format")
-	if format != "" && format != "original" && format != "jpg" {
+	if (format != "" && format != "original" && format != "jpg") || (progress != nil && format != "jpg") {
 		errorJSON(w, http.StatusBadRequest, "Choose an original or JPG download.")
 		return
 	}
@@ -113,5 +129,5 @@ func (h *handler) downloadSelection(w http.ResponseWriter, r *http.Request, curr
 			return h.jpegPreview(ctx, file, info, path.Join(folder, name), fullSizeEdge, workspace.Root, false)
 		}
 	}
-	writeArchive(w, r, root, filename, withoutCoveredArchiveTargets(targets), renderJPEG)
+	writeArchive(w, r, root, filename, withoutCoveredArchiveTargets(targets), renderJPEG, progress)
 }

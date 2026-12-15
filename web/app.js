@@ -176,23 +176,22 @@ function download(item, compact = false) {
   });
 }
 
-async function api(path, {method = 'GET', body, signal, keepalive = false, headers = {}} = {}) {
-  const raw = body instanceof Blob;
+async function api(path, {method = 'GET', body, signal, keepalive = false} = {}) {
   const response = await fetch(path, {
     method, signal, keepalive, cache: 'no-store',
-    headers: body === undefined ? headers : {'Content-Type': raw ? 'application/octet-stream' : 'application/json', ...headers},
-    body: raw ? body : JSON.stringify(body),
+    headers: body === undefined ? {} : {'Content-Type': 'application/json'},
+    body: JSON.stringify(body),
   });
   if (response.ok) return response.status === 204 ? null : response.json();
   const problem = await response.json().catch(() => ({}));
-  if (response.status === 401 && session && !signal?.aborted) showSignin('Your session ended. Sign in to continue.');
-  const message = raw && response.status === 413
-    ? `The server or reverse proxy rejected this ${size(body.size)} upload as too large (413).`
-    : `Request failed (${response.status}).`;
-  const error = new Error(problem.error || message);
-  error.status = response.status;
-  error.uploadSizeRejected = raw && response.status === 413 && !response.headers.has('X-MyBackup-Storage-Limit');
-  throw error;
+  throw requestError(response.status, problem?.error, signal);
+}
+
+function requestError(status, message, signal) {
+  if (status === 401 && session && !signal?.aborted) showSignin('Your session ended. Sign in to continue.');
+  const error = new Error(message || `Request failed (${status}).`);
+  error.status = status;
+  return error;
 }
 
 function showToast(message) {
@@ -1112,8 +1111,9 @@ function uploadForm(path, mode, folder) {
     <p class="subtle break">${destination}</p>
     <label>${directory ? 'Choose a folder' : 'Choose files'}<input name="files" type="file" multiple ${pickerOptions} required></label>
     ${directory ? '' : uploadPhotoFormatHelp()}
-    <progress class="upload-progress" aria-label="Files processed" hidden></progress>
-    <p class="subtle" role="status" hidden></p>
+    <p class="subtle break" role="status" hidden></p>
+    <progress class="upload-progress" aria-label="Current file upload" max="100" hidden></progress>
+    <p class="subtle" data-upload-bytes hidden></p>
     <div class="row upload-destinations" hidden></div>
     <details class="upload-details" hidden><summary>Upload details</summary><ul></ul></details>
     <p class="form-error" role="alert" hidden></p>
@@ -1121,14 +1121,55 @@ function uploadForm(path, mode, folder) {
   </form>`);
 }
 
+function sendUpload(url, {method, body, signal, headers = {}, onProgress}) {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const request = new XMLHttpRequest();
+    request.open(method, url);
+    request.responseType = 'json';
+    request.setRequestHeader('Content-Type', 'application/octet-stream');
+    for (const [name, value] of Object.entries(headers)) request.setRequestHeader(name, value);
+
+    const cancel = () => request.abort();
+    signal.addEventListener('abort', cancel, {once: true});
+    request.addEventListener('loadend', () => signal.removeEventListener('abort', cancel));
+    request.upload.addEventListener('progress', (event) => onProgress(Math.min(event.loaded, body.size)));
+    request.upload.addEventListener('load', () => onProgress(body.size));
+    request.addEventListener('abort', () => reject(signal.reason));
+    request.addEventListener('error', () => reject(new TypeError('The upload connection was interrupted.')));
+    request.addEventListener('load', () => {
+      if (request.status === 204) {
+        resolve(null);
+      } else if (request.status >= 200 && request.status < 300 && request.response !== null) {
+        resolve(request.response);
+      } else if (request.status >= 200 && request.status < 300) {
+        reject(new Error('The server returned an invalid upload response.'));
+      } else {
+        const resize = request.status === 413 && !request.getResponseHeader('X-MyBackup-Storage-Limit');
+        const message = resize
+          ? `The server or reverse proxy rejected a ${size(body.size)} upload request (HTTP 413).`
+          : request.response?.error;
+        const error = requestError(request.status, message, signal);
+        error.uploadSizeRejected = resize;
+        reject(error);
+      }
+    });
+    request.send(body);
+  });
+}
+
 async function uploadVaultFile(url, file, signal, onProgress) {
   let chunkSize = 16 * 1024 * 1024;
   if (file.size <= chunkSize) {
     try {
-      return await api(url, {method: 'PUT', body: file, signal});
+      return await sendUpload(url, {method: 'PUT', body: file, signal, onProgress});
     } catch (error) {
       if (!error.uploadSizeRejected || file.size < 2) throw error;
       chunkSize = Math.floor(file.size / 2);
+      onProgress(0, 'Retrying with smaller requests');
     }
   }
 
@@ -1143,20 +1184,26 @@ async function uploadVaultFile(url, file, signal, onProgress) {
       const body = file.slice(offset, end);
       let result;
       try {
-        result = await api(url, {method: 'PATCH', body, signal, headers: {
-          'X-MyBackup-Upload-ID': uploadID,
-          'X-MyBackup-Upload-Length': String(file.size),
-          'X-MyBackup-Upload-Offset': String(offset),
-          'X-MyBackup-Chunk-Length': String(body.size),
-        }});
+        result = await sendUpload(url, {
+          method: 'PATCH', body, signal,
+          onProgress: (sent) => onProgress(offset + sent),
+          headers: {
+            'X-MyBackup-Upload-ID': uploadID,
+            'X-MyBackup-Upload-Length': String(file.size),
+            'X-MyBackup-Upload-Offset': String(offset),
+            'X-MyBackup-Chunk-Length': String(body.size),
+          },
+        });
       } catch (error) {
         if (signal.aborted) throw error;
         if (error.uploadSizeRejected && body.size > 1) {
           chunkSize = Math.floor(body.size / 2);
           retries = 0;
+          onProgress(offset, 'Retrying with smaller requests');
           continue;
         }
         if ((error instanceof TypeError || [408, 429, 500, 502, 503, 504].includes(error.status)) && retries < 2) {
+          onProgress(offset, 'Retrying upload');
           await new Promise(resolve => setTimeout(resolve, 400 * ++retries));
           continue;
         }
@@ -1200,6 +1247,7 @@ async function uploadFiles(_, form) {
 
   const progress = form.querySelector('progress');
   const status = form.querySelector('[role="status"]');
+  const bytes = form.querySelector('[data-upload-bytes]');
   const destinations = form.querySelector('.upload-destinations');
   const details = form.querySelector('details');
   const close = form.querySelector('[data-action="close"]');
@@ -1212,19 +1260,29 @@ async function uploadFiles(_, form) {
   let rejected = 0;
   picker.disabled = true;
   close.textContent = 'Cancel upload';
-  progress.max = files.length;
-  progress.value = 0;
   progress.hidden = false;
   status.hidden = false;
+  bytes.hidden = false;
   destinations.hidden = true;
   details.hidden = true;
 
   try {
     for (const file of files) {
       if (!dialog.open || !form.isConnected || signal.aborted) break;
-      status.textContent = `Uploading file ${processed + 1} of ${files.length}…`;
       const relative = directory ? file.webkitRelativePath : file.name;
       const path = [form.dataset.path, relative].filter(Boolean).join('/');
+      const started = performance.now();
+      const updateProgress = (sent, phase = sent === file.size ? 'Saving' : 'Uploading') => {
+        const percent = phase === 'Saving' ? 100 : Math.floor(100 * sent / (file.size || 1));
+        const label = `${phase} file ${processed + 1} of ${files.length} · ${relative}`;
+        if (status.textContent !== label) status.textContent = label;
+        progress.value = percent;
+        const seconds = (performance.now() - started) / 1000;
+        const rate = phase === 'Uploading' && seconds >= 1 && sent > 0 ? ` · ${size(sent / seconds)}/s` : '';
+        const transferred = `${size(sent)} of ${size(file.size)} sent · ${percent}%${rate}`;
+        if (bytes.textContent !== transferred) bytes.textContent = transferred;
+      };
+      updateProgress(0, 'Uploading');
       try {
         if (directory && !sharedFolder) {
           const parent = path.slice(0, path.lastIndexOf('/'));
@@ -1235,10 +1293,7 @@ async function uploadFiles(_, form) {
         let url = endpoint('file', path);
         if (sharedFolder) url = withQuery(`/api/shared-folders/${encodeURIComponent(sharedFolder)}/file`, {path});
         else if (media) url = withQuery('/api/media', {name: file.name});
-        const result = await uploadVaultFile(url, file, signal, (offset) => {
-          progress.value = processed + offset / file.size;
-          status.textContent = `Uploading file ${processed + 1} of ${files.length} · ${size(offset)} of ${size(file.size)}`;
-        });
+        const result = await uploadVaultFile(url, file, signal, updateProgress);
         if (media) uploadedFolders.add(result.path.slice(0, result.path.lastIndexOf('/')));
         uploaded++;
       } catch (error) {
@@ -1247,13 +1302,15 @@ async function uploadFiles(_, form) {
         else rejected++;
         if (issues.length < 10) issues.push([relative, error.message]);
       }
-      progress.value = ++processed;
+      processed++;
     }
   } finally {
     viewSignal.removeEventListener('abort', cancel);
     dialog.removeEventListener('close', cancel);
     picker.disabled = false;
     close.textContent = 'Close';
+    progress.hidden = true;
+    bytes.hidden = true;
   }
 
   const summary = [`${plural(uploaded, 'file')} uploaded`, skipped ? `${skipped} skipped` : '', rejected ? `${rejected} failed` : ''].filter(Boolean).join(' · ');

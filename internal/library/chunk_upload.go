@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -203,6 +204,12 @@ func (uploads *ChunkUploads) writeChunk(w http.ResponseWriter, r *http.Request, 
 }
 
 func (uploads *ChunkUploads) commit(w http.ResponseWriter, r *http.Request, job *chunkUpload, stillAllowed func() bool) (string, bool) {
+	checksum := hex.EncodeToString(job.digest.Sum(nil))
+	if expected := r.Header.Get(contentSHA256Header); expected != "" && !strings.EqualFold(checksum, expected) {
+		uploads.remove(job)
+		errorJSON(w, http.StatusBadRequest, "The uploaded copy did not match the original.")
+		return "", false
+	}
 	stage := job.stage
 	if job.info == nil {
 		file := stage.file
@@ -221,7 +228,6 @@ func (uploads *ChunkUploads) commit(w http.ResponseWriter, r *http.Request, job 
 			return "", false
 		}
 	}
-	checksum := hex.EncodeToString(job.digest.Sum(nil))
 	if !commitStagedUpload(w, r, job.owner, stage.vault, job.target, stage.before, stage.stage, checksum, job.info, stillAllowed) {
 		if r.Context().Err() == nil {
 			uploads.remove(job)

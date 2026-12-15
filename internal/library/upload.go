@@ -237,7 +237,7 @@ func (target uploadTarget) destination(vault *storage.Root) (uploadDestination, 
 func stageUpload(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, target uploadTarget, stillAllowed func() bool) (string, bool) {
 	if r.Method == http.MethodPatch {
 		uploads, _ := r.Context().Value(chunkUploadContextKey{}).(*ChunkUploads)
-		if uploads == nil || target.replace {
+		if uploads == nil {
 			errorJSON(w, http.StatusBadRequest, "This destination does not support chunked uploads.")
 			return "", false
 		}

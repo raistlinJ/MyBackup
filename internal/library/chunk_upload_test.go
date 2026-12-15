@@ -50,6 +50,22 @@ func TestChunkUploadPublishesOnlyCompleteFile(t *testing.T) {
 	}
 	chunk(other, 3, "xyz", http.StatusConflict)
 	chunk(workspace, 0, "abc", http.StatusAccepted)
+
+	partial := httptest.NewRequest(http.MethodPatch, "/api/file?path="+name, strings.NewReader("de"))
+	partial.ContentLength = -1
+	partial.Header.Set(chunkUploadIDHeader, id)
+	partial.Header.Set("X-MyBackup-Upload-Length", "6")
+	partial.Header.Set("X-MyBackup-Upload-Offset", "3")
+	partial.Header.Set("X-MyBackup-Chunk-Length", "3")
+	response = httptest.NewRecorder()
+	UploadFile(response, partial.WithContext(uploads.Context(partial.Context())), workspace, func() bool { return true })
+	if response.Code != http.StatusRequestTimeout {
+		t.Fatalf("partial chunk: got %d, want 408: %s", response.Code, response.Body)
+	}
+	if data, err := workspace.Root.ReadFile(uploads.jobs[id].stage.stage); err != nil || string(data) != "abc" {
+		t.Fatalf("partial chunk changed acknowledged data: %q, %v", data, err)
+	}
+
 	response = chunk(workspace, 3, "def", http.StatusNoContent)
 	chunk(workspace, 3, "def", http.StatusNoContent)
 

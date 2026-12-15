@@ -3,9 +3,9 @@
 package library
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -94,7 +94,7 @@ func (uploads *ChunkUploads) put(w http.ResponseWriter, r *http.Request, owner *
 		return "", false
 	}
 	if job.complete {
-		if !readUploadChunk(w, r, length, io.Discard) {
+		if !discardUploadChunk(w, r, length) {
 			return "", false
 		}
 		if r.Header.Get(contentSHA256Header) != "" {
@@ -120,7 +120,7 @@ func (uploads *ChunkUploads) put(w http.ResponseWriter, r *http.Request, owner *
 		errorJSON(w, http.StatusConflict, "This upload chunk arrived out of order.")
 		return "", false
 	default:
-		if !readUploadChunk(w, r, length, io.Discard) {
+		if !discardUploadChunk(w, r, length) {
 			return "", false
 		}
 	}
@@ -149,7 +149,7 @@ func (uploads *ChunkUploads) findOrStart(id string, owner *storage.Workspace, ur
 	return job
 }
 
-func readUploadChunk(w http.ResponseWriter, r *http.Request, length int64, output io.Writer) bool {
+func readUploadChunk(w http.ResponseWriter, r *http.Request, length int64, output io.Writer) (int64, error) {
 	controller := http.NewResponseController(w)
 	renew := func() { _ = controller.SetReadDeadline(time.Now().Add(uploadReadIdleTimeout)) }
 	renew()
@@ -159,7 +159,15 @@ func readUploadChunk(w http.ResponseWriter, r *http.Request, length int64, outpu
 			renew()
 		}
 	}}
-	read, err := io.Copy(output, io.LimitReader(body, length+1))
+	return io.Copy(output, io.LimitReader(body, length+1))
+}
+
+func discardUploadChunk(w http.ResponseWriter, r *http.Request, length int64) bool {
+	read, err := readUploadChunk(w, r, length, io.Discard)
+	return checkUploadChunk(w, r, length, read, err)
+}
+
+func checkUploadChunk(w http.ResponseWriter, r *http.Request, length, read int64, err error) bool {
 	if err != nil || read != length {
 		if r.Context().Err() == nil {
 			if os.IsTimeout(err) || errors.Is(err, io.ErrUnexpectedEOF) || read < length {
@@ -173,34 +181,54 @@ func readUploadChunk(w http.ResponseWriter, r *http.Request, length int64, outpu
 	return r.Context().Err() == nil
 }
 
-func (uploads *ChunkUploads) writeChunk(w http.ResponseWriter, r *http.Request, job *chunkUpload, length int64) bool {
-	var data bytes.Buffer
-	data.Grow(int(length))
-	if !readUploadChunk(w, r, length, &data) {
-		return false
-	}
-	file := job.stage.file
-	written, err := file.Write(data.Bytes())
-	if err == nil && written != data.Len() {
+type chunkFileWriter struct {
+	io.Writer
+	err error
+}
+
+func (writer *chunkFileWriter) Write(data []byte) (int, error) {
+	n, err := writer.Writer.Write(data)
+	if err == nil && n != len(data) {
 		err = io.ErrShortWrite
 	}
+	writer.err = err
+	return n, err
+}
+
+func (uploads *ChunkUploads) writeChunk(w http.ResponseWriter, r *http.Request, job *chunkUpload, length int64) bool {
+	file := job.stage.file
+	// Preserve the acknowledged file and checksum so an interrupted chunk can be sent again.
+	checkpoint, err := job.digest.(encoding.BinaryMarshaler).MarshalBinary()
 	if err != nil {
-		if truncate := file.Truncate(job.offset); truncate != nil {
-			uploads.remove(job)
-		} else if _, seek := file.Seek(job.offset, io.SeekStart); seek != nil {
-			uploads.remove(job)
-		}
-		if errors.Is(err, unix.EFBIG) {
+		uploads.remove(job)
+		fileError(w, err)
+		return false
+	}
+	writer := &chunkFileWriter{Writer: file}
+	read, err := readUploadChunk(w, r, length, io.MultiWriter(writer, job.digest))
+	if err == nil && read == length && r.Context().Err() == nil {
+		job.offset += length
+		return true
+	}
+	if err := file.Truncate(job.offset); err != nil {
+		uploads.remove(job)
+	} else if _, err := file.Seek(job.offset, io.SeekStart); err != nil {
+		uploads.remove(job)
+	} else if err := job.digest.(encoding.BinaryUnmarshaler).UnmarshalBinary(checkpoint); err != nil {
+		uploads.remove(job)
+	}
+	if writer.err == nil {
+		return checkUploadChunk(w, r, length, read, err)
+	}
+	if r.Context().Err() == nil {
+		if errors.Is(writer.err, unix.EFBIG) {
 			w.Header().Set("X-MyBackup-Storage-Limit", "1")
 			errorJSON(w, http.StatusRequestEntityTooLarge, "The server’s storage rejected the file size.")
 		} else {
-			fileError(w, err)
+			fileError(w, writer.err)
 		}
-		return false
 	}
-	_, _ = job.digest.Write(data.Bytes())
-	job.offset += length
-	return true
+	return false
 }
 
 func (uploads *ChunkUploads) commit(w http.ResponseWriter, r *http.Request, job *chunkUpload, stillAllowed func() bool) (string, bool) {

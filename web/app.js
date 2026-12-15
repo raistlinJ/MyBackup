@@ -223,6 +223,7 @@ function showSignin(message) {
   session = undefined;
   stopImageViewer();
   clearImagePreviewCache();
+  clearJPGDownloads();
   viewRequest?.abort();
   duplicateJobWatch?.abort();
   descriptionIndexWatch?.abort();

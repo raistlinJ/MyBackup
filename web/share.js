@@ -56,6 +56,7 @@ function setShareId(id) {
   if (id !== shareId) {
     selectedPaths.clear();
     clearImagePreviewCache();
+    clearJPGDownloads();
     shareExpiresAt = Infinity;
   }
   shareId = id;
@@ -88,6 +89,7 @@ async function request(url, options = {}) {
 
 function unavailable(title, message) {
   clearImagePreviewCache();
+  clearJPGDownloads();
   content.setAttribute('aria-busy', 'false');
   content.innerHTML = `<div class="surface panel stack share-claim">
     <h1>${escape(title)}</h1><p class="subtle" role="status">${escape(message)}</p>

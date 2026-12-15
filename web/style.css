@@ -106,8 +106,26 @@ h3 { font-size: 1.02rem; }
 .download-options[popover] { position: fixed; inset: auto; margin: 0; }
 .download-options a { display: flex; align-items: center; min-height: 44px; padding: 0 12px; border-radius: 6px; text-decoration: none; }
 .download-options a:hover { background: var(--green-soft); }
-.download-format-status { max-width: 13rem; padding: 4px 8px; font-size: .8rem; line-height: 1.35; }
-.download-format-status:empty { display: none; }
+.jpg-download-panel {
+  position: fixed;
+  inset: auto max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) auto;
+  z-index: 5;
+  width: min(20rem, calc(100vw - 24px));
+  margin: 0;
+  padding: 0;
+  color: var(--ink);
+  background: var(--white);
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+.jpg-download-panel > summary { min-height: 44px; padding: 7px 12px; font-weight: 650; cursor: pointer; }
+.jpg-download-panel > ol { max-height: min(40dvh, 18rem); overflow: auto; margin: 0; padding: 0; list-style: none; }
+.jpg-download-panel li { display: grid; gap: 6px; padding: 9px 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.jpg-download-panel li > .row { gap: 4px; }
+.jpg-download-panel li p, .jpg-download-panel [data-download-percent] { color: var(--muted); font-size: .83rem; }
+.jpg-download-panel [data-download-percent]:empty { display: none; }
+.jpg-download-panel progress { width: 100%; height: 8px; accent-color: var(--green); }
 .startup { display: grid; min-height: 100dvh; place-items: center; color: var(--muted); }
 .signin { min-height: 100dvh; display: grid; place-items: center; padding: 24px; }
 .signin-card { border: 1px solid var(--line); border-radius: 20px; background: var(--white); width: min(100%, 430px); padding: 34px; box-shadow: 0 12px 40px #192c2210; }
@@ -498,6 +516,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
   border-radius: 8px;
   background: #182b25ed;
 }
+.image-preview:has(> [data-preview-thumbnail]:not([hidden])) > .preview-loading[data-cached-decode] { visibility: hidden; }
 .text-preview { background: var(--canvas); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
 .text-preview pre { max-height: 54dvh; margin: 0; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 .text-preview .quiet { margin-top: 8px; }

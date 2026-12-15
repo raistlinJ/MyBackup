@@ -85,6 +85,8 @@ async function loadPhotoPreview(image, loading, signal, sources, {preparing, dow
   const progress = loading.querySelector('progress');
   const percent = loading.querySelector('[data-preview-percent]');
   async function open(src) {
+    const cached = retainDecoded && !!cachedImagePreview(src, sources.expiresAt);
+    loading.toggleAttribute('data-cached-decode', cached);
     progress.removeAttribute('value');
     percent.hidden = true;
     const blob = await readImagePreview(src, signal, sources.expiresAt, (event) => {
@@ -98,10 +100,11 @@ async function loadPhotoPreview(image, loading, signal, sources, {preparing, dow
       percent.hidden = false;
     });
     signal.throwIfAborted();
-    status.textContent = opening;
+    if (!cached) status.textContent = opening;
     try {
       await showPreviewBlob(image, blob, signal, retainDecoded ? src : undefined, sources.expiresAt);
     } catch (error) {
+      loading.removeAttribute('data-cached-decode');
       if (!signal.aborted && imagePreviewCache.get(src)?.blob === blob) removeImagePreview(src);
       throw error;
     }
@@ -167,6 +170,7 @@ function removeDecodedPhotoPreview(src) {
 
 function holdDecodedPhotoPreview(entry, signal) {
   entry.inUse = true;
+  entry.viewed = true;
   signal.addEventListener('abort', () => {
     entry.inUse = false;
     if (entry.url && decodedPhotoPreviews.get(entry.src) !== entry) URL.revokeObjectURL(entry.url);
@@ -185,14 +189,15 @@ function rememberDecodedPhotoPreview(src, blob, image, url, signal, expiresAt, r
   const native = blob.type === 'image/heic' || blob.type === 'image/heif';
   const longestEdge = Math.max(image.naturalWidth, image.naturalHeight);
   // Keep a screen-sized copy of large native HEIC photos for quick browsing.
-  const frame = native && longestEdge > nativePreviewEdge ? copyPreviewPixels(image, nativePreviewEdge) : image;
-  if (!frame) return;
+  const reduced = native && longestEdge > nativePreviewEdge ? copyPreviewPixels(image, nativePreviewEdge) : undefined;
+  const frame = reduced || image;
   const bytes = (frame.naturalWidth ?? frame.width) * (frame.naturalHeight ?? frame.height) * 4;
   if (!bytes || bytes > decodedPhotoCacheBytes) return;
   const visible = image.isConnected;
   while (decodedPhotoPreviews.size >= decodedPhotoCacheEntries || decodedPhotoBytes + bytes > decodedPhotoCacheBytes) {
     if (!visible && !replaceOldest) return;
-    const oldest = [...decodedPhotoPreviews.values()].find((entry) => !entry.inUse);
+    const idle = [...decodedPhotoPreviews.values()].filter((entry) => !entry.inUse);
+    const oldest = idle.find((entry) => !entry.viewed) || (visible || idle.length > 1 ? idle[0] : undefined);
     if (!oldest) return;
     removeDecodedPhotoPreview(oldest.src);
   }

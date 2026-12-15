@@ -4,6 +4,10 @@
 
 const supportsDownloadPopover = typeof HTMLElement.prototype.showPopover === 'function';
 let downloadOptionsID = 0;
+const jpgDownloads = new Map();
+let jpgDownloadPanel;
+let activeJPGDownload;
+const jpgDownloadDialogs = new MutationObserver(mountJPGDownloadPanel);
 
 function photoDownloadButton(item, url, {appearance, label = 'Download original', glyph = '', iconOnly = false} = {}) {
   const accessibleName = iconOnly || label === 'Download' ? ` aria-label="Download ${escape(item.name)}"` : '';
@@ -16,8 +20,7 @@ function photoDownloadButton(item, url, {appearance, label = 'Download original'
   const jpegName = item.name.replace(/\.hei[cf]$/i, '') + '.jpg';
   const format = /\.heif$/i.test(item.name) ? 'HEIF' : 'HEIC';
   const options = `<a href="${escape(url)}" aria-label="Download ${format}">${format}</a>
-    <a href="${escape(jpeg.pathname + jpeg.search)}" aria-label="Download JPG" data-jpg-name="${escape(jpegName)}">JPG</a>
-    <p class="download-format-status" role="status"></p>`;
+    <a href="${escape(jpeg.pathname + jpeg.search)}" aria-label="Download JPG" data-jpg-name="${escape(jpegName)}">JPG</a>`;
   const toggle = `class="button ${appearance} download-format-toggle" aria-label="Download formats for ${escape(item.name)}"`;
   const chevron = '<span class="download-format-chevron" aria-hidden="true"></span>';
   if (!supportsDownloadPopover) {
@@ -52,20 +55,123 @@ function positionDownloadOptions(menu) {
   menu.style.bottom = openAbove ? `${viewport.clientHeight - trigger.top + 4}px` : 'auto';
 }
 
-async function prepareJPGDownload(link) {
-  if (link.getAttribute('aria-busy') === 'true') return;
-  const menu = link.parentElement;
-  const status = menu.querySelector('[role="status"]');
-  const source = link.href;
-  const update = (message) => {
-    status.textContent = message;
-    if (supportsDownloadPopover && menu.matches(':popover-open')) positionDownloadOptions(menu);
+function mountJPGDownloadPanel() {
+  if (!jpgDownloadPanel) return;
+  const host = [...document.querySelectorAll('dialog[open]')].at(-1) || document.body;
+  if (jpgDownloadPanel.parentElement !== host) host.append(jpgDownloadPanel);
+  if (supportsDownloadPopover && !jpgDownloadPanel.matches(':popover-open')) jpgDownloadPanel.showPopover();
+}
+
+function openJPGDownloadPanel() {
+  if (!jpgDownloadPanel) {
+    jpgDownloadPanel = document.createElement('details');
+    jpgDownloadPanel.className = 'jpg-download-panel';
+    if (supportsDownloadPopover) jpgDownloadPanel.setAttribute('popover', 'manual');
+    jpgDownloadPanel.innerHTML = '<summary>JPG downloads <span data-download-count></span></summary><ol></ol>';
+    for (const dialog of document.querySelectorAll('dialog')) {
+      jpgDownloadDialogs.observe(dialog, {childList: true, attributes: true, attributeFilter: ['open']});
+    }
+  }
+  jpgDownloadPanel.open = true;
+  mountJPGDownloadPanel();
+}
+
+function updateJPGDownloadCount() {
+  const count = [...jpgDownloads.values()].filter((job) => job.state === 'queued' || job === activeJPGDownload).length;
+  jpgDownloadPanel.querySelector('[data-download-count]').textContent = count ? `(${count})` : '';
+}
+
+function enqueueJPGDownload(source, name) {
+  const previous = jpgDownloads.get(source);
+  if (previous?.state === 'failed') removeJPGDownload(previous);
+  openJPGDownloadPanel();
+  if (previous?.state === 'ready') {
+    previous.save.click();
+    return;
+  }
+  if (previous && previous.state !== 'failed') return;
+
+  const row = document.createElement('li');
+  row.innerHTML = `<strong data-download-name></strong>
+    <div class="row spread"><p role="status" aria-atomic="true">Queued</p><span data-download-percent aria-hidden="true"></span></div>
+    <progress max="100" hidden></progress>
+    <div class="row"><a class="button secondary small" hidden>Save JPG</a>
+    <button type="button" class="button plain small">Cancel</button></div>`;
+  row.querySelector('[data-download-name]').textContent = name;
+  const job = {
+    source, name, row, state: 'queued',
+    status: row.querySelector('[role="status"]'),
+    percent: row.querySelector('[data-download-percent]'),
+    progress: row.querySelector('progress'),
+    save: row.querySelector('a'),
+    dismiss: row.querySelector('button'),
   };
-  link.setAttribute('aria-busy', 'true');
-  update('Preparing JPG…');
+  job.progress.setAttribute('aria-label', `Download progress for ${name}`);
+  job.dismiss.setAttribute('aria-label', `Cancel ${name}`);
+  job.dismiss.addEventListener('click', () => removeJPGDownload(job));
+  jpgDownloads.set(source, job);
+  jpgDownloadPanel.querySelector('ol').append(row);
+  updateJPGDownloadCount();
+  processJPGDownloads();
+}
+
+function removeJPGDownload(job) {
+  job.controller?.abort();
+  clearTimeout(job.expiry);
+  if (job.url) URL.revokeObjectURL(job.url);
+  job.row.remove();
+  jpgDownloads.delete(job.source);
+  if (jpgDownloads.size) {
+    updateJPGDownloadCount();
+  } else {
+    jpgDownloadPanel.remove();
+    jpgDownloadPanel = undefined;
+    jpgDownloadDialogs.disconnect();
+  }
+}
+
+function clearJPGDownloads() {
+  for (const job of jpgDownloads.values()) removeJPGDownload(job);
+}
+
+async function readJPGDownload(response, job) {
+  const total = Number(response.headers.get('Content-Length'));
+  job.status.textContent = 'Downloading JPG…';
+  if (!response.body || !Number.isSafeInteger(total) || total <= 0 || response.headers.has('Content-Encoding')) {
+    return response.blob();
+  }
+
+  const reader = response.body.getReader();
+  const chunks = [];
+  let received = 0;
+  job.progress.value = 0;
+  job.percent.textContent = '0%';
+  while (true) {
+    const {done, value} = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    received += value.byteLength;
+    const percent = Math.min(100, Math.floor(received * 100 / total));
+    if (job.progress.value !== percent) {
+      job.progress.value = percent;
+      job.percent.textContent = `${percent}%`;
+    }
+  }
+  return new Blob(chunks, {type: 'image/jpeg'});
+}
+
+async function processJPGDownloads() {
+  if (activeJPGDownload) return;
+  const job = [...jpgDownloads.values()].find((entry) => entry.state === 'queued');
+  if (!job) return;
+  activeJPGDownload = job;
+  job.state = 'preparing';
+  job.controller = new AbortController();
+  job.status.textContent = 'Preparing JPG on server…';
+  job.progress.hidden = false;
 
   try {
-    const response = await fetch(source, {cache: 'no-store'});
+    const response = await fetch(job.source, {cache: 'no-store', signal: job.controller.signal});
     if (!response.ok) {
       const problem = await response.json().catch(() => null);
       throw new Error(problem?.error || 'Could not download the JPG. Try again.');
@@ -73,32 +179,31 @@ async function prepareJPGDownload(link) {
     if (response.headers.get('Content-Type')?.split(';')[0] !== 'image/jpeg') {
       throw new Error('The server did not return a JPG.');
     }
-    const blob = await response.blob();
+    const blob = await readJPGDownload(response, job);
     if (!blob.size) throw new Error('The server returned an empty JPG.');
-    const url = URL.createObjectURL(blob);
-    if (link.isConnected) {
-      link.href = url;
-      link.download = link.dataset.jpgName;
-      update('JPG ready.');
-      link.click();
-    } else {
-      const save = document.createElement('a');
-      save.href = url;
-      save.download = link.dataset.jpgName;
-      document.body.append(save);
-      save.click();
-      save.remove();
-    }
-    setTimeout(() => {
-      URL.revokeObjectURL(url);
-      link.href = source;
-      link.removeAttribute('download');
-      update('');
-    }, 60_000);
+    job.controller.signal.throwIfAborted();
+    job.state = 'ready';
+    job.url = URL.createObjectURL(blob);
+    job.save.href = job.url;
+    job.save.download = job.name;
+    job.save.hidden = false;
+    job.status.textContent = 'Ready to save';
+    mountJPGDownloadPanel();
+    job.save.click();
+    job.expiry = setTimeout(() => removeJPGDownload(job), 60_000);
   } catch (error) {
-    update(error instanceof TypeError ? 'Could not reach the server. Try again.' : error.message);
+    if (!job.controller.signal.aborted) {
+      job.state = 'failed';
+      job.status.textContent = error instanceof TypeError ? 'Could not reach the server. Try again.' : error.message;
+    }
   } finally {
-    link.removeAttribute('aria-busy');
+    job.progress.hidden = true;
+    job.percent.textContent = '';
+    job.dismiss.textContent = 'Dismiss';
+    job.dismiss.setAttribute('aria-label', `Dismiss ${job.name}`);
+    activeJPGDownload = undefined;
+    if (jpgDownloadPanel) updateJPGDownloadCount();
+    processJPGDownloads();
   }
 }
 
@@ -127,13 +232,13 @@ document.addEventListener('keydown', (event) => {
 document.addEventListener('click', (event) => {
   const link = event.target.closest('.download-options a');
   if (!link || event.defaultPrevented) return;
+  const menu = link.parentElement;
   if (link.hasAttribute('data-jpg-name')) {
-    if (link.hasAttribute('download')) return;
     event.preventDefault();
-    prepareJPGDownload(link);
+    closeDownloadOptions(menu);
+    enqueueJPGDownload(link.href, link.dataset.jpgName);
     return;
   }
-  const menu = link.parentElement;
   setTimeout(() => {
     if (openDownloadOptions(document) === menu) closeDownloadOptions(menu);
   }, 0);

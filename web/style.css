@@ -108,10 +108,12 @@ h3 { font-size: 1.02rem; }
 .download-options a:hover { background: var(--green-soft); }
 .jpg-download-panel {
   position: fixed;
-  inset: auto max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) auto;
+  inset-block: auto max(12px, env(safe-area-inset-bottom));
+  inset-inline: max(12px, env(safe-area-inset-left), env(safe-area-inset-right));
   z-index: 5;
   width: min(20rem, calc(100vw - 24px));
-  margin: 0;
+  max-width: none;
+  margin: 0 auto;
   padding: 0;
   color: var(--ink);
   background: var(--white);
@@ -119,8 +121,14 @@ h3 { font-size: 1.02rem; }
   border-radius: 12px;
   box-shadow: var(--shadow);
 }
+dialog > .jpg-download-panel {
+  position: static;
+  max-width: calc(100% - 24px);
+  margin-block-end: 12px;
+}
 .jpg-download-panel > summary { min-height: 44px; padding: 7px 12px; font-weight: 650; cursor: pointer; }
 .jpg-download-panel > ol { max-height: min(40dvh, 18rem); overflow: auto; margin: 0; padding: 0; list-style: none; }
+dialog > .jpg-download-panel > ol { max-height: min(26dvh, 14rem); }
 .jpg-download-panel li { display: grid; gap: 6px; padding: 9px 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .jpg-download-panel li > .row { gap: 4px; }
 .jpg-download-panel li p, .jpg-download-panel [data-download-percent] { color: var(--muted); font-size: .83rem; }

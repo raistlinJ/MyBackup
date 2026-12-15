@@ -39,11 +39,12 @@ func (app *webApp) registerShares(root, api *http.ServeMux, webRoot fs.FS) {
 }
 
 type shareLinkSettings struct {
-	ExpiresInHours int    `json:"expiresInHours"`
-	NeverExpires   bool   `json:"neverExpires"`
-	MaxUses        *int64 `json:"maxUses"`
-	AllowUpload    *bool  `json:"allowUpload"`
-	MaxUploadMB    *int64 `json:"maxUploadMB"`
+	ExpiresInHours   int    `json:"expiresInHours"`
+	NeverExpires     bool   `json:"neverExpires"`
+	MaxUses          *int64 `json:"maxUses"`
+	AllowUpload      *bool  `json:"allowUpload"`
+	MaxUploadMB      *int64 `json:"maxUploadMB"`
+	MaxTotalUploadMB *int64 `json:"maxTotalUploadMB"`
 }
 
 func (input shareLinkSettings) update() (shares.LinkUpdate, error) {
@@ -59,7 +60,11 @@ func (input shareLinkSettings) update() (shares.LinkUpdate, error) {
 	if input.MaxUploadMB != nil && (*input.MaxUploadMB < 0 || *input.MaxUploadMB > shares.MaxUploadMB) {
 		return shares.LinkUpdate{}, errors.New("choose a valid upload limit in MB or No limit")
 	}
-	update := shares.LinkUpdate{MaxUses: input.MaxUses, AllowUpload: input.AllowUpload, MaxUploadMB: input.MaxUploadMB}
+	if input.MaxTotalUploadMB != nil && (*input.MaxTotalUploadMB < 0 || *input.MaxTotalUploadMB > shares.MaxUploadMB) {
+		return shares.LinkUpdate{}, errors.New("choose a valid total upload limit in MB or No limit")
+	}
+	update := shares.LinkUpdate{MaxUses: input.MaxUses, AllowUpload: input.AllowUpload,
+		MaxUploadMB: input.MaxUploadMB, MaxTotalUploadMB: input.MaxTotalUploadMB}
 	if input.NeverExpires || input.ExpiresInHours != 0 {
 		lifetime := time.Duration(input.ExpiresInHours) * time.Hour
 		update.Lifetime = &lifetime
@@ -91,6 +96,9 @@ func (app *webApp) createShare(w http.ResponseWriter, r *http.Request) {
 	}
 	if update.MaxUploadMB != nil {
 		options.MaxUploadMB = *update.MaxUploadMB
+	}
+	if update.MaxTotalUploadMB != nil {
+		options.MaxTotalUploadMB = *update.MaxTotalUploadMB
 	}
 	if update.AllowUpload != nil {
 		input.Mode = "read"
@@ -174,7 +182,7 @@ func (app *webApp) updateShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if update.Lifetime == nil && update.MaxUses == nil && update.AllowUpload == nil && update.MaxUploadMB == nil {
+	if update.Empty() {
 		writeError(w, http.StatusBadRequest, "choose a link setting to change")
 		return
 	}
@@ -246,7 +254,7 @@ func (app *webApp) guestShare(w http.ResponseWriter, r *http.Request) (shares.Sh
 func (app *webApp) browseShare(w http.ResponseWriter, r *http.Request) {
 	if share, workspace, ok := app.guestShare(w, r); ok {
 		if share.Kind != "collection" {
-			library.ListShare(w, r, workspace, share.Path, share.Kind, share.Mode, share.SessionExpiresAt, share.MaxUploadMB)
+			library.ListShare(w, r, workspace, share.Path, share.Kind, share.Mode, share.SessionExpiresAt, share.Limits)
 			return
 		}
 		folder, err := app.shares.Folder(share.UserID, share.FolderID)
@@ -254,7 +262,7 @@ func (app *webApp) browseShare(w http.ResponseWriter, r *http.Request) {
 			shareError(w, err)
 			return
 		}
-		library.ListSharedFolder(w, r, workspace, folder, share.Mode, share.SessionExpiresAt, share.MaxUploadMB)
+		library.ListSharedFolder(w, r, workspace, folder, share.Mode, share.SessionExpiresAt, share.Limits)
 	}
 }
 
@@ -319,13 +327,30 @@ func (app *webApp) uploadShare(w http.ResponseWriter, r *http.Request) {
 		activeShare, err := app.shares.Session(share.ID, cookie.Value)
 		return err == nil && activeShare.Mode == "write" && activeShare.MaxUploadMB == share.MaxUploadMB && app.shareOwnerAvailable(activeShare)
 	}
+	policy := library.ShareUploadPolicy{Limits: share.Limits}
+	if share.Kind != "file" {
+		policy.CheckSize = func(size int64) error {
+			return app.shares.CheckUploadSize(share.ID, cookie.Value, size)
+		}
+	}
 	if share.Kind == "collection" {
-		app.uploadToSharedFolder(w, r, workspace, share.UserID, share.FolderID, share.MaxUploadMB, stillAllowed, func(items []shares.Reference) (shares.Folder, error) {
-			return app.shares.AddFolderItemsFromLink(share.ID, cookie.Value, share.MaxUploadMB, items)
+		app.uploadToSharedFolder(w, r, workspace, share.UserID, share.FolderID, policy, stillAllowed, func(reference shares.Reference, uploadedPath string, size int64) (shares.Folder, error) {
+			return app.shares.AddFolderUploadFromLink(share.ID, cookie.Value, reference, uploadedPath, size)
 		})
 		return
 	}
-	library.UploadShare(w, r, workspace, share.Path, share.Kind, share.MaxUploadMB, stillAllowed)
+	var afterPublish func(int64) error
+	if share.Kind == "folder" {
+		afterPublish = func(size int64) error {
+			committed, err := app.shares.RecordFolderLinkUpload(share.ID, cookie.Value, size)
+			if committed && err != nil {
+				log.Printf("Upload quota for share %s committed with a storage error: %v", share.ID, err)
+				return nil
+			}
+			return err
+		}
+	}
+	library.UploadShare(w, r, workspace, share.Path, share.Kind, policy, stillAllowed, afterPublish)
 }
 
 func shareError(w http.ResponseWriter, err error) {

@@ -332,6 +332,7 @@ function listing(share) {
       <summary>Upload to share</summary>
       <div class="stack">
         ${share.maxUploadMB ? `<p class="subtle">Maximum ${share.maxUploadMB.toLocaleString()} MB per file.</p>` : ''}
+        ${share.maxTotalUploadMB ? `<p class="subtle">${share.maxTotalUploadMB.toLocaleString()} MB total through this link · ${size(share.remainingUploadBytes)} remaining.</p>` : ''}
         <form id="share-upload-files" class="share-upload" data-limit-mb="${share.maxUploadMB ?? 0}">
           <label>Choose files<input name="files" type="file" multiple required></label>
           <button type="submit" class="button primary">Upload files</button>

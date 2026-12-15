@@ -280,11 +280,11 @@ func TestSharedFolderPermanentRemovalRevokesLinks(t *testing.T) {
 	}
 	directSecret := claim(directToken)
 
-	upload := []Reference{{Path: "Shared uploads/2026-12/guest.jpg", Kind: "file"}}
-	if _, err := store.AddFolderItemsFromLink(readonly.ID, readonlySecret, 0, upload); !errors.Is(err, ErrUnavailable) {
+	upload := Reference{Path: "Shared uploads/2026-12/guest.jpg", Kind: "file"}
+	if _, err := store.AddFolderUploadFromLink(readonly.ID, readonlySecret, upload, upload.Path, 13); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("read-only guest appended an item: %v", err)
 	}
-	if _, err := store.AddFolderItemsFromLink(activeWrite.ID, writeSecret, 0, upload); err != nil {
+	if _, err := store.AddFolderUploadFromLink(activeWrite.ID, writeSecret, upload, upload.Path, 13); err != nil {
 		t.Fatalf("writable guest could not append an item: %v", err)
 	}
 	if _, err := store.RemoveFolder("stranger", folder.ID); !errors.Is(err, ErrUnavailable) {
@@ -316,7 +316,7 @@ func TestSharedFolderPermanentRemovalRevokesLinks(t *testing.T) {
 		if _, err := store.Session(activeWrite.ID, writeSecret); !errors.Is(err, ErrUnavailable) {
 			t.Fatalf("claimed link session was available: %v", err)
 		}
-		if _, err := store.AddFolderItemsFromLink(activeWrite.ID, writeSecret, 0, upload); !errors.Is(err, ErrUnavailable) {
+		if _, err := store.AddFolderUploadFromLink(activeWrite.ID, writeSecret, upload, upload.Path, 13); !errors.Is(err, ErrUnavailable) {
 			t.Fatalf("a revoked upload could append its references: %v", err)
 		}
 		for _, link := range store.List(owner) {
@@ -361,10 +361,108 @@ func TestSharedFolderPermanentRemovalRevokesLinks(t *testing.T) {
 	}
 	fresh, freshToken := newLink(replacement.ID, "write")
 	freshSecret := claim(freshToken)
-	if _, err := store.AddFolderItemsFromLink(fresh.ID, freshSecret, 0, upload); err != nil {
+	if _, err := store.AddFolderUploadFromLink(fresh.ID, freshSecret, upload, upload.Path, 13); err != nil {
 		t.Fatalf("new write link for a separate folder cannot upload: %v", err)
 	}
 	assertRevoked()
+}
+
+func TestCollectionUploadBudgetIsAtomicAndSurvivesRestart(t *testing.T) {
+	const owner = "owner-id"
+	directory := t.TempDir()
+	store, err := Open(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder, err := store.CreateFolder(owner, "Quota checks", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, token, err := store.CreateFolderLink("owner", owner, folder.ID, "write", LinkOptions{MaxTotalUploadMB: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, secret, _, err := store.Claim(token, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	results := make(chan error, 2)
+	for _, name := range []string{"first.jpg", "second.jpg"} {
+		wg.Go(func() {
+			_, err := store.AddFolderUploadFromLink(link.ID, secret, Reference{Path: name, Kind: "file"}, name, 600_000)
+			results <- err
+		})
+	}
+	wg.Wait()
+	close(results)
+	accepted := 0
+	for err := range results {
+		if err == nil {
+			accepted++
+			continue
+		}
+		var limit *UploadLimitError
+		if !errors.As(err, &limit) || !limit.Total {
+			t.Fatalf("unexpected upload rejection: %v", err)
+		}
+	}
+	if accepted != 1 || len(store.Inbox(owner)) != 1 {
+		t.Fatalf("expected one successful contribution, got %d", accepted)
+	}
+	store, err = Open(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session, err := store.Session(link.ID, secret); err != nil || session.Limits.RemainingBytes != 400_000 {
+		t.Fatalf("upload budget was lost on restart: %+v, %v", session.Limits, err)
+	}
+}
+
+func TestGuestInboxPreservesReviewsAcrossRestart(t *testing.T) {
+	const owner = "owner-id"
+	directory := t.TempDir()
+	store, err := Open(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder, err := store.CreateFolder(owner, "Album", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, token, err := store.CreateFolderLink("owner", owner, folder.ID, "write", LinkOptions{MaxUses: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, secret, _, err := store.Claim(token, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "Shared uploads/Album/photo.jpg"
+	reference := Reference{Path: path, Kind: "file"}
+	if updated, err := store.AddFolderUploadFromLink(link.ID, secret, reference, path, 13); err != nil || updated.NewGuestUploads != 1 {
+		t.Fatalf("guest upload is missing its unread count: %+v, %v", updated, err)
+	}
+	first := store.Inbox(owner)[0]
+	if _, err := store.ReviewGuestUpload(owner, folder.ID, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	store, err = Open(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved := store.Inbox(owner); len(saved) != 1 || saved[0].ID != first.ID || !saved[0].Reviewed {
+		t.Fatalf("review state was lost after restart: %+v", saved)
+	}
+	if _, err := store.AddFolderUploadFromLink(link.ID, secret, reference, path, 13); err != nil {
+		t.Fatal(err)
+	}
+	if arrivals := store.Inbox(owner); len(arrivals) != 1 || arrivals[0].ID == first.ID || arrivals[0].Reviewed {
+		t.Fatalf("a new upload at the same path did not get a fresh inbox entry: %+v", arrivals)
+	}
+	if _, err := store.ReviewGuestUpload(owner, folder.ID, first.ID); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("a stale review cleared a newer contribution: %v", err)
+	}
 }
 
 func TestLegacyArchivedFolderRestoreAndDelete(t *testing.T) {

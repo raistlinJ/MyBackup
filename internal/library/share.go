@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"mybackup/internal/shares"
 	"mybackup/internal/storage"
 )
 
@@ -26,17 +27,24 @@ type sharedItem struct {
 }
 
 type shareListing struct {
-	Name        string       `json:"name"`
-	Kind        string       `json:"kind"`
-	Mode        string       `json:"mode"`
-	MaxUploadMB int64        `json:"maxUploadMB,omitempty"`
-	ExpiresAt   time.Time    `json:"expiresAt"`
-	Path        string       `json:"path"`
-	Items       []sharedItem `json:"items"`
-	MediaOnly   bool         `json:"mediaOnly,omitempty"`
+	Name                 string       `json:"name"`
+	Kind                 string       `json:"kind"`
+	Mode                 string       `json:"mode"`
+	MaxUploadMB          int64        `json:"maxUploadMB,omitempty"`
+	MaxTotalUploadMB     int64        `json:"maxTotalUploadMB,omitempty"`
+	RemainingUploadBytes *int64       `json:"remainingUploadBytes,omitempty"`
+	ExpiresAt            time.Time    `json:"expiresAt"`
+	Path                 string       `json:"path"`
+	Items                []sharedItem `json:"items"`
+	MediaOnly            bool         `json:"mediaOnly,omitempty"`
 }
 
-func writeShareListing(w http.ResponseWriter, listing shareListing) {
+func writeShareListing(w http.ResponseWriter, listing shareListing, limits shares.UploadLimits) {
+	listing.MaxUploadMB = limits.PerFileMB
+	if limits.TotalMB > 0 && listing.Mode == "write" {
+		listing.MaxTotalUploadMB = limits.TotalMB
+		listing.RemainingUploadBytes = &limits.RemainingBytes
+	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	jsonResponse(w, listing)
 }
@@ -95,7 +103,7 @@ func openVerifiedFolder(vault *storage.Root, name string, before fs.FileInfo) (*
 	return root, nil
 }
 
-func ListShare(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, ownerPath, kind, mode string, expiresAt time.Time, maxUploadMB int64) {
+func ListShare(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, ownerPath, kind, mode string, expiresAt time.Time, limits shares.UploadLimits) {
 	name, err := shareVaultPath(ownerPath)
 	requested := r.URL.Query().Get("path")
 	relative, valid := relativePath(requested, true)
@@ -135,8 +143,8 @@ func ListShare(w http.ResponseWriter, r *http.Request, workspace *storage.Worksp
 		}
 	}
 	writeShareListing(w, shareListing{
-		Name: label, Kind: kind, Mode: mode, MaxUploadMB: maxUploadMB, ExpiresAt: expiresAt, Path: requested, Items: items, MediaOnly: mediaOnly,
-	})
+		Name: label, Kind: kind, Mode: mode, ExpiresAt: expiresAt, Path: requested, Items: items, MediaOnly: mediaOnly,
+	}, limits)
 }
 
 type sharedMediaVisitor func(string) error
@@ -287,7 +295,7 @@ func serveSharedMedia(w http.ResponseWriter, r *http.Request, file storage.File,
 	errorJSON(w, http.StatusUnsupportedMediaType, "This file is available as an original download.")
 }
 
-func UploadShare(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, ownerPath, kind string, maxUploadMB int64, stillAllowed func() bool) {
+func UploadShare(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, ownerPath, kind string, policy ShareUploadPolicy, stillAllowed func() bool, afterPublish func(int64) error) {
 	scope, err := shareVaultPath(ownerPath)
 	requested := r.URL.Query().Get("path")
 	if kind == "folder" && r.URL.Query().Has("replace") {
@@ -300,7 +308,8 @@ func UploadShare(w http.ResponseWriter, r *http.Request, workspace *storage.Work
 		errorJSON(w, http.StatusBadRequest, "Choose a valid upload destination in this share.")
 		return
 	}
-	if stageUpload(w, r, workspace, uploadTarget{scope: scope, name: path.Join(scope, relative), kind: kind, replace: replace, shared: true, maxUploadMB: maxUploadMB}, stillAllowed) {
+	if stageUpload(w, r, workspace, uploadTarget{scope: scope, name: path.Join(scope, relative), kind: kind, replace: replace,
+		shared: true, policy: policy, afterPublish: afterPublish}, stillAllowed) {
 		w.WriteHeader(http.StatusNoContent)
 	}
 }

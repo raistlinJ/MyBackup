@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"mybackup/internal/shares"
 )
 
 func TestSharedFolderListingAndDownload(t *testing.T) {
@@ -36,7 +38,7 @@ func TestSharedFolderListingAndDownload(t *testing.T) {
 		t.Fatalf("symbolic link was shareable: %v", err)
 	}
 	result := httptest.NewRecorder()
-	ListShare(result, httptest.NewRequest("GET", "/", nil), workspace, "Guests", "folder", "read", time.Now(), 0)
+	ListShare(result, httptest.NewRequest("GET", "/", nil), workspace, "Guests", "folder", "read", time.Now(), shares.UploadLimits{})
 	var listing struct {
 		Items []sharedItem `json:"items"`
 	}
@@ -66,7 +68,7 @@ func TestSharedUploadChecksPermissionsAndExistingFiles(t *testing.T) {
 	upload := func(query, owner, kind string, body io.Reader, allowed bool, status int) {
 		t.Helper()
 		result := httptest.NewRecorder()
-		UploadShare(result, httptest.NewRequest("PUT", "/"+query, body), workspace, owner, kind, 0, func() bool { return allowed })
+		UploadShare(result, httptest.NewRequest("PUT", "/"+query, body), workspace, owner, kind, ShareUploadPolicy{}, func() bool { return allowed }, nil)
 		if result.Code != status {
 			t.Fatalf("upload %q: %d %s", query, result.Code, result.Body)
 		}
@@ -104,14 +106,22 @@ func TestSharedUploadLimitChecksUnknownLength(t *testing.T) {
 	if err := workspace.Root.Mkdir("files/Guests", 0700); err != nil {
 		t.Fatal(err)
 	}
-	request := httptest.NewRequest("PUT", "/?path=oversized.bin", io.NopCloser(strings.NewReader(strings.Repeat("x", 1_000_001))))
-	if request.ContentLength != -1 {
-		t.Fatalf("test request has a known length: %d", request.ContentLength)
-	}
-	response := httptest.NewRecorder()
-	UploadShare(response, request, workspace, "Guests", "folder", 1, func() bool { return true })
-	if response.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("streaming upload exceeded the limit: %d %s", response.Code, response.Body)
+	for _, test := range []struct {
+		limits    shares.UploadLimits
+		errorText string
+	}{
+		{shares.UploadLimits{PerFileMB: 1}, "1 MB per file"},
+		{shares.UploadLimits{TotalMB: 2, RemainingBytes: 1_000_000}, "2 MB total upload limit"},
+	} {
+		request := httptest.NewRequest("PUT", "/?path=oversized.bin", io.NopCloser(strings.NewReader(strings.Repeat("x", 1_000_001))))
+		if request.ContentLength != -1 {
+			t.Fatalf("test request has a known length: %d", request.ContentLength)
+		}
+		response := httptest.NewRecorder()
+		UploadShare(response, request, workspace, "Guests", "folder", ShareUploadPolicy{Limits: test.limits}, func() bool { return true }, nil)
+		if response.Code != http.StatusRequestEntityTooLarge || !strings.Contains(response.Body.String(), test.errorText) {
+			t.Fatalf("streaming upload exceeded the limit: %d %s", response.Code, response.Body)
+		}
 	}
 	if items, err := fs.ReadDir(workspace.Root.FS(), "files/Guests"); err != nil || len(items) != 0 {
 		t.Fatalf("rejected upload published files: %v, %v", items, err)

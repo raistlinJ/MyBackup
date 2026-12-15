@@ -242,6 +242,50 @@ func TestPublicShares(t *testing.T) {
 
 	testSharedFolderRoutes(t, vault, ownerClient, member, guest, otherGuest, call)
 	testRemoveSharedFolderRoutes(t, vault, ownerClient, member, guest, otherGuest, call)
+	t.Run("total guest upload limits", func(t *testing.T) {
+		const foldersPath = "/api/shared-folders"
+		if err := vault.Root.Mkdir("files/Quota checks", 0700); err != nil {
+			t.Fatal(err)
+		}
+		var folder shares.Folder
+		if err := json.Unmarshal(call(ownerClient, "POST", foldersPath, `{"name":"Quota checks"}`, "", 201), &folder); err != nil {
+			t.Fatal(err)
+		}
+		for _, test := range []struct {
+			target string
+			status int
+		}{{`"path":"Quota checks"`, 204}, {`"folderId":"` + folder.ID + `"`, 201}} {
+			var link struct{ ID, URL string }
+			settings := `{` + test.target + `,"allowUpload":true,"maxUses":2,"maxUploadMB":1,"maxTotalUploadMB":1}`
+			if err := json.Unmarshal(call(ownerClient, "POST", "/api/shares", settings, "", 201), &link); err != nil {
+				t.Fatal(err)
+			}
+			for _, recipient := range []*http.Client{guest, otherGuest} {
+				call(recipient, "POST", "/api/public/shares/claim", claim(strings.TrimPrefix(link.URL, "/share#")), "", 200)
+			}
+			path := "/api/public/shares/" + link.ID
+			first := call(guest, "PUT", path+"/file?path=first.jpg", strings.Repeat("a", 600_000), "", test.status)
+			denied := call(otherGuest, "PUT", path+"/file?path=second.jpg", strings.Repeat("b", 400_001), "", 413)
+			if !bytes.Contains(denied, []byte("total upload limit")) {
+				t.Fatalf("the rejection did not explain the total limit: %s", denied)
+			}
+			listing := call(otherGuest, "GET", path, "", "", 200)
+			if !bytes.Contains(listing, []byte(`"remainingUploadBytes":400000`)) || bytes.Contains(listing, []byte("second.jpg")) {
+				t.Fatalf("a rejected upload affected the share: %s", listing)
+			}
+			call(otherGuest, "PUT", path+"/file?path=second.jpg", strings.Repeat("b", 400_000), "", test.status)
+			if test.status == 201 {
+				call(ownerClient, "DELETE", foldersPath+"/"+folder.ID+"/items", string(first), "", 204)
+				call(ownerClient, "PUT", foldersPath+"/"+folder.ID+"/file?path=owner.jpg", "owner file", "", 201)
+			}
+			call(guest, "PUT", path+"/file?path=third.jpg", "c", "", 413)
+			edit := "/api/shares/" + link.ID
+			call(ownerClient, "PATCH", edit, `{"maxTotalUploadMB":0}`, "", 200)
+			call(guest, "PUT", path+"/file?path=third.jpg", "c", "", test.status)
+			call(ownerClient, "PATCH", edit, `{"maxTotalUploadMB":1}`, "", 200)
+			call(guest, "PUT", path+"/file?path=fourth.jpg", "d", "", 413)
+		}
+	})
 	t.Run("media views", func(t *testing.T) {
 		for _, folder := range []string{"Pictures", "Pictures/Nested", "Empty"} {
 			if err := vault.Root.Mkdir("files/"+folder, 0700); err != nil {
@@ -642,6 +686,58 @@ func testSharedFolderRoutes(t *testing.T, vault *storage.Workspace, owner, membe
 	}
 	if _, err := vault.Root.Stat("files/Photos"); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("a collection upload created a Photos directory: %v", err)
+	}
+	inboxPath := foldersPath + "/inbox"
+	call(otherGuest, "GET", inboxPath, "", "", 401)
+	if entries := call(member, "GET", inboxPath, "", "", 200); string(bytes.TrimSpace(entries)) != `{"uploads":[]}` {
+		t.Fatalf("another account saw guest contributions: %s", entries)
+	}
+	loadInbox := func() []shares.InboxItem {
+		t.Helper()
+		var response struct{ Uploads []shares.InboxItem }
+		if err := json.Unmarshal(call(owner, "GET", inboxPath, "", "", 200), &response); err != nil {
+			t.Fatal(err)
+		}
+		return response.Uploads
+	}
+	entries := loadInbox()
+	if len(entries) != 6 {
+		t.Fatalf("expected six successful guest uploads, got %+v", entries)
+	}
+	var nested shares.InboxItem
+	for _, item := range entries {
+		if item.FolderID != folder.ID || item.FolderName != folder.Name || item.Reviewed || item.UploadedAt.IsZero() {
+			t.Fatalf("unexpected contribution: %+v", item)
+		}
+		if item.Path == uploadDirectory+"/Mixed/photo.heic" {
+			nested = item
+		}
+	}
+	if nested.ID == "" {
+		t.Fatal("the inbox did not keep the individual file from a nested upload")
+	}
+	review := ownerFolder + "/inbox/" + nested.ID + "/review"
+	call(otherGuest, "POST", review, "", "", 401)
+	call(member, "POST", review, "", "", 404)
+	for range 2 {
+		receipt := call(owner, "POST", review, "", "", 200)
+		if !bytes.Contains(receipt, []byte(`"newGuestUploads":5`)) {
+			t.Fatalf("review status did not update the count exactly once: %s", receipt)
+		}
+	}
+	for _, item := range loadInbox() {
+		if item.Reviewed != (item.ID == nested.ID) {
+			t.Fatalf("review status was not applied to the selected upload: %+v", item)
+		}
+	}
+	removeNested, _ := json.Marshal(map[string]string{"path": uploadDirectory + "/Mixed"})
+	call(owner, "DELETE", ownerFolder+"/items", string(removeNested), "", 204)
+	call(owner, "POST", review, "", "", 404)
+	if len(loadInbox()) != 4 {
+		t.Fatal("unlinking a shared folder reference did not clear its inbox entries")
+	}
+	if contents, err := vault.Root.ReadFile("files/" + nested.Path); err != nil || string(contents) != "nested photo" {
+		t.Fatalf("unlinking the nested contribution changed the original: %v", err)
 	}
 
 	call(member, "DELETE", ownerFolder+"/items", `{"path":"Shared"}`, "", 404)

@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -35,8 +34,13 @@ type uploadTarget struct {
 	replace        bool
 	expectedSHA256 string
 	shared         bool
-	maxUploadMB    int64
-	afterPublish   func() error
+	policy         ShareUploadPolicy
+	afterPublish   func(int64) error
+}
+
+type ShareUploadPolicy struct {
+	Limits    shares.UploadLimits
+	CheckSize func(int64) error
 }
 
 type uploadDestination struct {
@@ -216,10 +220,10 @@ func (target uploadTarget) destination(vault *storage.Root) (uploadDestination, 
 }
 
 func stageUpload(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, target uploadTarget, stillAllowed func() bool) bool {
-	if target.maxUploadMB > 0 {
-		maxBytes := target.maxUploadMB * shares.BytesPerMB
+	maxBytes, limitErr := target.policy.Limits.Bound()
+	if limitErr != nil {
 		if r.ContentLength > maxBytes {
-			sharedUploadSizeError(w, target.maxUploadMB)
+			errorJSON(w, http.StatusRequestEntityTooLarge, limitErr.Error())
 			return false
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
@@ -251,7 +255,7 @@ func stageUpload(w http.ResponseWriter, r *http.Request, workspace *storage.Work
 		return false
 	}
 	defer vault.Remove(stage)
-	checksum, stagedInfo, ok := receiveUpload(w, r, temp, before.file, target.maxUploadMB)
+	checksum, stagedInfo, ok := receiveUpload(w, r, temp, before.file, limitErr)
 	if !ok {
 		return false
 	}
@@ -284,17 +288,24 @@ func stageUpload(w http.ResponseWriter, r *http.Request, workspace *storage.Work
 		uploadConflict(w, target.shared)
 		return false
 	}
+	size := stagedInfo.Size()
+	if check := target.policy.CheckSize; check != nil {
+		if err := check(size); err != nil {
+			uploadPublishError(w, target.shared, err)
+			return false
+		}
+	}
+	var afterPublish func() error
+	if target.afterPublish != nil {
+		afterPublish = func() error { return target.afterPublish(size) }
+	}
 	if vault.IsRemote() {
-		err = publishRemoteUpload(r.Context(), workspace, vault, stage, target)
+		err = publishRemoteUpload(r.Context(), workspace, vault, stage, target, afterPublish)
 	} else {
-		err = publishUpload(vault, stage, target.name, current.parent, target.replace, target.afterPublish)
+		err = publishUpload(vault, stage, target.name, current.parent, target.replace, afterPublish)
 	}
 	if err != nil {
-		if errors.Is(err, fs.ErrExist) || errors.Is(err, errFileChanged) {
-			uploadConflict(w, target.shared)
-		} else {
-			fileError(w, err)
-		}
+		uploadPublishError(w, target.shared, err)
 		return false
 	}
 	_ = vault.Remove(stage)
@@ -320,11 +331,21 @@ func uploadConflict(w http.ResponseWriter, shared bool) {
 	errorJSON(w, http.StatusConflict, "The destination changed during the upload. Refresh the folder and try again.")
 }
 
-func sharedUploadSizeError(w http.ResponseWriter, limitMB int64) {
-	errorJSON(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("Uploads through this link are limited to %d MB per file.", limitMB))
+func uploadPublishError(w http.ResponseWriter, shared bool, err error) {
+	var limitErr *shares.UploadLimitError
+	switch {
+	case errors.As(err, &limitErr):
+		errorJSON(w, http.StatusRequestEntityTooLarge, limitErr.Error())
+	case errors.Is(err, shares.ErrUnavailable):
+		errorJSON(w, http.StatusNotFound, "This share is no longer available.")
+	case errors.Is(err, fs.ErrExist) || errors.Is(err, errFileChanged):
+		uploadConflict(w, shared)
+	default:
+		fileError(w, err)
+	}
 }
 
-func receiveUpload(w http.ResponseWriter, r *http.Request, temp storage.File, existing fs.FileInfo, maxUploadMB int64) (string, fs.FileInfo, bool) {
+func receiveUpload(w http.ResponseWriter, r *http.Request, temp storage.File, existing fs.FileInfo, limitErr *shares.UploadLimitError) (string, fs.FileInfo, bool) {
 	defer temp.Close()
 	controller := http.NewResponseController(w)
 	// Apply the read timeout to idle time so a progressing upload can run to completion.
@@ -344,8 +365,8 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, temp storage.File, ex
 	}
 	var tooLarge *http.MaxBytesError
 	switch {
-	case errors.As(err, &tooLarge):
-		sharedUploadSizeError(w, maxUploadMB)
+	case limitErr != nil && errors.As(err, &tooLarge):
+		errorJSON(w, http.StatusRequestEntityTooLarge, limitErr.Error())
 		return "", nil, false
 	case os.IsTimeout(err):
 		errorJSON(w, http.StatusRequestTimeout, "The upload stopped sending data. Try again.")
@@ -389,14 +410,14 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, temp storage.File, ex
 	return checksum, info, true
 }
 
-func publishRemoteUpload(ctx context.Context, workspace *storage.Workspace, vault *storage.Root, stage string, target uploadTarget) error {
+func publishRemoteUpload(ctx context.Context, workspace *storage.Workspace, vault *storage.Root, stage string, target uploadTarget, afterPublish func() error) error {
 	if err := vault.RemoteRename(stage, target.name, target.replace); err != nil {
 		return err
 	}
-	if target.afterPublish == nil {
+	if afterPublish == nil {
 		return nil
 	}
-	commitErr := target.afterPublish()
+	commitErr := afterPublish()
 	if commitErr == nil {
 		return nil
 	}

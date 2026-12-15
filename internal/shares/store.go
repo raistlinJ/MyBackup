@@ -36,36 +36,44 @@ const (
 )
 
 type LinkOptions struct {
-	Lifetime    time.Duration // Zero leaves the link open until revoked or used up.
-	MaxUses     int64         // Zero allows unlimited claims.
-	MaxUploadMB int64         // Zero allows files of any size.
+	Lifetime         time.Duration // Zero leaves the link open until revoked or used up.
+	MaxUses          int64         // Zero allows unlimited claims.
+	MaxUploadMB      int64         // Zero allows files of any size.
+	MaxTotalUploadMB int64         // Zero allows any total guest upload size.
 }
 
 type LinkUpdate struct {
-	Lifetime    *time.Duration
-	MaxUses     *int64
-	AllowUpload *bool
-	MaxUploadMB *int64
+	Lifetime         *time.Duration
+	MaxUses          *int64
+	AllowUpload      *bool
+	MaxUploadMB      *int64
+	MaxTotalUploadMB *int64
+}
+
+func (u LinkUpdate) Empty() bool {
+	return u.Lifetime == nil && u.MaxUses == nil && u.AllowUpload == nil && u.MaxUploadMB == nil && u.MaxTotalUploadMB == nil
 }
 
 type Share struct {
-	ID               string     `json:"id"`
-	Username         string     `json:"-"`
-	UserID           string     `json:"-"`
-	Path             string     `json:"path"`
-	Kind             string     `json:"kind"`
-	FolderID         string     `json:"folderId,omitempty"`
-	Mode             string     `json:"mode"`
-	MaxUploadMB      int64      `json:"maxUploadMB,omitempty"`
-	CreatedAt        time.Time  `json:"createdAt"`
-	ExpiresAt        time.Time  `json:"expiresAt"`
-	NeverExpires     bool       `json:"neverExpires,omitempty"`
-	MaxUses          *int64     `json:"maxUses,omitempty"`
-	Uses             int64      `json:"uses"`
-	CanCopyURL       bool       `json:"canCopyURL,omitempty"`
-	NeedsNewURL      bool       `json:"needsNewURL,omitempty"`
-	ClaimedAt        *time.Time `json:"claimedAt,omitempty"`
-	SessionExpiresAt time.Time  `json:"-"`
+	ID               string       `json:"id"`
+	Username         string       `json:"-"`
+	UserID           string       `json:"-"`
+	Path             string       `json:"path"`
+	Kind             string       `json:"kind"`
+	FolderID         string       `json:"folderId,omitempty"`
+	Mode             string       `json:"mode"`
+	MaxUploadMB      int64        `json:"maxUploadMB,omitempty"`
+	MaxTotalUploadMB int64        `json:"maxTotalUploadMB,omitempty"`
+	Limits           UploadLimits `json:"-"`
+	CreatedAt        time.Time    `json:"createdAt"`
+	ExpiresAt        time.Time    `json:"expiresAt"`
+	NeverExpires     bool         `json:"neverExpires,omitempty"`
+	MaxUses          *int64       `json:"maxUses,omitempty"`
+	Uses             int64        `json:"uses"`
+	CanCopyURL       bool         `json:"canCopyURL,omitempty"`
+	NeedsNewURL      bool         `json:"needsNewURL,omitempty"`
+	ClaimedAt        *time.Time   `json:"claimedAt,omitempty"`
+	SessionExpiresAt time.Time    `json:"-"`
 }
 
 type record struct {
@@ -74,6 +82,7 @@ type record struct {
 	OwnerID          string               `json:"ownerId"`
 	FolderGeneration uint64               `json:"folderGeneration,omitempty"`
 	LinkDigest       string               `json:"linkDigest,omitempty"`
+	UploadedBytes    int64                `json:"uploadedBytes,omitempty"`
 	Sessions         map[string]time.Time `json:"sessions,omitempty"`
 	SessionDigest    string               `json:"sessionDigest,omitempty"` // Legacy registry only.
 	SessionExpires   time.Time            `json:"sessionExpires,omitzero"` // Legacy registry only.
@@ -195,7 +204,7 @@ func (s *Store) CreateFolderLink(username, userID, folderID, mode string, option
 
 func (s *Store) create(username, userID, path, kind, folderID, mode string, options LinkOptions) (Share, string, error) {
 	if username == "" || userID == "" || !validMode(mode) || options.Lifetime < 0 || options.MaxUses < 0 || options.MaxUses > MaxLinkUses ||
-		!validUploadLimit(kind, options.MaxUploadMB) {
+		!validUploadLimit(kind, options.MaxUploadMB) || !validUploadLimit(kind, options.MaxTotalUploadMB) {
 		return Share{}, "", ErrInvalid
 	}
 	id := randomHex(idBytes)
@@ -216,7 +225,8 @@ func (s *Store) create(username, userID, path, kind, folderID, mode string, opti
 		expires = now.Add(options.Lifetime)
 	}
 	entry := record{
-		Share:            Share{ID: id, Path: path, Kind: kind, FolderID: folderID, Mode: mode, MaxUploadMB: options.MaxUploadMB, CreatedAt: now, ExpiresAt: expires, MaxUses: &options.MaxUses},
+		Share: Share{ID: id, Path: path, Kind: kind, FolderID: folderID, Mode: mode,
+			MaxUploadMB: options.MaxUploadMB, MaxTotalUploadMB: options.MaxTotalUploadMB, CreatedAt: now, ExpiresAt: expires, MaxUses: &options.MaxUses},
 		OwnerUsername:    username,
 		OwnerID:          userID,
 		FolderGeneration: folder.LinkGeneration,
@@ -274,7 +284,7 @@ func (s *Store) Update(userID, id string, update LinkUpdate) (Share, string, err
 	if !exists || entry.OwnerID != userID || !entry.active(now) || !s.folderAvailable(entry) {
 		return Share{}, "", ErrUnavailable
 	}
-	if update.Lifetime == nil && update.MaxUses == nil && update.AllowUpload == nil && update.MaxUploadMB == nil {
+	if update.Empty() {
 		return Share{}, "", ErrInvalid
 	}
 	if update.AllowUpload != nil {
@@ -291,6 +301,12 @@ func (s *Store) Update(userID, id string, update LinkUpdate) (Share, string, err
 			return Share{}, "", ErrInvalid
 		}
 		entry.MaxUploadMB = *update.MaxUploadMB
+	}
+	if update.MaxTotalUploadMB != nil {
+		if !validUploadLimit(entry.Kind, *update.MaxTotalUploadMB) {
+			return Share{}, "", ErrInvalid
+		}
+		entry.MaxTotalUploadMB = *update.MaxTotalUploadMB
 	}
 	if update.MaxUses != nil {
 		limit := *update.MaxUses
@@ -389,6 +405,7 @@ func (s *Store) Session(id, secret string) (Share, error) {
 		return Share{}, ErrUnavailable
 	}
 	share := entry.snapshot()
+	share.Limits = s.uploadLimits(entry)
 	share.SessionExpiresAt = expires
 	return share, nil
 }
@@ -514,7 +531,8 @@ func validUploadLimit(kind string, limit int64) bool {
 }
 
 func validRecord(entry record) bool {
-	if !validUploadLimit(entry.Kind, entry.MaxUploadMB) {
+	if !validUploadLimit(entry.Kind, entry.MaxUploadMB) || !validUploadLimit(entry.Kind, entry.MaxTotalUploadMB) ||
+		entry.UploadedBytes < 0 || (entry.Kind != "folder" && entry.UploadedBytes != 0) {
 		return false
 	}
 	if !validHex(entry.ID, idBytes) || entry.OwnerUsername == "" || entry.OwnerID == "" || !validMode(entry.Mode) || entry.CreatedAt.IsZero() || !entry.active(entry.CreatedAt) {

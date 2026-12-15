@@ -1526,15 +1526,19 @@ function shareLinkFields(share) {
 
 function shareUploadFields(share) {
   const allowed = share?.mode === 'write';
-  const limit = share?.maxUploadMB ?? 0;
-  return `<label class="choose-label"><input type="checkbox" name="allowUpload"${allowed ? ' checked' : ''}>Allow upload to share</label>
+  return `<label class="choose-label"><input type="checkbox" name="allowUpload"${allowed ? ' checked' : ''}>Allow others to upload media</label>
     <div class="stack" data-share-upload-settings${allowed ? '' : ' hidden'}>
-      <label>Guest upload size<select name="uploadLimitMode"${allowed ? '' : ' disabled'}>
-        <option value="unlimited">No limit</option><option value="limited"${limit ? ' selected' : ''}>Limit per file</option>
-      </select></label>
-      <label${limit ? '' : ' hidden'}>Maximum MB per file<input name="maxUploadMB" type="number"
-        min="1" max="9223372036854" step="1" value="${limit || ''}" required${allowed && limit ? '' : ' disabled'}></label>
+      ${shareUploadLimitField('Guest upload size', 'Limit per file', 'Maximum MB per file', 'uploadLimitMode', 'maxUploadMB', share?.maxUploadMB, allowed)}
+      ${shareUploadLimitField('Total guest upload size', 'Limit total', 'Maximum MB total', 'totalUploadLimitMode', 'maxTotalUploadMB', share?.maxTotalUploadMB, allowed)}
     </div>`;
+}
+
+function shareUploadLimitField(label, option, amountLabel, modeName, amountName, limit, enabled) {
+  return `<label>${label}<select name="${modeName}"${enabled ? '' : ' disabled'}>
+    <option value="unlimited">No limit</option><option value="limited"${limit ? ' selected' : ''}>${option}</option>
+  </select></label>
+  <label${limit ? '' : ' hidden'}>${amountLabel}<input name="${amountName}" type="number"
+    min="1" max="9223372036854" step="1" value="${limit || ''}" required${enabled && limit ? '' : ' disabled'}></label>`;
 }
 
 function shareLinkSettings(fields, allowsFolderUploads) {
@@ -1544,6 +1548,7 @@ function shareLinkSettings(fields, allowsFolderUploads) {
     settings.allowUpload = fields.has('allowUpload');
     if (settings.allowUpload) {
       settings.maxUploadMB = fields.get('uploadLimitMode') === 'limited' ? Number(fields.get('maxUploadMB')) : 0;
+      settings.maxTotalUploadMB = fields.get('totalUploadLimitMode') === 'limited' ? Number(fields.get('maxTotalUploadMB')) : 0;
     }
   }
   if (lifetime === 'never') settings.neverExpires = true;
@@ -1613,6 +1618,7 @@ async function saveShareLink(fields, form) {
   const body = shareLinkSettings(fields, !!form.elements.allowUpload);
   if (body.allowUpload === (share.mode === 'write')) delete body.allowUpload;
   if (body.maxUploadMB === (share.maxUploadMB ?? 0)) delete body.maxUploadMB;
+  if (body.maxTotalUploadMB === (share.maxTotalUploadMB ?? 0)) delete body.maxTotalUploadMB;
   if (body.maxUses === Number(form.dataset.maxUses)) delete body.maxUses;
   if (!Object.keys(body).length) {
     dialog.close();
@@ -1647,7 +1653,10 @@ async function copyShare() {
 function shareAccessLabel(share) {
   if (share.mode !== 'write') return 'Read-only';
   if (share.kind === 'file') return 'Replacement allowed';
-  return share.maxUploadMB ? `Uploads allowed · ${share.maxUploadMB.toLocaleString()} MB per file` : 'Uploads allowed';
+  const parts = ['Uploads allowed'];
+  if (share.maxUploadMB) parts.push(`${share.maxUploadMB.toLocaleString()} MB per file`);
+  if (share.maxTotalUploadMB) parts.push(`${share.maxTotalUploadMB.toLocaleString()} MB total`);
+  return parts.join(' · ');
 }
 
 function shareStatus(share) {
@@ -2689,12 +2698,14 @@ document.addEventListener('change', (event) => {
     maximum.disabled = input.value === 'public';
     maximum.closest('label').hidden = maximum.disabled;
   }
-  if (input.matches('[data-link-settings] :is([name="allowUpload"], [name="uploadLimitMode"])')) {
-    const {allowUpload, uploadLimitMode, maxUploadMB} = input.form.elements;
+  if (input.matches('[data-link-settings] :is([name="allowUpload"], [name="uploadLimitMode"], [name="totalUploadLimitMode"])')) {
+    const {allowUpload, uploadLimitMode, maxUploadMB, totalUploadLimitMode, maxTotalUploadMB} = input.form.elements;
     input.form.querySelector('[data-share-upload-settings]').hidden = !allowUpload.checked;
-    uploadLimitMode.disabled = !allowUpload.checked;
-    maxUploadMB.disabled = !allowUpload.checked || uploadLimitMode.value !== 'limited';
-    maxUploadMB.closest('label').hidden = uploadLimitMode.value !== 'limited';
+    for (const [mode, amount] of [[uploadLimitMode, maxUploadMB], [totalUploadLimitMode, maxTotalUploadMB]]) {
+      mode.disabled = !allowUpload.checked;
+      amount.disabled = !allowUpload.checked || mode.value !== 'limited';
+      amount.closest('label').hidden = mode.value !== 'limited';
+    }
   }
   if (input.matches('#file-sort, #trash-sort') && !mobileLayout.matches) {
     const [field, order] = input.value.split(':');

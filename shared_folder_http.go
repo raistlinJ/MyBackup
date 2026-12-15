@@ -17,6 +17,8 @@ const sharedFolderSelectionBodyLimit = 8 << 20
 
 func (app *webApp) registerSharedFolders(api *http.ServeMux) {
 	api.HandleFunc("GET /api/shared-folders", app.listSharedFolders)
+	api.HandleFunc("GET /api/shared-folders/inbox", app.listGuestUploads)
+	api.HandleFunc("POST /api/shared-folders/{id}/inbox/{upload}/review", app.reviewGuestUpload)
 	api.Handle("POST /api/shared-folders", app.withWorkspace(http.HandlerFunc(app.createSharedFolder)))
 	api.HandleFunc("DELETE /api/shared-folders/{id}", app.removeSharedFolder)
 	api.HandleFunc("POST /api/shared-folders/{id}/restore", app.restoreSharedFolder)
@@ -28,9 +30,27 @@ func (app *webApp) registerSharedFolders(api *http.ServeMux) {
 func (app *webApp) listSharedFolders(w http.ResponseWriter, r *http.Request) {
 	folders, removed := app.shares.FolderLists(currentUser(r).ID)
 	writeJSON(w, http.StatusOK, struct {
-		Folders        []shares.Folder `json:"folders"`
-		RemovedFolders []shares.Folder `json:"removedFolders"`
-	}{folders, removed})
+		Folders          []shares.Folder `json:"folders"`
+		RemovedFolders   []shares.Folder `json:"removedFolders"`
+		GuestUploadInbox bool            `json:"guestUploadInbox"`
+	}{folders, removed, true})
+}
+
+func (app *webApp) listGuestUploads(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, struct {
+		Uploads []shares.InboxItem `json:"uploads"`
+	}{app.shares.Inbox(currentUser(r).ID)})
+}
+
+func (app *webApp) reviewGuestUpload(w http.ResponseWriter, r *http.Request) {
+	folder, err := app.shares.ReviewGuestUpload(currentUser(r).ID, r.PathValue("id"), r.PathValue("upload"))
+	if err := sharedFolderCommitError(folder, err); err != nil {
+		sharedFolderError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		NewGuestUploads int `json:"newGuestUploads"`
+	}{folder.NewGuestUploads})
 }
 
 func (app *webApp) createSharedFolder(w http.ResponseWriter, r *http.Request) {
@@ -140,20 +160,20 @@ func sharedFolderReferences(r *http.Request, paths []string) ([]shares.Reference
 
 func (app *webApp) uploadOwnSharedFolder(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, stillAllowed func() bool) {
 	ownerID, folderID := currentUser(r).ID, r.PathValue("id")
-	app.uploadToSharedFolder(w, r, workspace, ownerID, folderID, 0, stillAllowed, func(items []shares.Reference) (shares.Folder, error) {
-		return app.shares.AddFolderItems(ownerID, folderID, items)
+	app.uploadToSharedFolder(w, r, workspace, ownerID, folderID, library.ShareUploadPolicy{}, stillAllowed, func(reference shares.Reference, _ string, _ int64) (shares.Folder, error) {
+		return app.shares.AddFolderItems(ownerID, folderID, []shares.Reference{reference})
 	})
 }
 
 func (app *webApp) uploadToSharedFolder(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, ownerID, folderID string,
-	maxUploadMB int64, stillAllowed func() bool, addReferences func([]shares.Reference) (shares.Folder, error)) {
+	policy library.ShareUploadPolicy, stillAllowed func() bool, addReference func(shares.Reference, string, int64) (shares.Folder, error)) {
 	folder, err := app.shares.Folder(ownerID, folderID)
 	if err != nil {
 		sharedFolderError(w, err)
 		return
 	}
-	library.UploadSharedFolder(w, r, workspace, folder, maxUploadMB, stillAllowed, func(name, kind string) error {
-		folder, err := addReferences([]shares.Reference{{Path: name, Kind: kind}})
+	library.UploadSharedFolder(w, r, workspace, folder, policy, stillAllowed, func(reference shares.Reference, uploadedPath string, size int64) error {
+		folder, err := addReference(reference, uploadedPath, size)
 		if errors.Is(err, shares.ErrUnavailable) {
 			return fs.ErrNotExist
 		}

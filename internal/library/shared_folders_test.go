@@ -43,7 +43,7 @@ func TestSharedFolderReferencesAndDescendants(t *testing.T) {
 	}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /folder", func(w http.ResponseWriter, r *http.Request) {
-		ListSharedFolder(w, r, workspace, folder, "read", time.Now(), 0)
+		ListSharedFolder(w, r, workspace, folder, "read", time.Now(), shares.UploadLimits{})
 	})
 	mux.HandleFunc("GET /file", func(w http.ResponseWriter, r *http.Request) {
 		DownloadSharedFolder(w, r, workspace, folder)
@@ -95,11 +95,11 @@ func TestSharedFolderUploadsCommitReferencesAndKeepOriginals(t *testing.T) {
 	allowed := true
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT /file", func(w http.ResponseWriter, r *http.Request) {
-		UploadSharedFolder(w, r, workspace, folder, 0, func() bool { return allowed }, func(path, kind string) error {
+		UploadSharedFolder(w, r, workspace, folder, ShareUploadPolicy{}, func() bool { return allowed }, func(reference shares.Reference, _ string, _ int64) error {
 			if recordErr != nil {
 				return recordErr
 			}
-			recorded = append(recorded, shares.Reference{Path: path, Kind: kind})
+			recorded = append(recorded, reference)
 			return nil
 		})
 	})
@@ -197,8 +197,8 @@ func TestMixedSharedFolderUploadsAndLegacyReferences(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT /file", func(w http.ResponseWriter, r *http.Request) {
-		UploadSharedFolder(w, r, workspace, folder, 0, func() bool { return true }, func(name, kind string) error {
-			ref := shares.Reference{Path: name, Kind: kind, Alias: path.Base(name)}
+		UploadSharedFolder(w, r, workspace, folder, ShareUploadPolicy{}, func() bool { return true }, func(ref shares.Reference, _ string, _ int64) error {
+			ref.Alias = path.Base(ref.Path)
 			if !slices.Contains(folder.Items, ref) {
 				folder.Items = append(folder.Items, ref)
 			}
@@ -206,7 +206,7 @@ func TestMixedSharedFolderUploadsAndLegacyReferences(t *testing.T) {
 		})
 	})
 	mux.HandleFunc("GET /folder", func(w http.ResponseWriter, r *http.Request) {
-		ListSharedFolder(w, r, workspace, folder, "write", time.Now(), 0)
+		ListSharedFolder(w, r, workspace, folder, "write", time.Now(), shares.UploadLimits{})
 	})
 	mux.HandleFunc("GET /file", func(w http.ResponseWriter, r *http.Request) {
 		DownloadSharedFolder(w, r, workspace, folder)

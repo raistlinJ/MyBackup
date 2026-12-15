@@ -61,7 +61,7 @@ If the browser detects SFTP changes while you review results, it prompts you to 
 
 ## Share a file or folder
 
-In **Files**, use the Share action on a file or folder. Folder links allow browsing and downloading by default. Turn on **Allow upload to share** to let recipients add files, then set a maximum per file in MB or choose **No limit**. Only the owner can remove items from a shared folder. An individual file link also has an **Allow replacement** option. Set a maximum number of uses or choose **Public (unlimited)** to let anyone with the link open it. Choose an expiration or **Never expires**, then copy the link.
+In **Files**, use the Share action on a file or folder. Folder links allow browsing and downloading by default. Turn on **Allow others to upload media** to let recipients add files, then set a maximum per file and a total for the link in MB. Each can be set to **No limit**. Only the owner can remove items from a shared folder. An individual file link also has an **Allow replacement** option. Set a maximum number of uses or choose **Public (unlimited)** to let anyone with the link open it. Choose an expiration or **Never expires**, then copy the link.
 
 The recipient opens the link and selects **Open share**. This counts as one use and grants that browser access for up to one hour, bounded by the link's expiry. They can refresh the guest page during that session. Under **Shares**, choose **Edit link** to change guest upload access, the upload size limit, the use limit, or expiration. Previous uses count toward the updated limit. Older links that ran out of uses may need a replacement URL when you allow more uses. Choose **Revoke** to end access immediately.
 
@@ -75,7 +75,7 @@ Select the items you want to share and choose **Share selected** in **Files** or
 
 In **Media**, check the box beside a month to select that month’s items of the current media type. On desktop, drag a box around thumbnails to select a group. On phones, tap **Select** and start dragging sideways across thumbnails to draw the box. A vertical swipe scrolls the gallery.
 
-Use **Shares** to find your shared folders, upload files or folders to them, and create additional links for the same collection. With **Allow upload to share** enabled, guests can add files and folders from either the Media or Files view. The per-file limit applies to guests. Owners can upload through **Shares** at any size their server supports.
+Use **Shares** to find your shared folders, upload files or folders to them, and create additional links for the same collection. With **Allow others to upload media** enabled, guests can add files and folders from either the Media or Files view. Both limits apply to guest uploads. The total counts all successful uploads through the link, including files later removed from the share. Owners can upload through **Shares** at any size their server supports.
 
 On mobile, swipe a shared folder or link left to create a link for that item. Swipe right to confirm removing the shared folder or revoking the link.
 

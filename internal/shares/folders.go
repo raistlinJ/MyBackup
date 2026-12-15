@@ -33,22 +33,31 @@ type Reference struct {
 }
 
 type Folder struct {
-	ID        string      `json:"id"`
-	Name      string      `json:"name"`
-	Items     []Reference `json:"items"`
-	CreatedAt time.Time   `json:"createdAt"`
-	RemovedAt *time.Time  `json:"removedAt,omitempty"`
+	ID              string      `json:"id"`
+	Name            string      `json:"name"`
+	Items           []Reference `json:"items"`
+	CreatedAt       time.Time   `json:"createdAt"`
+	RemovedAt       *time.Time  `json:"removedAt,omitempty"`
+	NewGuestUploads int         `json:"newGuestUploads,omitempty"`
 }
 
 type folderRecord struct {
 	Folder
-	OwnerID        string `json:"ownerId"`
-	LinkGeneration uint64 `json:"linkGeneration,omitempty"`
+	OwnerID             string              `json:"ownerId"`
+	LinkGeneration      uint64              `json:"linkGeneration,omitempty"`
+	GuestUploads        []guestUploadRecord `json:"guestUploads,omitempty"`
+	UploadedBytesByLink map[string]int64    `json:"uploadedBytesByLink,omitempty"`
 }
 
 func (r folderRecord) snapshot() Folder {
 	folder := r.Folder
 	folder.Items = slices.Clone(folder.Items)
+	folder.NewGuestUploads = 0
+	for _, upload := range r.GuestUploads {
+		if !upload.Reviewed {
+			folder.NewGuestUploads++
+		}
+	}
 	if folder.RemovedAt != nil {
 		removedAt := *folder.RemovedAt
 		folder.RemovedAt = &removedAt
@@ -192,19 +201,44 @@ func (s *Store) RemoveFolderItem(userID, id, name string) (Folder, error) {
 		return entry.snapshot(), nil
 	}
 	entry.Items = slices.Delete(slices.Clone(entry.Items), index, index+1)
+	entry.GuestUploads = slices.DeleteFunc(slices.Clone(entry.GuestUploads), func(upload guestUploadRecord) bool {
+		return upload.ReferencePath == name
+	})
 	return s.saveFolder(entry)
 }
 
-// AddFolderItemsFromLink validates a writable link session and appends its references
-// under the same lock, so a revoked session cannot publish into a restored folder.
-func (s *Store) AddFolderItemsFromLink(id, secret string, maxUploadMB int64, items []Reference) (Folder, error) {
+// AddFolderUploadFromLink commits the reference and inbox entry together under
+// the writable session, so a revoked guest cannot publish into a restored folder.
+func (s *Store) AddFolderUploadFromLink(id, secret string, reference Reference, uploadedPath string, size int64) (Folder, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entry, _, ok := s.sessionRecord(id, secret)
-	if !ok || entry.Kind != "collection" || entry.Mode != "write" || entry.MaxUploadMB != maxUploadMB {
+	if !ok || entry.Kind != "collection" || entry.Mode != "write" {
 		return Folder{}, ErrUnavailable
 	}
-	return s.addFolderItems(s.folders[entry.FolderID], items)
+	if err := s.checkUploadSize(entry, size); err != nil {
+		return Folder{}, err
+	}
+	if !validReferencePath(uploadedPath) || (reference.Kind == "file" && uploadedPath != reference.Path) ||
+		(reference.Kind == "folder" && !strings.HasPrefix(uploadedPath, reference.Path+"/")) {
+		return Folder{}, ErrInvalid
+	}
+	folder := s.folders[entry.FolderID]
+	references, err := mergeReferences(folder.Items, []Reference{reference})
+	if err != nil {
+		return Folder{}, err
+	}
+	folder.Items = references
+	// A path deleted from the vault and uploaded again represents a new arrival.
+	uploads := slices.DeleteFunc(slices.Clone(folder.GuestUploads), func(upload guestUploadRecord) bool {
+		return upload.Path == uploadedPath
+	})
+	folder.GuestUploads = append(uploads, guestUploadRecord{
+		GuestUpload:   GuestUpload{ID: randomHex(idBytes), Path: uploadedPath, UploadedAt: s.now().UTC()},
+		ReferencePath: reference.Path,
+	})
+	folder.UploadedBytesByLink = recordCollectionUpload(folder, id, size)
+	return s.saveFolder(folder)
 }
 
 func (s *Store) addFolderItems(entry folderRecord, items []Reference) (Folder, error) {
@@ -337,7 +371,12 @@ func validFolderRecord(entry folderRecord) bool {
 		paths[item.Path] = true
 		aliases[item.Alias] = true
 	}
-	return true
+	for id, size := range entry.UploadedBytesByLink {
+		if !validHex(id, idBytes) || size < 0 {
+			return false
+		}
+	}
+	return validGuestUploads(entry.GuestUploads, paths)
 }
 
 func validFolderName(name string) bool {

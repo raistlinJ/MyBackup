@@ -121,14 +121,8 @@ h3 { font-size: 1.02rem; }
   border-radius: 12px;
   box-shadow: var(--shadow);
 }
-dialog > .jpg-download-panel {
-  position: static;
-  max-width: calc(100% - 24px);
-  margin-block-end: 12px;
-}
 .jpg-download-panel > summary { min-height: 44px; padding: 7px 12px; font-weight: 650; cursor: pointer; }
 .jpg-download-panel > ol { max-height: min(40dvh, 18rem); overflow: auto; margin: 0; padding: 0; list-style: none; }
-dialog > .jpg-download-panel > ol { max-height: min(26dvh, 14rem); }
 .jpg-download-panel li { display: grid; gap: 6px; padding: 9px 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .jpg-download-panel li > .row { gap: 4px; }
 .jpg-download-panel li p, .jpg-download-panel [data-download-percent] { color: var(--muted); font-size: .83rem; }

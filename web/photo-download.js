@@ -57,20 +57,16 @@ function positionDownloadOptions(menu) {
 
 function mountJPGDownloadPanel() {
   if (!jpgDownloadPanel) return;
-  const dialog = [...document.querySelectorAll('dialog[open]')].at(-1);
-  const host = dialog || document.body;
-  if (dialog) jpgDownloadPanel.removeAttribute('popover');
+  const host = [...document.querySelectorAll('dialog[open]')].at(-1) || document.body;
   if (jpgDownloadPanel.parentElement !== host) host.append(jpgDownloadPanel);
-  if (!dialog && supportsDownloadPopover) {
-    jpgDownloadPanel.setAttribute('popover', 'manual');
-    if (!jpgDownloadPanel.matches(':popover-open')) jpgDownloadPanel.showPopover();
-  }
+  if (supportsDownloadPopover && !jpgDownloadPanel.matches(':popover-open')) jpgDownloadPanel.showPopover();
 }
 
 function openJPGDownloadPanel() {
   if (!jpgDownloadPanel) {
     jpgDownloadPanel = document.createElement('details');
     jpgDownloadPanel.className = 'jpg-download-panel';
+    if (supportsDownloadPopover) jpgDownloadPanel.setAttribute('popover', 'manual');
     jpgDownloadPanel.innerHTML = '<summary>JPG downloads <span data-download-count></span></summary><ol></ol>';
     for (const dialog of document.querySelectorAll('dialog')) {
       jpgDownloadDialogs.observe(dialog, {childList: true, attributes: true, attributeFilter: ['open']});

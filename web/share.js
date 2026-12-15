@@ -19,6 +19,7 @@ const dates = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle
 const sizes = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1});
 const escapes = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'};
 let shareId = '';
+let shareExpiresAt = Infinity;
 let currentPath = '';
 let currentView = '';
 let currentFiles = new Map();
@@ -51,7 +52,11 @@ function address(path = '', view = currentView) {
 }
 
 function setShareId(id) {
-  if (id !== shareId) selectedPaths.clear();
+  if (id !== shareId) {
+    selectedPaths.clear();
+    clearImagePreviewCache();
+    shareExpiresAt = Infinity;
+  }
   shareId = id;
 }
 
@@ -81,6 +86,7 @@ async function request(url, options = {}) {
 }
 
 function unavailable(title, message) {
+  clearImagePreviewCache();
   content.setAttribute('aria-busy', 'false');
   content.innerHTML = `<div class="surface panel stack share-claim">
     <h1>${escape(title)}</h1><p class="subtle" role="status">${escape(message)}</p>
@@ -190,7 +196,17 @@ function mediaGallery(files) {
       '<div class="surface empty"><h2>No media in this folder</h2></div>'}`;
 }
 
-async function openSharedHEIC(item, signal) {
+function sharedImageSources(item, full = false) {
+  if (item.media !== 'image') return;
+  const preview = `${mediaEndpoint(item.path, 'preview')}&v=${encodeURIComponent(item.version || `${item.modified}-${item.size}`)}`;
+  return {
+    original: isHEIF(item) ? `${preview}&size=full&original=1` : undefined,
+    fallback: full ? `${preview}&size=full` : preview,
+    expiresAt: shareExpiresAt,
+  };
+}
+
+async function openSharedImage(item, viewer, signal) {
   mediaPreview.innerHTML = `<div class="image-preview">
     <img alt="${escape(item.name)}" data-preview hidden>
     <img alt="${escape(item.name)}" data-preview-thumbnail hidden>
@@ -199,14 +215,13 @@ async function openSharedHEIC(item, signal) {
   const image = mediaPreview.querySelector('[data-preview]');
   const thumbnail = mediaPreview.querySelector('[data-preview-thumbnail]');
   const loading = mediaPreview.querySelector('[data-preview-loading]');
-  const preview = mediaEndpoint(item.path, 'preview');
-  loadPreviewThumbnail(thumbnail, `${mediaEndpoint(item.path, 'thumbnail')}&cached=1`, signal);
+  const sources = sharedImageSources(item);
+  if (sources.original && !hasCachedPhotoPreview(sources)) {
+    loadPreviewThumbnail(thumbnail, `${mediaEndpoint(item.path, 'thumbnail')}&cached=1`, signal);
+  }
 
   try {
-    const native = await loadHEICImage(image, loading, signal, {
-      original: `${preview}&original=1`,
-      fallback: preview,
-    }, {
+    const native = await loadPhotoPreview(image, loading, signal, sources, {
       preparing: 'Preparing preview…',
       downloading: 'Downloading preview…',
       opening: 'Opening preview…',
@@ -216,6 +231,7 @@ async function openSharedHEIC(item, signal) {
     thumbnail.remove();
     if (native) image.dataset.nativePreview = '';
     image.hidden = false;
+    prefetchPhotoPreviews((direction) => viewer.items[viewer.index + direction], sharedImageSources, signal);
   } catch {
     if (signal.aborted) return;
     loading.querySelector('[role="status"]').textContent = 'Preview unavailable. You can download the original.';
@@ -265,30 +281,25 @@ function renderMedia() {
     (heic ? fullSizeButton : mediaDialog.querySelector('.dialog-close')).focus({preventScroll: true});
   }
 
-  if (heic) {
-    openSharedHEIC(item, signal);
+  if (item.media === 'image') {
+    openSharedImage(item, viewer, signal);
     return;
   }
 
-  const image = item.media === 'image';
-  const player = document.createElement(image ? 'img' : item.media);
+  const player = document.createElement(item.media);
   const status = document.createElement('p');
   status.className = 'preview-loading';
   status.setAttribute('role', 'status');
   status.textContent = 'Loading preview…';
-  player.hidden = image;
-  if (image) player.alt = item.name;
-  else {
-    player.controls = true;
-    player.preload = 'metadata';
-    if (item.media === 'video') player.playsInline = true;
-    signal.addEventListener('abort', () => {
-      player.pause();
-      player.removeAttribute('src');
-      player.load();
-    }, {once: true});
-  }
-  player.addEventListener(image ? 'load' : 'loadedmetadata', () => {
+  player.controls = true;
+  player.preload = 'metadata';
+  if (item.media === 'video') player.playsInline = true;
+  signal.addEventListener('abort', () => {
+    player.pause();
+    player.removeAttribute('src');
+    player.load();
+  }, {once: true});
+  player.addEventListener('loadedmetadata', () => {
     status.hidden = true;
     player.hidden = false;
   }, {once: true, signal});
@@ -297,19 +308,13 @@ function renderMedia() {
     status.hidden = false;
     status.textContent = 'Preview unavailable. You can download the original.';
   }, {once: true, signal});
-  if (image) {
-    const photo = document.createElement('div');
-    photo.className = 'image-preview';
-    photo.append(status, player);
-    mediaPreview.replaceChildren(photo);
-    signal.addEventListener('abort', () => player.removeAttribute('src'), {once: true});
-  } else {
-    mediaPreview.replaceChildren(status, player);
-  }
+  mediaPreview.replaceChildren(status, player);
   player.src = mediaEndpoint(item.path, 'preview');
 }
 
 function listing(share) {
+  const expires = Date.parse(share.expiresAt);
+  shareExpiresAt = expires > 0 ? expires : Infinity;
   const writable = share.mode === 'write';
   const collection = share.kind === 'collection';
   const selectable = collection || share.kind === 'folder';
@@ -586,8 +591,7 @@ mediaNavigation.addEventListener('click', (event) => {
 fullSizeButton.addEventListener('click', () => {
   const viewer = mediaViewer;
   const item = viewer.items[viewer.index];
-  const source = `${mediaEndpoint(item.path, 'preview')}&size=full`;
-  toggleFullImagePreview(viewer, mediaDialog, item.name, {original: `${source}&original=1`, fallback: source},
+  toggleFullImagePreview(viewer, mediaDialog, item.name, sharedImageSources(item, true),
     mediaPreview.querySelector('[data-native-preview]'));
 });
 mediaPreview.addEventListener('click', (event) => {

@@ -24,6 +24,7 @@ type sharedItem struct {
 	Media    string    `json:"media,omitempty"`
 	Size     int64     `json:"size"`
 	Modified time.Time `json:"modified"`
+	Version  string    `json:"version,omitempty"`
 }
 
 type shareListing struct {
@@ -55,6 +56,7 @@ func sharedItemFrom(relative string, info fs.FileInfo) sharedItem {
 		item.Kind, item.Size = "folder", 0
 	} else {
 		item.Media = mediaFor(info.Name()).kind
+		item.Version = fileVersion(info)
 	}
 	return item
 }

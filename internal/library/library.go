@@ -142,12 +142,16 @@ type pathSelection struct {
 	Paths []string `json:"paths"`
 }
 
-func (h *handler) entry(name string, info fs.FileInfo) entry {
+func fileVersion(info fs.FileInfo) string {
 	version := strconv.FormatInt(info.ModTime().UnixNano(), 36) + "-" + strconv.FormatInt(changeTime(info), 36)
 	if storage.RemoteFileInfo(info) {
 		version += "-" + strconv.FormatInt(info.Size(), 36)
 	}
-	item := entry{Path: name, Name: path.Base(name), Kind: "file", Size: info.Size(), Modified: info.ModTime().UTC(), Version: version}
+	return version
+}
+
+func (h *handler) entry(name string, info fs.FileInfo) entry {
+	item := entry{Path: name, Name: path.Base(name), Kind: "file", Size: info.Size(), Modified: info.ModTime().UTC(), Version: fileVersion(info)}
 	if info.IsDir() {
 		item.Kind = "folder"
 		item.Size = 0

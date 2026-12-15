@@ -621,8 +621,9 @@ function mountMediaTimeline(container, path, kind, result, reload) {
         }
         return false;
       },
-      async adjacent(position, direction, requestSignal) {
+      async adjacent(position, direction, requestSignal, uncachedPages = Infinity) {
         for (const {chunk, index} of adjacentChunks(position, direction)) {
+          if (!chunk.items && !pages.has(chunk) && uncachedPages-- <= 0) return;
           const items = await readChunk(chunk, requestSignal);
           const match = imageAt(items, index, direction);
           if (match >= 0) return {item: items[match], monthIndex: chunk.monthIndex, offset: chunk.offset + match};

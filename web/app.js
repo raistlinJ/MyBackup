@@ -219,6 +219,8 @@ async function submit(form, operation) {
 
 function showSignin(message) {
   session = undefined;
+  stopImageViewer();
+  clearImagePreviewCache();
   viewRequest?.abort();
   duplicateJobWatch?.abort();
   descriptionIndexWatch?.abort();
@@ -1263,14 +1265,17 @@ function showImageThumbnail(placeholder, item, signal) {
 }
 
 async function loadImagePreview(item) {
-  imageViewer.previewRequest?.abort();
+  const viewer = imageViewer;
+  viewer.previewRequest?.abort();
   const preview = dialog.querySelector('.image-preview');
   const image = preview.querySelector('[data-preview]');
   if (!image) return;
-  imageViewer.previewRequest = new AbortController();
-  const {signal} = imageViewer.previewRequest;
+  viewer.previewRequest = new AbortController();
+  const {signal} = viewer.previewRequest;
   const loading = preview.querySelector('[data-preview-loading]');
-  const thumbnail = showImageThumbnail(preview.querySelector('[data-preview-thumbnail]'), item, signal);
+  const sources = imageSources(item);
+  const placeholder = preview.querySelector('[data-preview-thumbnail]');
+  const thumbnail = hasCachedPhotoPreview(sources) ? placeholder : showImageThumbnail(placeholder, item, signal);
   function showLoadedPreview() {
     loading.remove();
     thumbnail.removeAttribute('src');
@@ -1283,20 +1288,8 @@ async function loadImagePreview(item) {
     loading.querySelector('[data-preview-percent]').hidden = true;
   }
 
-  const src = endpoint('preview', item.path, {v: previewVersion(item)});
-  if (!isHEIF(item)) {
-    signal.addEventListener('abort', () => image.removeAttribute('src'), {once: true});
-    image.addEventListener('load', showLoadedPreview, {once: true, signal});
-    image.addEventListener('error', showFailedPreview, {once: true, signal});
-    image.src = src;
-    return;
-  }
-
   try {
-    const native = await loadHEICImage(image, loading, signal, {
-      original: originalHEICPreviewURL(item),
-      fallback: src,
-    }, {
+    const native = await loadPhotoPreview(image, loading, signal, sources, {
       preparing: 'Preparing preview…',
       downloading: 'Downloading preview…',
       opening: 'Opening preview…',
@@ -1304,6 +1297,11 @@ async function loadImagePreview(item) {
     if (signal.aborted) return;
     if (native) image.dataset.nativePreview = '';
     showLoadedPreview();
+    prefetchPhotoPreviews(async (direction) => {
+      if (!viewer.mediaSource) return viewer.images[viewer.index + direction];
+      const position = await viewer.mediaSource.adjacent(viewer.position, direction, signal, 1);
+      return position?.item;
+    }, imageSources, signal);
   } catch {
     if (!signal.aborted) showFailedPreview();
   }
@@ -1363,8 +1361,13 @@ function stopImageViewer() {
   imageViewer = undefined;
 }
 
-function originalHEICPreviewURL(item) {
-  return endpoint('preview', item.path, {v: previewVersion(item), size: 'full', original: '1'});
+function imageSources(item, full = false) {
+  if (!item.previewable && !isHEIF(item)) return;
+  const params = {v: previewVersion(item)};
+  return {
+    original: isHEIF(item) ? endpoint('preview', item.path, {...params, size: 'full', original: '1'}) : undefined,
+    fallback: endpoint('preview', item.path, full ? {...params, size: 'full'} : params),
+  };
 }
 
 function toggleViewerFullImage() {
@@ -1372,10 +1375,8 @@ function toggleViewerFullImage() {
   if (!viewer || viewer.loading) return;
   const item = viewer.mediaSource ? viewer.position.item : viewer.images[viewer.index];
   if (!isHEIF(item)) return;
-  return toggleFullImagePreview(viewer, dialog, item.name, {
-    original: originalHEICPreviewURL(item),
-    fallback: endpoint('preview', item.path, {v: previewVersion(item), size: 'full'}),
-  }, dialog.querySelector('.image-preview [data-native-preview]'));
+  return toggleFullImagePreview(viewer, dialog, item.name, imageSources(item, true),
+    dialog.querySelector('.image-preview [data-native-preview]'));
 }
 
 function updateImageControls(viewer) {

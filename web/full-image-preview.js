@@ -62,7 +62,7 @@ async function toggleFullImagePreview(viewer, dialog, name, sources, originalIma
       image.src = originalImage.src;
       await image.decode();
     } else {
-      await loadHEICImage(image, loading, signal, sources, {
+      await loadPhotoPreview(image, loading, signal, sources, {
         preparing: 'Preparing full-size image…',
         downloading: 'Downloading full-size image…',
         opening: 'Opening full-size image…',

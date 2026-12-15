@@ -70,11 +70,14 @@ async function toggleFullImagePreview(viewer, dialog, name, sources, originalIma
     }
     if (signal.aborted) return;
     loading.remove();
-    full.querySelector('.full-image-viewport').hidden = false;
+    const viewport = full.querySelector('.full-image-viewport');
+    viewport.hidden = false;
     full.querySelector('.full-image-tools').hidden = false;
-    zoomFullImage(viewer, dialog, 'fit');
-    window.addEventListener('resize', () => zoomFullImage(viewer, dialog, 'current'), {signal});
     toggle.textContent = 'Back to preview';
+    zoomFullImage(viewer, dialog, 'fit');
+    const resize = new ResizeObserver(() => zoomFullImage(viewer, dialog, 'current'));
+    resize.observe(viewport, {box: 'border-box'});
+    signal.addEventListener('abort', () => resize.disconnect(), {once: true});
   } catch {
     if (signal.aborted) return;
     stopFullImagePreview(viewer);

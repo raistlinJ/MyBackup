@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -19,10 +20,12 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"mybackup/internal/shares"
 	"mybackup/internal/storage"
 )
 
 const contentSHA256Header = "X-MyBackup-Content-SHA256"
+const uploadReadIdleTimeout = 30 * time.Minute
 
 type uploadTarget struct {
 	scope          string
@@ -32,6 +35,7 @@ type uploadTarget struct {
 	replace        bool
 	expectedSHA256 string
 	shared         bool
+	maxUploadMB    int64
 	afterPublish   func() error
 }
 
@@ -212,6 +216,14 @@ func (target uploadTarget) destination(vault *storage.Root) (uploadDestination, 
 }
 
 func stageUpload(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, target uploadTarget, stillAllowed func() bool) bool {
+	if target.maxUploadMB > 0 {
+		maxBytes := target.maxUploadMB * shares.BytesPerMB
+		if r.ContentLength > maxBytes {
+			sharedUploadSizeError(w, target.maxUploadMB)
+			return false
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+	}
 	if target.parentToCreate != "" && !createFolder(w, r, workspace, target.parentToCreate, false, stillAllowed) {
 		return false
 	}
@@ -239,7 +251,7 @@ func stageUpload(w http.ResponseWriter, r *http.Request, workspace *storage.Work
 		return false
 	}
 	defer vault.Remove(stage)
-	checksum, stagedInfo, ok := receiveUpload(w, r, temp, before.file)
+	checksum, stagedInfo, ok := receiveUpload(w, r, temp, before.file, target.maxUploadMB)
 	if !ok {
 		return false
 	}
@@ -308,19 +320,38 @@ func uploadConflict(w http.ResponseWriter, shared bool) {
 	errorJSON(w, http.StatusConflict, "The destination changed during the upload. Refresh the folder and try again.")
 }
 
-func receiveUpload(w http.ResponseWriter, r *http.Request, temp storage.File, existing fs.FileInfo) (string, fs.FileInfo, bool) {
+func sharedUploadSizeError(w http.ResponseWriter, limitMB int64) {
+	errorJSON(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("Uploads through this link are limited to %d MB per file.", limitMB))
+}
+
+func receiveUpload(w http.ResponseWriter, r *http.Request, temp storage.File, existing fs.FileInfo, maxUploadMB int64) (string, fs.FileInfo, bool) {
 	defer temp.Close()
-	// Give a large upload enough time while limiting the lifetime of a slow request.
-	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Minute))
+	controller := http.NewResponseController(w)
+	// Apply the read timeout to idle time so a progressing upload can run to completion.
+	renewDeadline := func() { _ = controller.SetReadDeadline(time.Now().Add(uploadReadIdleTimeout)) }
+	renewDeadline()
+	defer controller.SetReadDeadline(time.Time{})
 	defer r.Body.Close()
 	digest := sha256.New()
-	written, err := io.Copy(io.MultiWriter(temp, digest), contextReader{ctx: r.Context(), input: r.Body})
+	body := contextReader{ctx: r.Context(), input: r.Body, onRead: func(n int) {
+		if n > 0 {
+			renewDeadline()
+		}
+	}}
+	written, err := io.Copy(io.MultiWriter(temp, digest), body)
 	if r.Context().Err() != nil {
 		return "", nil, false
 	}
+	var tooLarge *http.MaxBytesError
 	switch {
+	case errors.As(err, &tooLarge):
+		sharedUploadSizeError(w, maxUploadMB)
+		return "", nil, false
 	case os.IsTimeout(err):
-		errorJSON(w, http.StatusRequestTimeout, "The upload took too long. Try again.")
+		errorJSON(w, http.StatusRequestTimeout, "The upload stopped sending data. Try again.")
+		return "", nil, false
+	case errors.Is(err, unix.EFBIG):
+		errorJSON(w, http.StatusRequestEntityTooLarge, "The server’s storage rejected the file size.")
 		return "", nil, false
 	case errors.Is(err, io.ErrUnexpectedEOF):
 		errorJSON(w, http.StatusBadRequest, "The upload was incomplete. Try again.")

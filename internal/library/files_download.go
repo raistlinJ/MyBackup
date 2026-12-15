@@ -6,13 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"mybackup/internal/storage"
 	"net/http"
 	"path"
 	"slices"
+
+	"mybackup/internal/storage"
 )
 
-func (h *handler) downloadFiles(w http.ResponseWriter, r *http.Request) {
+func (h *handler) downloadSelection(w http.ResponseWriter, r *http.Request, currentFolder bool) {
 	workspace := h.workspace(r)
 	if workspace == nil {
 		errorJSON(w, http.StatusUnauthorized, "Sign in to access your files.")
@@ -29,9 +30,14 @@ func (h *handler) downloadFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var paths []string
-	folder, valid := relativePath(r.PostForm.Get("path"), true)
-	if err := json.Unmarshal([]byte(r.PostForm.Get("paths")), &paths); err != nil || !valid || !validFolderSelection(folder, paths) {
-		errorJSON(w, http.StatusBadRequest, "Select files or folders from the current folder.")
+	folder, valid := "", true
+	invalidSelection := "Select files or folders to download."
+	if currentFolder {
+		folder, valid = relativePath(r.PostForm.Get("path"), true)
+		invalidSelection = "Select files or folders from the current folder."
+	}
+	if err := json.Unmarshal([]byte(r.PostForm.Get("paths")), &paths); err != nil || !valid || !validSelectionPaths(folder, paths) {
+		errorJSON(w, http.StatusBadRequest, invalidSelection)
 		return
 	}
 
@@ -54,7 +60,10 @@ func (h *handler) downloadFiles(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Err() != nil {
 			return
 		}
-		name := path.Base(file)
+		name := file
+		if currentFolder {
+			name = path.Base(file)
+		}
 		info, err := statPath(root, name)
 		if err != nil {
 			fileError(w, err)
@@ -78,15 +87,15 @@ func (h *handler) downloadFiles(w http.ResponseWriter, r *http.Request) {
 			fileError(w, fs.ErrNotExist)
 			return
 		}
-		serveOriginal(w, r, file, info, target.name)
+		serveOriginal(w, r, file, info, path.Base(target.name))
 		return
 	}
 
 	filename := "Selected files"
 	if len(targets) == 1 {
-		filename = targets[0].name
-	} else if folder != "." {
+		filename = path.Base(targets[0].name)
+	} else if currentFolder && folder != "." {
 		filename = path.Base(folder)
 	}
-	writeArchive(w, r, root, filename, targets)
+	writeArchive(w, r, root, filename, withoutCoveredArchiveTargets(targets))
 }

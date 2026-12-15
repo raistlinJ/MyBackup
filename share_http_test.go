@@ -131,6 +131,17 @@ func TestPublicShares(t *testing.T) {
 	if list := call(ownerClient, "GET", "/api/shares", "", "", 200); !bytes.Contains(list, []byte(readID)) || bytes.Contains(list, []byte(readToken)) {
 		t.Fatal("owner list should include share IDs and keep link secrets private")
 	}
+	copyPath := "/api/shares/" + readID + "/url"
+	call(guest, "GET", copyPath, "", "", 401)
+	call(member, "GET", copyPath, "", "", 404)
+	var recovered struct {
+		shares.Share
+		URL string
+	}
+	body := call(ownerClient, "GET", copyPath, "", "", 200)
+	if err := json.Unmarshal(body, &recovered); err != nil || recovered.URL != "/share#"+readToken || recovered.Uses != 0 {
+		t.Fatalf("owner did not recover the original unused URL: %v", err)
+	}
 	call(member, "DELETE", "/api/shares/"+readID, "", "", 404)
 	call(guest, "GET", readPath, "", "", 404)
 	call(guest, "POST", "/api/public/shares/claim", claim(readToken), "https://other.example", 403)
@@ -156,14 +167,22 @@ func TestPublicShares(t *testing.T) {
 	call(guest, "GET", readPath, "", "", 200)
 	call(guest, "PUT", writePath+"/file?path=new.txt", "uploaded", "", 204)
 	call(guest, "PUT", writePath+"/file?path=new.txt", "overwrite", "", 409)
-	call(guest, "PUT", writePath+"/file?path=new.txt&replace=1", "replaced", "", 204)
-	if saved, err := vault.Root.ReadFile("files/Shared/new.txt"); err != nil || string(saved) != "replaced" || vault.Revision() != 2 {
+	call(guest, "PUT", writePath+"/file?path=new.txt&replace=1", "overwrite", "", 403)
+	call(guest, "DELETE", writePath+"/file?path=new.txt", "", "", 401)
+	if saved, err := vault.Root.ReadFile("files/Shared/new.txt"); err != nil || string(saved) != "uploaded" || vault.Revision() != 1 {
 		t.Fatalf("uploads did not update the shared workspace: %q, %v, revision %d", saved, err, vault.Revision())
+	}
+	call(ownerClient, "PATCH", "/api/shares/"+writeID, `{"maxUploadMB":1}`, "", 200)
+	tooLarge := strings.Repeat("x", shares.BytesPerMB+1)
+	call(guest, "PUT", writePath+"/file?path=too-large.txt", tooLarge, "", 413)
+	if _, err := vault.Root.Stat("files/Shared/too-large.txt"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("an oversized direct-folder upload was published: %v", err)
 	}
 	call(ownerClient, "DELETE", "/api/shares/"+writeID, "", "", 204)
 	call(guest, "GET", writePath, "", "", 404)
 	call(guest, "GET", readPath, "", "", 200)
 	call(ownerClient, "DELETE", "/api/shares/"+readID, "", "", 204)
+	call(ownerClient, "GET", copyPath, "", "", 404)
 	call(guest, "GET", readPath, "", "", 404)
 	call(guest, "POST", readPath+"/archive", fileSelection, "", 404)
 	t.Run("use limit and no expiration", func(t *testing.T) {
@@ -519,10 +538,10 @@ func testSharedFolderRoutes(t *testing.T, vault *storage.Workspace, owner, membe
 	shareBody := `{"folderId":"` + folder.ID + `","mode":"read"}`
 	call(member, "POST", "/api/shares", shareBody, "", 404)
 	call(owner, "POST", foldersPath, `{"name":"Invalid","paths":["../private.txt"]}`, "", 400)
-	issue := func(mode string, recipient *http.Client) string {
+	issue := func(settings string, recipient *http.Client) string {
 		t.Helper()
 		var link struct{ ID, URL string }
-		body := `{"folderId":"` + folder.ID + `","mode":"` + mode + `"}`
+		body := `{"folderId":"` + folder.ID + `",` + settings + `}`
 		if err := json.Unmarshal(call(owner, "POST", "/api/shares", body, "", 201), &link); err != nil || !strings.HasPrefix(link.URL, "/share#") {
 			t.Fatalf("invalid collection link: %+v, %v", link, err)
 		}
@@ -530,7 +549,15 @@ func testSharedFolderRoutes(t *testing.T, vault *storage.Workspace, owner, membe
 		call(recipient, "POST", "/api/public/shares/claim", token, "", 200)
 		return "/api/public/shares/" + link.ID
 	}
-	readLink, writeLink := issue("read", guest), issue("write", otherGuest)
+	readLink := issue(`"mode":"read"`, guest)
+	writeLink := issue(`"allowUpload":true,"maxUploadMB":1`, otherGuest)
+	editLink := "/api/shares/" + strings.TrimPrefix(writeLink, "/api/public/shares/")
+	call(member, "PATCH", editLink, `{"maxUploadMB":0}`, "", 404)
+	call(owner, "PATCH", editLink, `{"maxUploadMB":-1}`, "", 400)
+	limits := call(otherGuest, "GET", writeLink, "", "", 200)
+	if !bytes.Contains(limits, []byte(`"maxUploadMB":1`)) || !bytes.Contains(limits, []byte(`"mode":"write"`)) {
+		t.Fatalf("guest is missing the upload settings: %s", limits)
+	}
 	root := call(guest, "GET", readLink, "", "", 200)
 	if !bytes.Contains(root, []byte(`"kind":"collection"`)) || !bytes.Contains(root, []byte("notes (2).txt")) ||
 		bytes.Contains(root, []byte("Trips/")) || bytes.Contains(root, []byte("private.txt")) {
@@ -546,13 +573,14 @@ func testSharedFolderRoutes(t *testing.T, vault *storage.Workspace, owner, membe
 	archivePaths := shareArchiveForm("Shared", "Shared/photo.txt", "notes (2).txt")
 	assertSharedArchive(t, call(guest, "POST", readLink+"/archive", archivePaths, "", 200), map[string]string{
 		"Shared/photo.txt": "shared photo",
-		"Shared/new.txt":   "replaced",
+		"Shared/new.txt":   "uploaded",
 		"notes (2).txt":    "Archive",
 	})
 	call(guest, "POST", readLink+"/archive", shareArchiveForm("private.txt"), "", 404)
 	call(guest, "POST", readLink+"/archive", shareArchiveForm("Shared/../private.txt"), "", 400)
 	call(guest, "PUT", readLink+"/file?path=denied.txt", "denied", "", 403)
 	call(otherGuest, "PUT", writeLink+"/file?path=notes.txt&replace=1", "overwrite", "", 400)
+	call(otherGuest, "DELETE", writeLink+"/file?path=notes.txt", "", "", 401)
 	call(owner, "POST", ownerFolder+"/items", `{"paths":["private.txt"]}`, "", 200)
 	if updated := call(guest, "GET", readLink, "", "", 200); !bytes.Contains(updated, []byte(`"path":"private.txt"`)) {
 		t.Fatalf("the active link did not see the newly added reference: %s", updated)
@@ -575,6 +603,24 @@ func testSharedFolderRoutes(t *testing.T, vault *storage.Workspace, owner, membe
 	assertStored(call(otherGuest, "PUT", writeLink+"/file?path="+url.QueryEscape(uploadedPath), "new bytes", "", 201), uploadedPath, "new bytes")
 	call(otherGuest, "PUT", writeLink+"/file?path="+url.QueryEscape(uploadedPath), "collision", "", 409)
 	assertStored(call(owner, "PUT", ownerFolder+"/file?path=from-owner.txt", "owner bytes", "", 201), "from-owner.txt", "owner bytes")
+	atLimit := strings.Repeat("x", shares.BytesPerMB)
+	tooLarge := atLimit + "x"
+	assertStored(call(otherGuest, "PUT", writeLink+"/file?path=at-limit.bin", atLimit, "", 201), "at-limit.bin", atLimit)
+	rejected := call(otherGuest, "PUT", writeLink+"/file?path=guest-large.bin", tooLarge, "", 413)
+	if !bytes.Contains(rejected, []byte("1 MB per file")) {
+		t.Fatalf("the upload error did not explain the limit: %s", rejected)
+	}
+	call(otherGuest, "GET", writeLink+"/file?path=guest-large.bin", "", "", 404)
+	if _, err := vault.Root.Stat("files/" + uploadDirectory + "/guest-large.bin"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("an oversized contribution was published: %v", err)
+	}
+	assertStored(call(owner, "PUT", ownerFolder+"/file?path=owner-large.bin", tooLarge, "", 201), "owner-large.bin", tooLarge)
+	call(owner, "PATCH", editLink, `{"allowUpload":false}`, "", 200)
+	call(otherGuest, "PUT", writeLink+"/file?path=guest-large.bin", tooLarge, "", 403)
+	call(owner, "PATCH", editLink, `{"allowUpload":true}`, "", 200)
+	call(otherGuest, "PUT", writeLink+"/file?path=guest-large.bin", tooLarge, "", 413)
+	call(owner, "PATCH", editLink, `{"maxUploadMB":0}`, "", 200)
+	assertStored(call(otherGuest, "PUT", writeLink+"/file?path=guest-large.bin", tooLarge, "", 201), "guest-large.bin", tooLarge)
 	call(guest, "GET", readLink+"?path="+url.QueryEscape("Contributed/day"), "", "", 200)
 	if data := call(guest, "GET", readLink+"/file?path="+url.QueryEscape(uploadedPath), "", "", 200); string(data) != "new bytes" {
 		t.Fatalf("nested download did not resolve to the uploaded file: %q", data)

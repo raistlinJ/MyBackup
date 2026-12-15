@@ -35,6 +35,8 @@ Use **Upload media** in **Media** to file photos, videos, and audio in `Photos/<
 
 **Media** groups photos, videos, and audio by capture month, newest first. Scroll through the gallery, use the timeline on desktop, or tap **Jump to month** on mobile. The mobile dropdown opens beside the picker and highlights the current month. Month headings appear while thumbnail tiles load as you approach them.
 
+Select items in **Media** and choose **Download** in the selection bar. On a phone, tap **Select**, choose the items, and open the **⋯** menu to find **Download**. One file downloads in its original format. Multiple items download as one ZIP with their folder paths preserved.
+
 When a file has a capture date, the gallery uses it even if the file was uploaded later. If the capture date includes a time zone, MyBackup uses that calendar month. Dates without a time zone use UTC. Files without a readable capture date use the date they were added to the vault when the filesystem records it, with file timestamps as a fallback.
 
 While previewing an image, use **Previous image** and **Next image** or the left and right arrow keys to move through the photos in the current view.
@@ -59,9 +61,9 @@ If the browser detects SFTP changes while you review results, it prompts you to 
 
 ## Share a file or folder
 
-In **Files**, use the Share action on a file or folder. Choose **Read-only** for browsing and downloading, or **Read & write** to also allow uploads to a shared folder and explicit replacement of shared files. Set a maximum number of uses or choose **Public (unlimited)** to let anyone with the link open it. Choose an expiration or **Never expires**, then copy the link.
+In **Files**, use the Share action on a file or folder. Folder links allow browsing and downloading by default. Turn on **Allow upload to share** to let recipients add files, then set a maximum per file in MB or choose **No limit**. Only the owner can remove items from a shared folder. An individual file link also has an **Allow replacement** option. Set a maximum number of uses or choose **Public (unlimited)** to let anyone with the link open it. Choose an expiration or **Never expires**, then copy the link.
 
-The recipient opens the link and selects **Open share**. This counts as one use and grants that browser access for up to one hour, bounded by the link's expiry. They can refresh the guest page during that session. Under **Shares**, choose **Edit link** to change the use limit or start a new expiration period. Previous uses count toward the updated limit. Older links that ran out of uses may need a replacement URL when you allow more uses. Choose **Revoke** to end access immediately.
+The recipient opens the link and selects **Open share**. This counts as one use and grants that browser access for up to one hour, bounded by the link's expiry. They can refresh the guest page during that session. Under **Shares**, choose **Edit link** to change guest upload access, the upload size limit, the use limit, or expiration. Previous uses count toward the updated limit. Older links that ran out of uses may need a replacement URL when you allow more uses. Choose **Revoke** to end access immediately.
 
 On a shared-folder link, select files and folders individually or use **Select all** in the current folder. Choose **Download selected** to save them together as a ZIP with their folder structure.
 
@@ -73,7 +75,7 @@ Select the items you want to share and choose **Share selected** in **Files** or
 
 In **Media**, check the box beside a month to select that month’s items of the current media type. On desktop, drag a box around thumbnails to select a group. On phones, tap **Select** and start dragging sideways across thumbnails to draw the box. A vertical swipe scrolls the gallery.
 
-Use **Shares** to find your shared folders, upload files or folders to them, and create additional links for the same collection. A **Read-only** link lets recipients browse and download. A **Read & write** link also lets them add files and folders.
+Use **Shares** to find your shared folders, upload files or folders to them, and create additional links for the same collection. With **Allow upload to share** enabled, guests can add files and folders from either the Media or Files view. The per-file limit applies to guests. Owners can upload through **Shares** at any size their server supports.
 
 On mobile, swipe a shared folder or link left to create a link for that item. Swipe right to confirm removing the shared folder or revoking the link.
 

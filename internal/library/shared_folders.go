@@ -20,7 +20,7 @@ import (
 
 // ListSharedFolder presents vault references as entries in a virtual root.
 // Each reference's alias identifies the only real file or subtree it can expose.
-func ListSharedFolder(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, folder shares.Folder, mode string, expiresAt time.Time) {
+func ListSharedFolder(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, folder shares.Folder, mode string, expiresAt time.Time, maxUploadMB int64) {
 	requested := r.URL.Query().Get("path")
 	if _, valid := relativePath(requested, true); !valid {
 		errorJSON(w, http.StatusBadRequest, "Choose a valid folder in this share.")
@@ -41,7 +41,7 @@ func ListSharedFolder(w http.ResponseWriter, r *http.Request, workspace *storage
 	}
 	mediaOnly := requested == "" && r.URL.Query().Get("classify") == "1" && sharedFolderContainsOnlyMedia(r, workspace, folder, items)
 	writeShareListing(w, shareListing{
-		Name: folder.Name, Kind: "collection", Mode: mode, ExpiresAt: expiresAt, Path: requested, Items: items, MediaOnly: mediaOnly,
+		Name: folder.Name, Kind: "collection", Mode: mode, MaxUploadMB: maxUploadMB, ExpiresAt: expiresAt, Path: requested, Items: items, MediaOnly: mediaOnly,
 	})
 }
 
@@ -148,7 +148,7 @@ func resolveSharedFolderPath(folder shares.Folder, requested string) (shares.Ref
 
 // UploadSharedFolder stores new bytes in this shared folder's upload directory,
 // then publishes a reference to the new file or the top-level uploaded folder.
-func UploadSharedFolder(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, folder shares.Folder, stillAllowed func() bool, addReference func(path, kind string) error) {
+func UploadSharedFolder(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, folder shares.Folder, maxUploadMB int64, stillAllowed func() bool, addReference func(path, kind string) error) {
 	query := r.URL.Query()
 	relative, valid := relativePath(query.Get("path"), false)
 	if _, err := hex.DecodeString(folder.ID); !valid || len(folder.ID) != 32 || err != nil || query.Has("replace") {
@@ -168,6 +168,7 @@ func UploadSharedFolder(w http.ResponseWriter, r *http.Request, workspace *stora
 		kind:           "folder",
 		parentToCreate: path.Dir(savedPath),
 		shared:         true,
+		maxUploadMB:    maxUploadMB,
 		afterPublish:   func() error { return addReference(path.Join(base, rootName), kind) },
 	}
 	if stageUpload(w, r, workspace, target, stillAllowed) {

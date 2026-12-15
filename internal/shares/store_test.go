@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -34,6 +35,12 @@ func TestOneTimeClaimSurvivesRestart(t *testing.T) {
 	store, err = Open(directory)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(directory, "share-link-key.json")); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("unexpected share link key permissions: %v", err)
+	}
+	if copied, recovered, err := store.CopyLink("alex-id", share.ID); err != nil || recovered != token || copied.Uses != 0 {
+		t.Fatalf("copy did not recover the same unredeemed link: %+v, %v", copied, err)
 	}
 	const attempts = 8
 	type outcome struct {
@@ -100,6 +107,50 @@ func TestOneTimeClaimSurvivesRestart(t *testing.T) {
 	}
 	if _, err := store.Session(share.ID, secret); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("revocation did not invalidate the guest session: %v", err)
+	}
+}
+
+func TestCopyLegacyRandomLinkKeepsOriginalAndUseLimit(t *testing.T) {
+	directory := t.TempDir()
+	store, err := Open(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	share, _, err := store.Create("alex", "alex-id", "Photos", "folder", "read", LinkOptions{MaxUses: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := randomHex(secretBytes)
+	entry := store.records[share.ID]
+	entry.LinkDigest = digest(original)
+	if err := store.save(map[string]record{share.ID: entry}); err != nil {
+		t.Fatal(err)
+	}
+	store, err = Open(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.CopyLink("other-id", share.ID); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("another account copied the link: %v", err)
+	}
+	copied, token, err := store.CopyLink("alex-id", share.ID)
+	if err != nil || token == "" || token == original || copied.Uses != 0 {
+		t.Fatalf("unexpected recovered legacy link: %+v, %v", copied, err)
+	}
+	for index, link := range []string{original, token} {
+		claimed, _, _, err := store.Claim(link, nil)
+		if err != nil || claimed.ID != share.ID || claimed.Uses != int64(index+1) {
+			t.Fatalf("the two URLs do not share a use limit: %+v, %v", claimed, err)
+		}
+	}
+	if _, _, _, err := store.Claim(token, nil); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("the copied URL bypassed the use limit: %v", err)
+	}
+	if err := store.Revoke("alex-id", share.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.CopyLink("alex-id", share.ID); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("revoked share URL was still recoverable: %v", err)
 	}
 }
 
@@ -279,7 +330,9 @@ func TestUpdateLinkKeepsURLAndSessions(t *testing.T) {
 	now = now.Add(time.Minute)
 	short := 5 * time.Minute
 	limit := int64(2)
-	edit := LinkUpdate{MaxUses: &limit, Lifetime: &short}
+	allowUpload := true
+	uploadLimit := int64(20)
+	edit := LinkUpdate{MaxUses: &limit, Lifetime: &short, AllowUpload: &allowUpload, MaxUploadMB: &uploadLimit}
 	if _, _, err := store.Update("other-id", link.ID, edit); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("different account updated the link: %v", err)
 	}
@@ -305,7 +358,8 @@ func TestUpdateLinkKeepsURLAndSessions(t *testing.T) {
 	if _, _, _, err := store.Claim(token, nil); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("the reduced limit accepted another claim after restart: %v", err)
 	}
-	if session, err := store.Session(link.ID, first); err != nil || !session.SessionExpiresAt.Equal(now.Add(short)) {
+	if session, err := store.Session(link.ID, first); err != nil || !session.SessionExpiresAt.Equal(now.Add(short)) ||
+		session.Mode != "write" || session.MaxUploadMB != uploadLimit {
 		t.Fatalf("editing the link changed the already-issued session unexpectedly: %+v, %v", session, err)
 	}
 	limit = 0

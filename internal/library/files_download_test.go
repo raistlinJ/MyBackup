@@ -106,14 +106,54 @@ func TestDownloadFileSelectionScope(t *testing.T) {
 	}
 }
 
+func TestDownloadMediaSelectionAcrossFolders(t *testing.T) {
+	workspace, mux := testLibrary(t)
+	for _, dir := range []string{"files/Photos/January", "files/Photos/February"} {
+		if err := workspace.Root.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := "Photos/January/photo.heic"
+	second := "Photos/February/photo.heic"
+	for name, contents := range map[string]string{
+		first: "first original", second: "second original", "Photos/January/unselected.jpg": "unselected",
+	} {
+		if err := workspace.Root.WriteFile("files/"+name, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	original := requestSelectionDownload(t, mux, "/api/download", url.Values{}, []string{first})
+	_, parameters, err := mime.ParseMediaType(original.Header().Get("Content-Disposition"))
+	if err != nil || original.Code != http.StatusOK || original.Body.String() != "first original" ||
+		parameters["filename"] != "photo.heic" {
+		t.Fatalf("unexpected original download: %d %v %q", original.Code, original.Header(), original.Body)
+	}
+
+	archive := requestSelectionDownload(t, mux, "/api/download", url.Values{}, []string{second, first})
+	assertShareArchive(t, archive, "Selected files.zip", map[string]string{
+		first: "first original", second: "second original",
+	})
+
+	invalid := requestSelectionDownload(t, mux, "/api/download", url.Values{}, []string{first, "../trash/photo.heic"})
+	if invalid.Code != http.StatusBadRequest || invalid.Header().Get("Content-Disposition") != "" {
+		t.Fatalf("invalid selection started a download: %d %v", invalid.Code, invalid.Header())
+	}
+}
+
 func requestFileDownload(t *testing.T, mux http.Handler, folder string, paths []string) *httptest.ResponseRecorder {
+	t.Helper()
+	return requestSelectionDownload(t, mux, "/api/files/download", url.Values{"path": {folder}}, paths)
+}
+
+func requestSelectionDownload(t *testing.T, mux http.Handler, endpoint string, fields url.Values, paths []string) *httptest.ResponseRecorder {
 	t.Helper()
 	selected, err := json.Marshal(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := url.Values{"path": {folder}, "paths": {string(selected)}}.Encode()
-	request := httptest.NewRequest(http.MethodPost, "/api/files/download", strings.NewReader(body))
+	fields.Set("paths", string(selected))
+	request := httptest.NewRequest(http.MethodPost, endpoint, strings.NewReader(fields.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, request)

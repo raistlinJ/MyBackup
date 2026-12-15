@@ -586,9 +586,9 @@ function fileItem(item) {
   return `<button type="button" class="item" data-action="preview" data-value="${escape(item.path)}">${icon(item.kind)}${escape(item.name)}</button>`;
 }
 
-function shareCheckbox(item, purpose = ' for sharing') {
-  return `<label class="share-select" title="Select ${escape(item.name)}${purpose}">
-    <input type="checkbox" data-share-select value="${escape(item.path)}" aria-label="Select ${escape(item.path)}${purpose}"${shareSelection.has(item.path) ? ' checked' : ''}>
+function shareCheckbox(item) {
+  return `<label class="share-select" title="Select ${escape(item.name)}">
+    <input type="checkbox" data-share-select value="${escape(item.path)}" aria-label="Select ${escape(item.path)}"${shareSelection.has(item.path) ? ' checked' : ''}>
   </label>`;
 }
 
@@ -596,12 +596,13 @@ function shareSelectionToolbar() {
   const files = route.name === 'files';
   const status = files ? ' role="status"' : '';
   const disabled = shareSelection.size === 0;
-  const fileActions = files ? `
-    ${button('Download', 'download-selected-files', {appearance: 'secondary small', glyph: 'download', disabled: true})}
-    ${button('Move to Trash', 'trash-selected-files', {appearance: 'danger-text small', glyph: 'trash', disabled: true})}` : '';
+  const download = button('Download', files ? 'download-selected-files' : 'download-selected-media', {
+    appearance: 'secondary small', glyph: 'download', disabled: files || disabled,
+  });
+  const trash = files ? button('Move to Trash', 'trash-selected-files', {appearance: 'danger-text small', glyph: 'trash', disabled: true}) : '';
   return `<div id="share-selection-bar" class="row spread share-selection-bar${files ? ' files-selection-bar' : ''}"${shareSelection.size ? '' : ' hidden'}>
     <strong data-share-selection-count${status}>${plural(shareSelection.size, 'item')} selected</strong>
-    <div class="row selection-actions" id="selection-actions">${fileActions}${button('Share selected', 'share-selected', {appearance: 'primary small', glyph: 'link', disabled})}${button('Clear', 'clear-share-selection', {appearance: 'plain small', disabled})}</div>
+    <div class="row selection-actions" id="selection-actions">${download}${trash}${button('Share selected', 'share-selected', {appearance: 'primary small', glyph: 'link', disabled})}${button('Clear', 'clear-share-selection', {appearance: 'plain small', disabled})}</div>
   </div>`;
 }
 
@@ -620,7 +621,7 @@ function updateMobileSelectionCount() {
 
 function updateShareSelectionBar(change) {
   updateMobileSelectionCount();
-  for (const action of el('#selection-actions')?.querySelectorAll('[data-action="clear-share-selection"], [data-action="share-selected"]') || []) {
+  for (const action of el('#selection-actions')?.querySelectorAll('[data-action="clear-share-selection"], [data-action="share-selected"], [data-action="download-selected-media"]') || []) {
     action.disabled = shareSelection.size === 0;
   }
   const clear = main.querySelector('.toolbar [data-action="clear-share-selection"]');
@@ -864,7 +865,7 @@ function fileRow(item) {
   const name = escape(item.name);
   const folder = item.kind === 'folder';
   return `<tr role="row" data-swipe-item data-file-path="${path}">
-    <td role="cell" data-swipe-content><div class="file-select-name">${shareCheckbox(item, '')}${fileItem(item)}</div></td>
+    <td role="cell" data-swipe-content><div class="file-select-name">${shareCheckbox(item)}${fileItem(item)}</div></td>
     <td role="cell" class="optional-cell file-modified nowrap" data-swipe-content>${escape(date(item.modified))}</td>
     <td role="cell" class="secondary-cell file-size nowrap" data-swipe-content>${folder ? '—' : size(item.size)}</td>
     <td role="cell" class="actions"><div class="row file-row-actions" data-swipe-content>
@@ -974,26 +975,29 @@ async function downloadFileSelection() {
   updateFileSelection();
   try {
     const paths = await selectedFileActionPaths(scope);
-    if (scope.signal.aborted || !paths.length) return;
-
-    const form = document.createElement('form');
-    form.hidden = true;
-    form.method = 'post';
-    form.action = '/api/files/download';
-    for (const [name, value] of Object.entries({path: scope.path, paths: JSON.stringify(paths)})) {
-      const field = document.createElement('input');
-      field.type = 'hidden';
-      field.name = name;
-      field.value = value;
-      form.append(field);
-    }
-    document.body.append(form);
-    form.submit();
-    form.remove();
+    if (!scope.signal.aborted) submitSelectionDownload('/api/files/download', paths, {path: scope.path});
   } finally {
     scope.downloading = false;
     if (!scope.signal.aborted) updateFileSelection();
   }
+}
+
+function submitSelectionDownload(url, paths, fields = {}) {
+  if (!paths.length) return;
+  const form = document.createElement('form');
+  form.hidden = true;
+  form.method = 'post';
+  form.action = url;
+  for (const [name, value] of Object.entries({...fields, paths: JSON.stringify(paths)})) {
+    const field = document.createElement('input');
+    field.type = 'hidden';
+    field.name = name;
+    field.value = value;
+    form.append(field);
+  }
+  document.body.append(form);
+  form.submit();
+  form.remove();
 }
 
 async function confirmTrashFiles(path) {
@@ -1520,21 +1524,41 @@ function shareLinkFields(share) {
     </select></label>`;
 }
 
-function shareLinkSettings(fields) {
+function shareUploadFields(share) {
+  const allowed = share?.mode === 'write';
+  const limit = share?.maxUploadMB ?? 0;
+  return `<label class="choose-label"><input type="checkbox" name="allowUpload"${allowed ? ' checked' : ''}>Allow upload to share</label>
+    <div class="stack" data-share-upload-settings${allowed ? '' : ' hidden'}>
+      <label>Guest upload size<select name="uploadLimitMode"${allowed ? '' : ' disabled'}>
+        <option value="unlimited">No limit</option><option value="limited"${limit ? ' selected' : ''}>Limit per file</option>
+      </select></label>
+      <label${limit ? '' : ' hidden'}>Maximum MB per file<input name="maxUploadMB" type="number"
+        min="1" max="9223372036854" step="1" value="${limit || ''}" required${allowed && limit ? '' : ' disabled'}></label>
+    </div>`;
+}
+
+function shareLinkSettings(fields, allowsFolderUploads) {
   const lifetime = fields.get('expiresInHours');
   const settings = {maxUses: fields.get('useMode') === 'public' ? 0 : Number(fields.get('maxUses'))};
+  if (allowsFolderUploads) {
+    settings.allowUpload = fields.has('allowUpload');
+    if (settings.allowUpload) {
+      settings.maxUploadMB = fields.get('uploadLimitMode') === 'limited' ? Number(fields.get('maxUploadMB')) : 0;
+    }
+  }
   if (lifetime === 'never') settings.neverExpires = true;
   else if (lifetime !== 'keep') settings.expiresInHours = Number(lifetime);
   return settings;
 }
 
-function createShareForm(path, folder) {
+function createShareForm(path, folder, sourceLink) {
   const target = folder ? `data-folder-id="${escape(folder.id)}"` : `data-path="${escape(path)}"`;
-  const permission = folder ? 'uploads to this shared folder' : 'uploads and file replacement';
+  const isFolder = folder || path === '' || (sourceLink?.kind ?? entries.get(path)?.kind) === 'folder';
   showDialog('Create share link', `<form id="share-form" class="stack" data-link-settings ${target}>
     <p class="subtle break">Share <strong>${escape(folder?.name ?? (path || 'All files'))}</strong>. Each use grants access for up to one hour.</p>
-    <label>Access<select name="mode"><option value="read">Read-only</option><option value="write">Read &amp; write</option></select></label>
-    <p class="quiet">Read-only allows downloads. Read &amp; write also allows ${permission}.</p>
+    ${isFolder ? shareUploadFields(sourceLink) : `<label>Access<select name="mode">
+      <option value="read">Read-only</option><option value="write"${sourceLink?.mode === 'write' ? ' selected' : ''}>Allow replacement</option>
+    </select></label>`}
     ${shareLinkFields()}
     <p class="form-error" role="alert" hidden></p>
     <div class="row end">${button('Cancel', 'close', {appearance: 'plain'})}<button type="submit" class="button primary">Create link</button></div>
@@ -1545,8 +1569,8 @@ async function createShare(fields, form) {
   const {folderId, path} = form.dataset;
   const record = await api('/api/shares', {method: 'POST', body: {
     ...(folderId ? {folderId} : {path}),
-    mode: fields.get('mode'),
-    ...shareLinkSettings(fields),
+    ...(fields.has('mode') ? {mode: fields.get('mode')} : {}),
+    ...shareLinkSettings(fields, !!form.elements.allowUpload),
   }});
   if (!form.isConnected || !dialog.open) return;
   if (route.name === 'shares') await navigate();
@@ -1573,6 +1597,7 @@ function editShareLink(id) {
     <div><strong class="break">${escape(shareLabel(share))}</strong>
       <p class="subtle">Created ${escape(created)}</p>
       <p class="subtle">${escape(expiry)} · ${escape(plural(share.uses, 'use'))} so far</p></div>
+    ${share.kind === 'file' ? '' : shareUploadFields(share)}
     ${shareLinkFields(share)}
     <p class="quiet">A new duration starts when you save. Previous uses count toward the new limit.</p>
     ${share.needsNewURL ? '<p class="quiet">If you allow more uses, MyBackup will give you a replacement URL for this older link.</p>' : ''}
@@ -1583,7 +1608,11 @@ function editShareLink(id) {
 
 async function saveShareLink(fields, form) {
   const id = form.dataset.shareId;
-  const body = shareLinkSettings(fields);
+  const share = shares.get(id);
+  if (!share) return;
+  const body = shareLinkSettings(fields, !!form.elements.allowUpload);
+  if (body.allowUpload === (share.mode === 'write')) delete body.allowUpload;
+  if (body.maxUploadMB === (share.maxUploadMB ?? 0)) delete body.maxUploadMB;
   if (body.maxUses === Number(form.dataset.maxUses)) delete body.maxUses;
   if (!Object.keys(body).length) {
     dialog.close();
@@ -1613,6 +1642,12 @@ async function copyShare() {
     input.setSelectionRange(0, input.value.length);
     status.textContent = 'Link selected. Use your browser’s copy command.';
   }
+}
+
+function shareAccessLabel(share) {
+  if (share.mode !== 'write') return 'Read-only';
+  if (share.kind === 'file') return 'Replacement allowed';
+  return share.maxUploadMB ? `Uploads allowed · ${share.maxUploadMB.toLocaleString()} MB per file` : 'Uploads allowed';
 }
 
 function shareStatus(share) {
@@ -1670,7 +1705,12 @@ function sharedFolderCard(folder) {
       <div class="row">${link}${files}${directory}${remove}</div></div>
     ${items.length ? `<details><summary>View items</summary><ul>${items.map((item) => {
       const path = item.kind === 'folder' ? item.path : item.path.split('/').slice(0, -1).join('/');
-      return `<li><a href="${escape(withQuery('#files', {path}))}">${escape(item.alias)}</a><span class="path-label">${escape(item.path)}</span></li>`;
+      const value = escape(JSON.stringify([id, item.path]));
+      return `<li class="row spread">
+        <div><a href="${escape(withQuery('#files', {path}))}">${escape(item.alias)}</a><span class="path-label">${escape(item.path)}</span></div>
+        <button type="button" class="button plain small danger-text" data-action="remove-shared-item" data-value="${value}"
+          aria-label="Remove ${escape(item.alias)} from share">Remove</button>
+      </li>`;
     }).join('')}</ul></details>` : ''}
     </div>
     ${rowSwipeActions('Create link', 'share-folder-link', id, 'link', 'Remove')}
@@ -1711,7 +1751,7 @@ function shareLinkTable(records) {
     <tbody role="rowgroup">${records.map((share) => {
       const status = shareStatus(share);
       const finished = status === 'Expired' || status === 'Session ended' || (share.maxUses > 0 && share.uses >= share.maxUses);
-      return `<tr role="row" data-swipe-item data-share-id="${escape(share.id)}"><td role="cell" data-swipe-content><strong class="break">${escape(shareLabel(share))}</strong><span class="path-label">${share.mode === 'write' ? 'Read &amp; write' : 'Read-only'}</span></td>
+      return `<tr role="row" data-swipe-item data-share-id="${escape(share.id)}"><td role="cell" data-swipe-content><strong class="break">${escape(shareLabel(share))}</strong><span class="path-label">${escape(shareAccessLabel(share))}</span></td>
         ${recordField('Status', `<span class="pill${finished ? ' disabled' : ''}">${status}</span>`)}
         ${recordField('Created', escape(shareDateFormat.format(new Date(share.createdAt))), 'optional-cell nowrap')}
         ${recordField('Link expires', share.neverExpires ? 'Never expires' : escape(shareDateFormat.format(new Date(share.expiresAt))), 'optional-cell nowrap')}
@@ -1749,6 +1789,28 @@ async function removeSharedFolder(id) {
   next?.focus();
 }
 
+function confirmRemoveSharedItem(value) {
+  const [id, path] = JSON.parse(value);
+  const item = sharedFolders.get(id)?.items.find((reference) => reference.path === path);
+  if (item) confirm('Remove from share',
+    `Remove <strong>${escape(item.alias)}</strong> from this shared folder? The original stays in your vault.`,
+    'remove-shared-item', value, true);
+}
+
+async function removeSharedItem(value) {
+  const [id, path] = JSON.parse(value);
+  const {signal} = viewRequest;
+  await api(`/api/shared-folders/${encodeURIComponent(id)}/items`, {method: 'DELETE', body: {path}, signal});
+  if (signal.aborted) return;
+  dialog.close();
+  showToast('Item removed from share.');
+  await navigate();
+  const card = el(`.shared-folder[data-shared-folder-id="${CSS.escape(id)}"]`);
+  const details = card?.querySelector('details');
+  if (details) details.open = true;
+  (details?.querySelector('summary') || card?.querySelector('[data-action="share-folder-link"]'))?.focus();
+}
+
 async function restoreSharedFolder(id) {
   const control = el(`#removed-shared-folders [data-action="restore-shared-folder"][data-value="${CSS.escape(id)}"]`);
   if (!control || control.disabled) return;
@@ -1778,8 +1840,7 @@ function shareFolderLink(id) {
 function newLinkFromShare(id) {
   const share = shares.get(id);
   if (!share) return;
-  createShareForm(share.path, sharedFolders.get(share.folderId));
-  el('#share-form').elements.mode.value = share.mode;
+  createShareForm(share.path, sharedFolders.get(share.folderId), share);
 }
 
 function uploadToSharedFolder(id, mode) {
@@ -2487,6 +2548,7 @@ const actions = {
   'start-selection': () => setMobileSelection(true),
   'cancel-selection': () => setMobileSelection(false),
   'download-selected-files': downloadFileSelection,
+  'download-selected-media': () => submitSelectionDownload('/api/download', [...shareSelection]),
   'trash-file': confirmTrashFiles,
   'trash-selected-files': confirmTrashFiles,
   'clear-share-selection': clearShareSelection,
@@ -2500,6 +2562,7 @@ const actions = {
   'copy-share': copyShare,
   'revoke-share': confirmRevokeShare,
   'remove-shared-folder': confirmRemoveSharedFolder,
+  'remove-shared-item': confirmRemoveSharedItem,
   'restore-shared-folder': restoreSharedFolder,
   close: () => dialog.close(),
   'select-extras': selectExtras,
@@ -2530,6 +2593,7 @@ const confirmations = {
   'files-trash': moveFilesToTrash,
   'revoke-share': revokeShare,
   'remove-shared-folder': removeSharedFolder,
+  'remove-shared-item': removeSharedItem,
   restore: (id) => modifyTrash(id, 'restore'),
   purge: (id) => modifyTrash(id, 'purge'),
   'restore-selected-trash': (_, form) => modifyTrashSelection(form, 'restore'),
@@ -2624,6 +2688,13 @@ document.addEventListener('change', (event) => {
     const maximum = input.form.elements.maxUses;
     maximum.disabled = input.value === 'public';
     maximum.closest('label').hidden = maximum.disabled;
+  }
+  if (input.matches('[data-link-settings] :is([name="allowUpload"], [name="uploadLimitMode"])')) {
+    const {allowUpload, uploadLimitMode, maxUploadMB} = input.form.elements;
+    input.form.querySelector('[data-share-upload-settings]').hidden = !allowUpload.checked;
+    uploadLimitMode.disabled = !allowUpload.checked;
+    maxUploadMB.disabled = !allowUpload.checked || uploadLimitMode.value !== 'limited';
+    maxUploadMB.closest('label').hidden = uploadLimitMode.value !== 'limited';
   }
   if (input.matches('#file-sort, #trash-sort') && !mobileLayout.matches) {
     const [field, order] = input.value.split(':');

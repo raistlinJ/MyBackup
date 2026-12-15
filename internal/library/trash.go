@@ -56,7 +56,7 @@ func (h *handler) trashFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	folder, valid := relativePath(request.Path, true)
-	if !valid || !validFolderSelection(folder, request.Paths) {
+	if !valid || !validSelectionPaths(folder, request.Paths) {
 		errorJSON(w, http.StatusBadRequest, "Select files or folders from the current folder.")
 		return
 	}

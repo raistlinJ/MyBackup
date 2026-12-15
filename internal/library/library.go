@@ -69,7 +69,12 @@ func RegisterWithIndexes(mux *http.ServeMux, workspace func(*http.Request) *stor
 	h.moveAccess = moveAccess
 	mux.HandleFunc("GET /api/files", h.files)
 	mux.HandleFunc("GET /api/files/selection", h.fileSelection)
-	mux.HandleFunc("POST /api/files/download", h.downloadFiles)
+	mux.HandleFunc("POST /api/files/download", func(w http.ResponseWriter, r *http.Request) {
+		h.downloadSelection(w, r, true)
+	})
+	mux.HandleFunc("POST /api/download", func(w http.ResponseWriter, r *http.Request) {
+		h.downloadSelection(w, r, false)
+	})
 	mux.HandleFunc("POST /api/files/trash", h.trashFiles)
 	mux.HandleFunc("GET /api/media", h.media)
 	mux.HandleFunc("GET /api/media/timeline", h.mediaTimeline)

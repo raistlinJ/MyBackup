@@ -4,6 +4,7 @@ package shares
 
 import (
 	"cmp"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,17 +30,22 @@ const (
 	idBytes         = 16
 	secretBytes     = 32
 	sessionLifetime = time.Hour
+	BytesPerMB      = 1_000_000
+	MaxUploadMB     = math.MaxInt64 / BytesPerMB
 	MaxLinkUses     = 1<<53 - 1 // Largest integer both JSON clients can represent exactly.
 )
 
 type LinkOptions struct {
-	Lifetime time.Duration // Zero leaves the link open until revoked or used up.
-	MaxUses  int64         // Zero allows unlimited claims.
+	Lifetime    time.Duration // Zero leaves the link open until revoked or used up.
+	MaxUses     int64         // Zero allows unlimited claims.
+	MaxUploadMB int64         // Zero allows files of any size.
 }
 
 type LinkUpdate struct {
-	Lifetime *time.Duration
-	MaxUses  *int64
+	Lifetime    *time.Duration
+	MaxUses     *int64
+	AllowUpload *bool
+	MaxUploadMB *int64
 }
 
 type Share struct {
@@ -49,11 +56,13 @@ type Share struct {
 	Kind             string     `json:"kind"`
 	FolderID         string     `json:"folderId,omitempty"`
 	Mode             string     `json:"mode"`
+	MaxUploadMB      int64      `json:"maxUploadMB,omitempty"`
 	CreatedAt        time.Time  `json:"createdAt"`
 	ExpiresAt        time.Time  `json:"expiresAt"`
 	NeverExpires     bool       `json:"neverExpires,omitempty"`
 	MaxUses          *int64     `json:"maxUses,omitempty"`
 	Uses             int64      `json:"uses"`
+	CanCopyURL       bool       `json:"canCopyURL,omitempty"`
 	NeedsNewURL      bool       `json:"needsNewURL,omitempty"`
 	ClaimedAt        *time.Time `json:"claimedAt,omitempty"`
 	SessionExpiresAt time.Time  `json:"-"`
@@ -74,6 +83,7 @@ func (r record) snapshot() Share {
 	share := r.Share
 	share.Username = r.OwnerUsername
 	share.UserID = r.OwnerID
+	share.CanCopyURL = r.LinkDigest != ""
 	share.NeedsNewURL = r.LinkDigest == ""
 	share.NeverExpires = share.ExpiresAt.IsZero()
 	if share.NeverExpires {
@@ -101,6 +111,7 @@ type Store struct {
 	mu         sync.Mutex
 	path       string
 	folderPath string
+	linkKey    []byte
 	now        func() time.Time
 	records    map[string]record
 	links      map[string]string
@@ -142,8 +153,30 @@ func Open(dataDir string) (*Store, error) {
 			records[entry.ID] = entry
 		}
 	}
+	store.linkKey, err = loadLinkKey(filepath.Join(dataDir, "share-link-key.json"))
+	if err != nil {
+		return nil, fmt.Errorf("load share link key: %w", err)
+	}
 	store.install(records)
 	return store, nil
+}
+
+func loadLinkKey(name string) ([]byte, error) {
+	data, err := os.ReadFile(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		key := make([]byte, secretBytes)
+		rand.Read(key)
+		_, err := writeRegistry(name, ".share-link-key-*", key)
+		return key, err
+	}
+	if err != nil {
+		return nil, err
+	}
+	var key []byte
+	if err := json.Unmarshal(data, &key); err != nil || len(key) != secretBytes {
+		return nil, errors.New("invalid share link key")
+	}
+	return key, nil
 }
 
 func (s *Store) Create(username, userID, path, kind, mode string, options LinkOptions) (Share, string, error) {
@@ -161,11 +194,12 @@ func (s *Store) CreateFolderLink(username, userID, folderID, mode string, option
 }
 
 func (s *Store) create(username, userID, path, kind, folderID, mode string, options LinkOptions) (Share, string, error) {
-	if username == "" || userID == "" || !validMode(mode) || options.Lifetime < 0 || options.MaxUses < 0 || options.MaxUses > MaxLinkUses {
+	if username == "" || userID == "" || !validMode(mode) || options.Lifetime < 0 || options.MaxUses < 0 || options.MaxUses > MaxLinkUses ||
+		!validUploadLimit(kind, options.MaxUploadMB) {
 		return Share{}, "", ErrInvalid
 	}
 	id := randomHex(idBytes)
-	token := randomHex(secretBytes)
+	token := s.linkToken(id)
 	linkDigest := digest(token)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -182,7 +216,7 @@ func (s *Store) create(username, userID, path, kind, folderID, mode string, opti
 		expires = now.Add(options.Lifetime)
 	}
 	entry := record{
-		Share:            Share{ID: id, Path: path, Kind: kind, FolderID: folderID, Mode: mode, CreatedAt: now, ExpiresAt: expires, MaxUses: &options.MaxUses},
+		Share:            Share{ID: id, Path: path, Kind: kind, FolderID: folderID, Mode: mode, MaxUploadMB: options.MaxUploadMB, CreatedAt: now, ExpiresAt: expires, MaxUses: &options.MaxUses},
 		OwnerUsername:    username,
 		OwnerID:          userID,
 		FolderGeneration: folder.LinkGeneration,
@@ -215,6 +249,21 @@ func (s *Store) List(userID string) []Share {
 	return shares
 }
 
+// CopyLink returns the share token for its owner without redeeming a use.
+func (s *Store) CopyLink(userID, id string) (Share, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, exists := s.records[id]
+	if !exists || entry.OwnerID != userID || !entry.active(s.now()) || !s.folderAvailable(entry) {
+		return Share{}, "", ErrUnavailable
+	}
+	token := s.linkToken(id)
+	if s.links[digest(token)] != id {
+		return Share{}, "", ErrUnavailable
+	}
+	return entry.snapshot(), token, nil
+}
+
 // Update keeps the same link and its redemption history. Older exhausted links
 // whose digest was discarded need a replacement token before accepting new claims.
 func (s *Store) Update(userID, id string, update LinkUpdate) (Share, string, error) {
@@ -225,8 +274,23 @@ func (s *Store) Update(userID, id string, update LinkUpdate) (Share, string, err
 	if !exists || entry.OwnerID != userID || !entry.active(now) || !s.folderAvailable(entry) {
 		return Share{}, "", ErrUnavailable
 	}
-	if update.Lifetime == nil && update.MaxUses == nil {
+	if update.Lifetime == nil && update.MaxUses == nil && update.AllowUpload == nil && update.MaxUploadMB == nil {
 		return Share{}, "", ErrInvalid
+	}
+	if update.AllowUpload != nil {
+		if entry.Kind == "file" {
+			return Share{}, "", ErrInvalid
+		}
+		entry.Mode = "read"
+		if *update.AllowUpload {
+			entry.Mode = "write"
+		}
+	}
+	if update.MaxUploadMB != nil {
+		if !validUploadLimit(entry.Kind, *update.MaxUploadMB) {
+			return Share{}, "", ErrInvalid
+		}
+		entry.MaxUploadMB = *update.MaxUploadMB
 	}
 	if update.MaxUses != nil {
 		limit := *update.MaxUses
@@ -252,7 +316,7 @@ func (s *Store) Update(userID, id string, update LinkUpdate) (Share, string, err
 	}
 	var token string
 	if entry.LinkDigest == "" && entry.acceptsClaims() {
-		token = randomHex(secretBytes)
+		token = s.linkToken(id)
 		entry.LinkDigest = digest(token)
 		if s.links[entry.LinkDigest] != "" {
 			return Share{}, "", errors.New("could not generate a unique share")
@@ -366,8 +430,23 @@ func (s *Store) install(records map[string]record) {
 			links[entry.LinkDigest] = id
 		}
 	}
+	for id, entry := range records {
+		if entry.LinkDigest != "" {
+			// Older random URLs stay valid alongside the owner's recoverable URL.
+			linkDigest := digest(s.linkToken(id))
+			if _, exists := links[linkDigest]; !exists {
+				links[linkDigest] = id
+			}
+		}
+	}
 	s.records = records
 	s.links = links
+}
+
+func (s *Store) linkToken(id string) string {
+	mac := hmac.New(sha256.New, s.linkKey)
+	mac.Write([]byte(id))
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 func (s *Store) save(records map[string]record) error {
@@ -430,7 +509,14 @@ func (r *record) migrateLegacy() bool {
 	return true
 }
 
+func validUploadLimit(kind string, limit int64) bool {
+	return limit == 0 || (kind != "file" && limit > 0 && limit <= MaxUploadMB)
+}
+
 func validRecord(entry record) bool {
+	if !validUploadLimit(entry.Kind, entry.MaxUploadMB) {
+		return false
+	}
 	if !validHex(entry.ID, idBytes) || entry.OwnerUsername == "" || entry.OwnerID == "" || !validMode(entry.Mode) || entry.CreatedAt.IsZero() || !entry.active(entry.CreatedAt) {
 		return false
 	}

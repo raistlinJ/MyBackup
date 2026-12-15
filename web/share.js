@@ -101,7 +101,7 @@ function breadcrumbs(name, path) {
   return `<nav class="breadcrumbs" aria-label="Folder">${crumbs.join('<span aria-hidden="true">/</span>')}</nav>`;
 }
 
-function fileRow(item, writable, selectable) {
+function fileRow(item, canReplace, selectable) {
   const folder = item.kind === 'folder';
   const checkbox = selectable ? `<label class="share-select"><input type="checkbox" data-select-shared-path
     value="${escape(item.path).replaceAll('\r', '&#13;')}" aria-label="Select ${escape(item.name)}"${selectedPaths.has(item.path) ? ' checked' : ''}></label>` : '';
@@ -113,7 +113,7 @@ function fileRow(item, writable, selectable) {
     <td role="cell" class="guest-file-size secondary-cell nowrap">${folder ? '—' : size(item.size)}</td>
     <td role="cell" class="actions">${folder ? '' : `<div class="row">
       <a class="button secondary small" href="${escape(endpoint(item.path, true))}" aria-label="Download ${escape(item.name)}" download>Download</a>
-      ${writable ? `<button type="button" class="button plain small" data-replace-path="${escape(item.path)}" aria-label="Replace ${escape(item.name)}">Replace</button>` : ''}
+      ${canReplace ? `<button type="button" class="button plain small" data-replace-path="${escape(item.path)}" aria-label="Replace ${escape(item.name)}">Replace</button>` : ''}
     </div>`}</td>
   </tr>`;
 }
@@ -313,13 +313,14 @@ function listing(share) {
   const writable = share.mode === 'write';
   const collection = share.kind === 'collection';
   const selectable = collection || share.kind === 'folder';
+  const canUpload = writable && (share.kind === 'folder' || (collection && !share.path));
   const files = share.items || [];
   currentPath = share.path;
   currentView ||= share.mediaOnly ? 'media' : 'files';
   currentFiles = new Map(files.map((item) => [item.path, item]));
   content.innerHTML = `<header class="page-header">
       <div><h1 class="break" tabindex="-1">${escape(share.name)}</h1><p class="subtle">Access ends ${escape(date(share.expiresAt))}.</p></div>
-      <span class="pill">${writable ? 'Read &amp; write' : 'Read-only'}</span>
+      <span class="pill">${writable ? (selectable ? 'Uploads allowed' : 'Replacement allowed') : 'Read-only'}</span>
     </header>
     <nav class="share-tabs" aria-label="Share views">
       <a data-share-view="media" href="${escape(address(share.path, 'media'))}">Media</a>
@@ -327,6 +328,22 @@ function listing(share) {
     </nav>
     ${breadcrumbs(share.name, share.path)}
     <p class="share-feedback" id="upload-feedback" role="status" hidden></p>
+    ${canUpload ? `<details class="surface panel share-contributions" aria-label="Upload to share">
+      <summary>Upload to share</summary>
+      <div class="stack">
+        ${share.maxUploadMB ? `<p class="subtle">Maximum ${share.maxUploadMB.toLocaleString()} MB per file.</p>` : ''}
+        <form id="share-upload-files" class="share-upload" data-limit-mb="${share.maxUploadMB ?? 0}">
+          <label>Choose files<input name="files" type="file" multiple required></label>
+          <button type="submit" class="button primary">Upload files</button>
+          <p class="form-error" role="alert" hidden></p>
+        </form>
+        ${collection ? `<form id="share-upload-folder" class="share-upload" data-limit-mb="${share.maxUploadMB ?? 0}">
+          <label>Choose a folder<input name="files" type="file" webkitdirectory multiple required></label>
+          <button type="submit" class="button secondary">Upload folder</button>
+          <p class="form-error" role="alert" hidden></p>
+        </form>` : ''}
+      </div>
+    </details>` : ''}
     <section data-share-panel="media" aria-label="Shared media"${currentView === 'media' ? '' : ' hidden'}>${mediaGallery(files)}</section>
     <section data-share-panel="files" aria-label="Shared files"${currentView === 'files' ? '' : ' hidden'}>
     <div class="share-list">
@@ -334,29 +351,15 @@ function listing(share) {
         <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">${selectable ? `<div class="file-select-name"><label class="share-select" title="Select all in this folder">
           <input type="checkbox" id="select-shared-folder" aria-label="Select all in this folder"></label>Name</div>` : 'Name'}</th>
           <th scope="col" role="columnheader" class="secondary-cell">Size</th><th scope="col" role="columnheader" class="actions">Actions</th></tr></thead>
-        <tbody role="rowgroup">${files.map((item) => fileRow(item, writable && !collection, selectable)).join('')}</tbody>
+        <tbody role="rowgroup">${files.map((item) => fileRow(item, writable && !selectable, selectable)).join('')}</tbody>
       </table></div>` : '<div class="surface empty"><h2>This folder is empty</h2></div>'}
     </div>
-    ${writable && share.kind === 'folder' ? `<form id="upload-form" class="surface panel share-upload">
-      <label>File to upload<input name="file" type="file" required></label>
-      <button type="submit" class="button primary">Upload file</button>
-      <p class="form-error" role="alert" hidden></p>
-    </form>` : ''}
-    ${writable && collection && !share.path ? `<section class="surface panel stack" aria-label="Add to shared folder">
-      <div><h2>Add to shared folder</h2><p class="subtle">Files and folders are kept together in this folder’s directory under Shared uploads.</p></div>
-      <form id="collection-upload-files" class="share-upload">
-        <label>Choose files<input name="files" type="file" multiple required></label>
-        <button type="submit" class="button primary">Upload files</button>
-        <p class="form-error" role="alert" hidden></p>
-      </form>
-      <form id="collection-upload-folder" class="share-upload">
-        <label>Choose a folder<input name="files" type="file" webkitdirectory multiple required></label>
-        <button type="submit" class="button secondary">Upload folder</button>
-        <p class="form-error" role="alert" hidden></p>
-      </form>
-    </section>` : ''}
     ${selectable ? selectionBar() : ''}
-    </section>`;
+    </section>
+    ${selectable ? `<aside class="share-app-promo">
+      <span>Back up your photos and videos to your own SFTP server.</span>
+      <a href="https://apps.apple.com/app/id6845248187">Get MyBackup on the App Store</a>
+    </aside>` : ''}`;
   showShareView(currentView);
   updateShareSelection();
 }
@@ -389,7 +392,7 @@ async function load(focusHeading = false) {
   }
 }
 
-async function upload(form, target, replace) {
+async function replaceFile(form, target) {
   if (uploading) return;
   const file = form.elements.file.files[0];
   if (!file) return;
@@ -401,9 +404,8 @@ async function upload(form, target, replace) {
   send.textContent = 'Uploading…';
   cancelReplace.disabled = true;
   feedback(output, '');
-  const path = replace ? target : [currentPath, file.name].filter(Boolean).join('/');
   try {
-    await request(endpoint(path, true, replace), {
+    await request(endpoint(target, true, true), {
       method: 'PUT',
       headers: {'Content-Type': 'application/octet-stream'},
       body: file,
@@ -411,7 +413,7 @@ async function upload(form, target, replace) {
     if (replaceDialog.open) replaceDialog.close();
     await load();
     const status = document.querySelector('#upload-feedback');
-    if (status) feedback(status, replace ? 'File replaced.' : 'File uploaded.');
+    if (status) feedback(status, 'File replaced.');
   } catch (error) {
     feedback(output, error.message);
   } finally {
@@ -422,9 +424,9 @@ async function upload(form, target, replace) {
   }
 }
 
-async function uploadCollection(form) {
+async function uploadFiles(form) {
   if (uploading) return;
-  const directory = form.id === 'collection-upload-folder';
+  const directory = form.id === 'share-upload-folder';
   const files = Array.from(form.elements.files.files);
   if (!files.length) return;
   const output = form.querySelector('.form-error');
@@ -433,6 +435,8 @@ async function uploadCollection(form) {
     feedback(output, 'Your browser did not provide the folder structure. Use Upload files to add individual files.');
     return;
   }
+  const limitMB = Number(form.dataset.limitMb);
+  const destination = currentPath;
   const controls = content.querySelectorAll('.share-upload input, .share-upload button');
   const send = form.querySelector('button[type="submit"]');
   const status = content.querySelector('#upload-feedback');
@@ -444,9 +448,12 @@ async function uploadCollection(form) {
   send.setAttribute('aria-busy', 'true');
   try {
     for (const [index, file] of files.entries()) {
-      const path = directory ? file.webkitRelativePath : file.name;
+      const path = [destination, directory ? file.webkitRelativePath : file.name].filter(Boolean).join('/');
       feedback(status, `Uploading file ${index + 1} of ${files.length}…`);
       try {
+        if (limitMB > 0 && file.size > limitMB * 1_000_000) {
+          throw new Error(`Uploads through this link are limited to ${limitMB.toLocaleString()} MB per file.`);
+        }
         await request(endpoint(path, true), {
           method: 'PUT',
           headers: {'Content-Type': 'application/octet-stream'},
@@ -461,7 +468,11 @@ async function uploadCollection(form) {
     }
     if (uploaded) await load();
     feedback(content.querySelector('#upload-feedback'), `${uploaded} of ${files.length} files uploaded.`);
-    if (failed) feedback(document.getElementById(form.id)?.querySelector('.form-error'), firstError);
+    const errorOutput = document.getElementById(form.id)?.querySelector('.form-error');
+    if (failed && errorOutput) {
+      errorOutput.closest('details').open = true;
+      feedback(errorOutput, firstError);
+    }
   } finally {
     uploading = false;
     send.removeAttribute('aria-busy');
@@ -506,12 +517,9 @@ content.addEventListener('submit', (event) => {
       return;
     }
     form.elements.paths.value = JSON.stringify([...selectedPaths]);
-  } else if (form.id === 'upload-form') {
+  } else if (form.id === 'share-upload-files' || form.id === 'share-upload-folder') {
     event.preventDefault();
-    upload(form, '', false);
-  } else if (form.id === 'collection-upload-files' || form.id === 'collection-upload-folder') {
-    event.preventDefault();
-    uploadCollection(form);
+    uploadFiles(form);
   }
 });
 
@@ -602,7 +610,7 @@ mediaDialog.addEventListener('close', () => {
 
 replaceForm.addEventListener('submit', (event) => {
   event.preventDefault();
-  upload(replaceForm, replacementPath, true);
+  replaceFile(replaceForm, replacementPath);
 });
 
 cancelReplace.addEventListener('click', () => replaceDialog.close());

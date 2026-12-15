@@ -95,7 +95,6 @@ func sharedArchiveTargets(ctx context.Context, vault *storage.Root, share shares
 	paths = slices.Compact(slices.Sorted(slices.Values(paths)))
 	scopes := make(map[string]archiveScope)
 	var targets []archiveTarget
-	directories := make(map[string]bool)
 	for _, name := range paths {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -136,8 +135,15 @@ func sharedArchiveTargets(ctx context.Context, vault *storage.Root, share shares
 			}
 		}
 		targets = append(targets, archiveTarget{scope: scope, relative: relative, name: name, info: info})
-		if info.IsDir() {
-			directories[name] = true
+	}
+	return withoutCoveredArchiveTargets(targets), nil
+}
+
+func withoutCoveredArchiveTargets(targets []archiveTarget) []archiveTarget {
+	directories := make(map[string]bool)
+	for _, target := range targets {
+		if target.info.IsDir() {
+			directories[target.name] = true
 		}
 	}
 	return slices.DeleteFunc(targets, func(target archiveTarget) bool {
@@ -147,7 +153,7 @@ func sharedArchiveTargets(ctx context.Context, vault *storage.Root, share shares
 			}
 		}
 		return false
-	}), nil
+	})
 }
 
 func writeArchiveTarget(ctx context.Context, vault *storage.Root, archive *zip.Writer, target archiveTarget, buffer []byte) error {

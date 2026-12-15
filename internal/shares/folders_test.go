@@ -281,10 +281,10 @@ func TestSharedFolderPermanentRemovalRevokesLinks(t *testing.T) {
 	directSecret := claim(directToken)
 
 	upload := []Reference{{Path: "Shared uploads/2026-12/guest.jpg", Kind: "file"}}
-	if _, err := store.AddFolderItemsFromLink(readonly.ID, readonlySecret, upload); !errors.Is(err, ErrUnavailable) {
+	if _, err := store.AddFolderItemsFromLink(readonly.ID, readonlySecret, 0, upload); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("read-only guest appended an item: %v", err)
 	}
-	if _, err := store.AddFolderItemsFromLink(activeWrite.ID, writeSecret, upload); err != nil {
+	if _, err := store.AddFolderItemsFromLink(activeWrite.ID, writeSecret, 0, upload); err != nil {
 		t.Fatalf("writable guest could not append an item: %v", err)
 	}
 	if _, err := store.RemoveFolder("stranger", folder.ID); !errors.Is(err, ErrUnavailable) {
@@ -316,7 +316,7 @@ func TestSharedFolderPermanentRemovalRevokesLinks(t *testing.T) {
 		if _, err := store.Session(activeWrite.ID, writeSecret); !errors.Is(err, ErrUnavailable) {
 			t.Fatalf("claimed link session was available: %v", err)
 		}
-		if _, err := store.AddFolderItemsFromLink(activeWrite.ID, writeSecret, upload); !errors.Is(err, ErrUnavailable) {
+		if _, err := store.AddFolderItemsFromLink(activeWrite.ID, writeSecret, 0, upload); !errors.Is(err, ErrUnavailable) {
 			t.Fatalf("a revoked upload could append its references: %v", err)
 		}
 		for _, link := range store.List(owner) {
@@ -361,7 +361,7 @@ func TestSharedFolderPermanentRemovalRevokesLinks(t *testing.T) {
 	}
 	fresh, freshToken := newLink(replacement.ID, "write")
 	freshSecret := claim(freshToken)
-	if _, err := store.AddFolderItemsFromLink(fresh.ID, freshSecret, upload); err != nil {
+	if _, err := store.AddFolderItemsFromLink(fresh.ID, freshSecret, 0, upload); err != nil {
 		t.Fatalf("new write link for a separate folder cannot upload: %v", err)
 	}
 	assertRevoked()

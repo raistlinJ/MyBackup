@@ -36,7 +36,7 @@ func TestSharedFolderListingAndDownload(t *testing.T) {
 		t.Fatalf("symbolic link was shareable: %v", err)
 	}
 	result := httptest.NewRecorder()
-	ListShare(result, httptest.NewRequest("GET", "/", nil), workspace, "Guests", "folder", "read", time.Now())
+	ListShare(result, httptest.NewRequest("GET", "/", nil), workspace, "Guests", "folder", "read", time.Now(), 0)
 	var listing struct {
 		Items []sharedItem `json:"items"`
 	}
@@ -66,7 +66,7 @@ func TestSharedUploadChecksPermissionsAndExistingFiles(t *testing.T) {
 	upload := func(query, owner, kind string, body io.Reader, allowed bool, status int) {
 		t.Helper()
 		result := httptest.NewRecorder()
-		UploadShare(result, httptest.NewRequest("PUT", "/"+query, body), workspace, owner, kind, func() bool { return allowed })
+		UploadShare(result, httptest.NewRequest("PUT", "/"+query, body), workspace, owner, kind, 0, func() bool { return allowed })
 		if result.Code != status {
 			t.Fatalf("upload %q: %d %s", query, result.Code, result.Body)
 		}
@@ -96,6 +96,28 @@ func TestSharedUploadChecksPermissionsAndExistingFiles(t *testing.T) {
 	entries, err := fs.ReadDir(root.FS(), ".")
 	if err != nil || len(entries) != 2 || entries[0].Name() != "files" || entries[1].Name() != "trash" {
 		t.Fatalf("upload staging files survived: %v, %v", entries, err)
+	}
+}
+
+func TestSharedUploadLimitChecksUnknownLength(t *testing.T) {
+	workspace, _ := testLibrary(t)
+	if err := workspace.Root.Mkdir("files/Guests", 0700); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest("PUT", "/?path=oversized.bin", io.NopCloser(strings.NewReader(strings.Repeat("x", 1_000_001))))
+	if request.ContentLength != -1 {
+		t.Fatalf("test request has a known length: %d", request.ContentLength)
+	}
+	response := httptest.NewRecorder()
+	UploadShare(response, request, workspace, "Guests", "folder", 1, func() bool { return true })
+	if response.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("streaming upload exceeded the limit: %d %s", response.Code, response.Body)
+	}
+	if items, err := fs.ReadDir(workspace.Root.FS(), "files/Guests"); err != nil || len(items) != 0 {
+		t.Fatalf("rejected upload published files: %v, %v", items, err)
+	}
+	if items, err := fs.ReadDir(workspace.Root.FS(), "."); err != nil || len(items) != 2 {
+		t.Fatalf("rejected upload left staging files: %v, %v", items, err)
 	}
 }
 

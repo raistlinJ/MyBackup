@@ -140,13 +140,14 @@ func (h *handler) folderListingRoot(w http.ResponseWriter, r *http.Request) (*st
 	return root, name, ok
 }
 
-func validFolderSelection(folder string, paths []string) bool {
+// An empty folder allows selections from anywhere in the vault.
+func validSelectionPaths(folder string, paths []string) bool {
 	if len(paths) == 0 {
 		return false
 	}
 	seen := make(map[string]bool, len(paths))
 	for _, name := range paths {
-		if _, valid := relativePath(name, false); !valid || path.Dir(name) != folder || seen[name] {
+		if _, valid := relativePath(name, false); !valid || (folder != "" && path.Dir(name) != folder) || seen[name] {
 			return false
 		}
 		seen[name] = true

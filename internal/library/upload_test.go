@@ -207,6 +207,30 @@ func TestVaultUploadPublicationChecks(t *testing.T) {
 	}
 }
 
+type uploadDeadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadlines []time.Time
+}
+
+func (r *uploadDeadlineRecorder) SetReadDeadline(deadline time.Time) error {
+	r.deadlines = append(r.deadlines, deadline)
+	return nil
+}
+
+func TestUploadRenewsReadDeadlineAsBytesArrive(t *testing.T) {
+	workspace, _ := testLibrary(t)
+	response := &uploadDeadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	body := strings.Repeat("original bytes", 8192)
+	request := httptest.NewRequest("PUT", "/?path=movie.mov", strings.NewReader(body))
+	UploadFile(response, request, workspace, func() bool { return true })
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("upload returned %d: %s", response.Code, response.Body)
+	}
+	if len(response.deadlines) < 4 || !response.deadlines[len(response.deadlines)-1].IsZero() {
+		t.Fatalf("expected the read deadline to renew during streaming and clear afterward: %v", response.deadlines)
+	}
+}
+
 func TestUploadChecksLengthAndOriginalChecksumBeforePublishing(t *testing.T) {
 	workspace, _ := testLibrary(t)
 	body := "movie bytes"

@@ -140,19 +140,19 @@ func sharedFolderReferences(r *http.Request, paths []string) ([]shares.Reference
 
 func (app *webApp) uploadOwnSharedFolder(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, stillAllowed func() bool) {
 	ownerID, folderID := currentUser(r).ID, r.PathValue("id")
-	app.uploadToSharedFolder(w, r, workspace, ownerID, folderID, stillAllowed, func(items []shares.Reference) (shares.Folder, error) {
+	app.uploadToSharedFolder(w, r, workspace, ownerID, folderID, 0, stillAllowed, func(items []shares.Reference) (shares.Folder, error) {
 		return app.shares.AddFolderItems(ownerID, folderID, items)
 	})
 }
 
 func (app *webApp) uploadToSharedFolder(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, ownerID, folderID string,
-	stillAllowed func() bool, addReferences func([]shares.Reference) (shares.Folder, error)) {
+	maxUploadMB int64, stillAllowed func() bool, addReferences func([]shares.Reference) (shares.Folder, error)) {
 	folder, err := app.shares.Folder(ownerID, folderID)
 	if err != nil {
 		sharedFolderError(w, err)
 		return
 	}
-	library.UploadSharedFolder(w, r, workspace, folder, stillAllowed, func(name, kind string) error {
+	library.UploadSharedFolder(w, r, workspace, folder, maxUploadMB, stillAllowed, func(name, kind string) error {
 		folder, err := addReferences([]shares.Reference{{Path: name, Kind: kind}})
 		if errors.Is(err, shares.ErrUnavailable) {
 			return fs.ErrNotExist

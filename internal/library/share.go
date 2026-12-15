@@ -26,13 +26,14 @@ type sharedItem struct {
 }
 
 type shareListing struct {
-	Name      string       `json:"name"`
-	Kind      string       `json:"kind"`
-	Mode      string       `json:"mode"`
-	ExpiresAt time.Time    `json:"expiresAt"`
-	Path      string       `json:"path"`
-	Items     []sharedItem `json:"items"`
-	MediaOnly bool         `json:"mediaOnly,omitempty"`
+	Name        string       `json:"name"`
+	Kind        string       `json:"kind"`
+	Mode        string       `json:"mode"`
+	MaxUploadMB int64        `json:"maxUploadMB,omitempty"`
+	ExpiresAt   time.Time    `json:"expiresAt"`
+	Path        string       `json:"path"`
+	Items       []sharedItem `json:"items"`
+	MediaOnly   bool         `json:"mediaOnly,omitempty"`
 }
 
 func writeShareListing(w http.ResponseWriter, listing shareListing) {
@@ -94,7 +95,7 @@ func openVerifiedFolder(vault *storage.Root, name string, before fs.FileInfo) (*
 	return root, nil
 }
 
-func ListShare(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, ownerPath, kind, mode string, expiresAt time.Time) {
+func ListShare(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, ownerPath, kind, mode string, expiresAt time.Time, maxUploadMB int64) {
 	name, err := shareVaultPath(ownerPath)
 	requested := r.URL.Query().Get("path")
 	relative, valid := relativePath(requested, true)
@@ -134,7 +135,7 @@ func ListShare(w http.ResponseWriter, r *http.Request, workspace *storage.Worksp
 		}
 	}
 	writeShareListing(w, shareListing{
-		Name: label, Kind: kind, Mode: mode, ExpiresAt: expiresAt, Path: requested, Items: items, MediaOnly: mediaOnly,
+		Name: label, Kind: kind, Mode: mode, MaxUploadMB: maxUploadMB, ExpiresAt: expiresAt, Path: requested, Items: items, MediaOnly: mediaOnly,
 	})
 }
 
@@ -286,16 +287,20 @@ func serveSharedMedia(w http.ResponseWriter, r *http.Request, file storage.File,
 	errorJSON(w, http.StatusUnsupportedMediaType, "This file is available as an original download.")
 }
 
-func UploadShare(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, ownerPath, kind string, stillAllowed func() bool) {
+func UploadShare(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, ownerPath, kind string, maxUploadMB int64, stillAllowed func() bool) {
 	scope, err := shareVaultPath(ownerPath)
 	requested := r.URL.Query().Get("path")
-	replace := r.URL.Query().Get("replace") == "1"
+	if kind == "folder" && r.URL.Query().Has("replace") {
+		errorJSON(w, http.StatusForbidden, "Only the share owner can replace files in a shared folder.")
+		return
+	}
+	replace := kind == "file" && r.URL.Query().Get("replace") == "1"
 	relative, valid := relativePath(requested, kind == "file")
 	if err != nil || !valid || (kind == "file" && (requested != "" || !replace)) {
 		errorJSON(w, http.StatusBadRequest, "Choose a valid upload destination in this share.")
 		return
 	}
-	if stageUpload(w, r, workspace, uploadTarget{scope: scope, name: path.Join(scope, relative), kind: kind, replace: replace, shared: true}, stillAllowed) {
+	if stageUpload(w, r, workspace, uploadTarget{scope: scope, name: path.Join(scope, relative), kind: kind, replace: replace, shared: true, maxUploadMB: maxUploadMB}, stillAllowed) {
 		w.WriteHeader(http.StatusNoContent)
 	}
 }

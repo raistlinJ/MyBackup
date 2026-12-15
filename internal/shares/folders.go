@@ -197,11 +197,11 @@ func (s *Store) RemoveFolderItem(userID, id, name string) (Folder, error) {
 
 // AddFolderItemsFromLink validates a writable link session and appends its references
 // under the same lock, so a revoked session cannot publish into a restored folder.
-func (s *Store) AddFolderItemsFromLink(id, secret string, items []Reference) (Folder, error) {
+func (s *Store) AddFolderItemsFromLink(id, secret string, maxUploadMB int64, items []Reference) (Folder, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entry, _, ok := s.sessionRecord(id, secret)
-	if !ok || entry.Kind != "collection" || entry.Mode != "write" {
+	if !ok || entry.Kind != "collection" || entry.Mode != "write" || entry.MaxUploadMB != maxUploadMB {
 		return Folder{}, ErrUnavailable
 	}
 	return s.addFolderItems(s.folders[entry.FolderID], items)

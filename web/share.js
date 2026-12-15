@@ -336,6 +336,7 @@ function listing(share) {
         <form id="share-upload-files" class="share-upload" data-limit-mb="${share.maxUploadMB ?? 0}">
           <label>Choose files<input name="files" type="file" multiple required></label>
           <button type="submit" class="button primary">Upload files</button>
+          ${uploadPhotoFormatHelp()}
           <p class="form-error" role="alert" hidden></p>
         </form>
         ${collection ? `<form id="share-upload-folder" class="share-upload" data-limit-mb="${share.maxUploadMB ?? 0}">

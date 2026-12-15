@@ -485,7 +485,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
 .share-contributions > .stack { padding-top: 12px; }
 .share-upload { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 10px 14px; }
 .share-upload label { flex: 1 1 245px; min-width: 0; }
-.share-upload .form-error { width: 100%; }
+.share-upload :is(.form-error, .upload-photo-format) { width: 100%; }
 .share-app-promo {
   display: flex;
   align-items: center;

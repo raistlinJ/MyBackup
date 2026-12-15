@@ -678,11 +678,15 @@ func testSharedFolderRoutes(t *testing.T, vault *storage.Workspace, owner, membe
 
 	assertStored(call(otherGuest, "PUT", writeLink+"/file?path=guest.JPG", "photo bytes", "", 201), "guest.JPG", "photo bytes")
 	assertStored(call(owner, "PUT", ownerFolder+"/file?path=owner.mov", "video bytes", "", 201), "owner.mov", "video bytes")
-	assertStored(call(otherGuest, "PUT", writeLink+"/file?path=Mixed%2Fphoto.heic&photos=1", "nested photo", "", 201), "Mixed/photo.heic", "nested photo")
+	heic, err := os.ReadFile("internal/library/testdata/tiled-primary.heic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertStored(call(otherGuest, "PUT", writeLink+"/file?path=Mixed%2Fphoto.heic&photos=1", string(heic), "", 201), "Mixed/photo.heic", string(heic))
 	assertStored(call(otherGuest, "PUT", writeLink+"/file?path=Mixed%2Fnotes.txt", "mixed notes", "", 201), "Mixed/notes.txt", "mixed notes")
 	call(guest, "PUT", readLink+"/file?path=denied.jpg&photos=1", "denied", "", 403)
-	if data := call(guest, "GET", readLink+"/file?path=Mixed%2Fphoto.heic", "", "", 200); string(data) != "nested photo" {
-		t.Fatalf("the nested contribution was missing from the shared folder: %q", data)
+	if data := call(guest, "GET", readLink+"/file?path=Mixed%2Fphoto.heic", "", "", 200); !bytes.Equal(data, heic) {
+		t.Fatal("the guest HEIC download differed from the original upload")
 	}
 	if _, err := vault.Root.Stat("files/Photos"); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("a collection upload created a Photos directory: %v", err)
@@ -736,7 +740,7 @@ func testSharedFolderRoutes(t *testing.T, vault *storage.Workspace, owner, membe
 	if len(loadInbox()) != 4 {
 		t.Fatal("unlinking a shared folder reference did not clear its inbox entries")
 	}
-	if contents, err := vault.Root.ReadFile("files/" + nested.Path); err != nil || string(contents) != "nested photo" {
+	if contents, err := vault.Root.ReadFile("files/" + nested.Path); err != nil || !bytes.Equal(contents, heic) {
 		t.Fatalf("unlinking the nested contribution changed the original: %v", err)
 	}
 

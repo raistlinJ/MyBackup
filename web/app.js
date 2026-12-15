@@ -1073,6 +1073,7 @@ function uploadForm(path, mode, folder) {
   showDialog(title, `<form id="upload-form" class="stack" data-path="${escape(path)}" data-mode="${mode}"${folder ? ` data-folder-id="${escape(folder.id)}"` : ''}>
     <p class="subtle break">${destination}</p>
     <label>${directory ? 'Choose a folder' : 'Choose files'}<input name="files" type="file" multiple ${pickerOptions} required></label>
+    ${directory ? '' : uploadPhotoFormatHelp()}
     <progress class="upload-progress" aria-label="Files processed" hidden></progress>
     <p class="subtle" role="status" hidden></p>
     <div class="row upload-destinations" hidden></div>
@@ -1224,11 +1225,10 @@ async function loadTextPreview(item) {
 function previewPlayer(item) {
   const unavailable = `<div class="empty">${PREVIEW_UNAVAILABLE}</div>`;
   if (item.kind === 'image') {
-    const heif = isHEIF(item);
-    const preview = item.previewable
+    const preview = item.previewable || isHEIF(item)
       ? `<img alt="${escape(item.name)}" data-preview hidden>
         <img alt="" data-preview-thumbnail hidden>
-        ${imagePreviewLoading(heif ? 'Preparing preview…' : 'Loading preview…')}`
+        ${imagePreviewLoading('Loading preview…')}`
       : unavailable;
     return `<div class="image-preview">${preview}</div>`;
   }
@@ -1256,7 +1256,8 @@ function showImageThumbnail(placeholder, item, signal) {
       return canvas;
     }
   }
-  loadPreviewThumbnail(placeholder, thumbnailURL(item), signal);
+  const src = isHEIF(item) ? endpoint('thumb', item.path, {v: previewVersion(item), cached: '1'}) : thumbnailURL(item);
+  loadPreviewThumbnail(placeholder, src, signal);
   return placeholder;
 }
 
@@ -1291,10 +1292,17 @@ async function loadImagePreview(item) {
   }
 
   try {
-    const blob = await downloadImagePreview(src, loading, signal, 'Downloading preview…');
-    loading.querySelector('[role="status"]').textContent = 'Opening preview…';
-    await showPreviewBlob(image, blob, signal);
-    if (!signal.aborted) showLoadedPreview();
+    const native = await loadHEICImage(image, loading, signal, {
+      original: originalHEICPreviewURL(item),
+      fallback: src,
+    }, {
+      preparing: 'Preparing preview…',
+      downloading: 'Downloading preview…',
+      opening: 'Opening preview…',
+    });
+    if (signal.aborted) return;
+    if (native) image.dataset.nativePreview = '';
+    showLoadedPreview();
   } catch {
     if (!signal.aborted) showFailedPreview();
   }
@@ -1354,16 +1362,19 @@ function stopImageViewer() {
   imageViewer = undefined;
 }
 
+function originalHEICPreviewURL(item) {
+  return endpoint('preview', item.path, {v: previewVersion(item), size: 'full', original: '1'});
+}
+
 function toggleViewerFullImage() {
   const viewer = imageViewer;
   if (!viewer || viewer.loading) return;
   const item = viewer.mediaSource ? viewer.position.item : viewer.images[viewer.index];
   if (!isHEIF(item)) return;
-  const params = {v: previewVersion(item), size: 'full'};
   return toggleFullImagePreview(viewer, dialog, item.name, {
-    original: endpoint('preview', item.path, {...params, original: '1'}),
-    fallback: endpoint('preview', item.path, params),
-  });
+    original: originalHEICPreviewURL(item),
+    fallback: endpoint('preview', item.path, {v: previewVersion(item), size: 'full'}),
+  }, dialog.querySelector('.image-preview [data-native-preview]'));
 }
 
 function updateImageControls(viewer) {

@@ -33,13 +33,15 @@ In **Trash**, search by filename with optional **Regex** and sort by **Name**, *
 
 Use **Upload media** in **Media** to file photos, videos, and audio in `Photos/<month-year>`, such as `Photos/December-2026`. The server uses the upload date in UTC and creates the folder as needed. Existing filenames in that folder are skipped.
 
+On iPhone and iPad, Safari’s **Photo Library** picker can send a JPEG in place of a HEIC photo. To preserve the HEIC format, use **Choose Files** and select the `.heic` file from Files. In Photos, **Share → Options → Current** keeps the selected file format when saving to Files. MyBackup stores the bytes it receives. **Download original** retrieves those bytes, and previews may use JPEG for display. [Apple’s photo sharing guide](https://support.apple.com/guide/iphone/share-photos-and-videos-iphf28f17237/ios)
+
 **Media** groups photos, videos, and audio by capture month, newest first. Scroll through the gallery, use the timeline on desktop, or tap **Jump to month** on mobile. The mobile dropdown opens beside the picker and highlights the current month. Month headings appear while thumbnail tiles load as you approach them.
 
 Select items in **Media** and choose **Download** in the selection bar. On a phone, tap **Select**, choose the items, and open the **⋯** menu to find **Download**. One file downloads in its original format. Multiple items download as one ZIP with their folder paths preserved.
 
 When a file has a capture date, the gallery uses it even if the file was uploaded later. If the capture date includes a time zone, MyBackup uses that calendar month. Dates without a time zone use UTC. Files without a readable capture date use the date they were added to the vault when the filesystem records it, with file timestamps as a fallback.
 
-While previewing an image, use **Previous image** and **Next image** or the left and right arrow keys to move through the photos in the current view.
+While previewing an image, use **Previous image** and **Next image** or the left and right arrow keys to move through the photos in the current view. MyBackup opens HEIC images directly in browsers that can decode them and requests a JPEG preview if native decoding fails.
 
 ## Search by description
 

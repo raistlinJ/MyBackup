@@ -1275,13 +1275,8 @@ async function loadImagePreview(item) {
   const loading = preview.querySelector('[data-preview-loading]');
   const sources = imageSources(item);
   const placeholder = preview.querySelector('[data-preview-thumbnail]');
-  const thumbnail = hasCachedPhotoPreview(sources) ? placeholder : showImageThumbnail(placeholder, item, signal);
-  function showLoadedPreview() {
-    loading.remove();
-    thumbnail.removeAttribute('src');
-    thumbnail.remove();
-    image.hidden = false;
-  }
+  const ready = showCachedPhotoPreview(image, sources, signal);
+  const thumbnail = ready || hasCachedPhotoPreview(sources) ? placeholder : showImageThumbnail(placeholder, item, signal);
   function showFailedPreview() {
     loading.querySelector('[role="status"]').textContent = PREVIEW_UNAVAILABLE;
     loading.querySelector('progress').hidden = true;
@@ -1289,14 +1284,19 @@ async function loadImagePreview(item) {
   }
 
   try {
-    const native = await loadPhotoPreview(image, loading, signal, sources, {
-      preparing: 'Preparing preview…',
-      downloading: 'Downloading preview…',
-      opening: 'Opening preview…',
-    });
-    if (signal.aborted) return;
-    if (native) image.dataset.nativePreview = '';
-    showLoadedPreview();
+    if (!ready) {
+      const native = await loadPhotoPreview(image, loading, signal, sources, {
+        preparing: 'Preparing preview…',
+        downloading: 'Downloading preview…',
+        opening: 'Opening preview…',
+      });
+      if (signal.aborted) return;
+      if (native) image.dataset.nativePreview = '';
+      image.hidden = false;
+    }
+    loading.remove();
+    thumbnail.removeAttribute('src');
+    thumbnail.remove();
     prefetchPhotoPreviews(async (direction) => {
       if (!viewer.mediaSource) return viewer.images[viewer.index + direction];
       const position = await viewer.mediaSource.adjacent(viewer.position, direction, signal, 1);

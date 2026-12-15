@@ -66,6 +66,7 @@ async function toggleFullImagePreview(viewer, dialog, name, sources, originalIma
         preparing: 'Preparing full-size image…',
         downloading: 'Downloading full-size image…',
         opening: 'Opening full-size image…',
+        retainDecoded: false,
       });
     }
     if (signal.aborted) return;

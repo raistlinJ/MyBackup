@@ -216,21 +216,24 @@ async function openSharedImage(item, viewer, signal) {
   const thumbnail = mediaPreview.querySelector('[data-preview-thumbnail]');
   const loading = mediaPreview.querySelector('[data-preview-loading]');
   const sources = sharedImageSources(item);
-  if (sources.original && !hasCachedPhotoPreview(sources)) {
+  const ready = showCachedPhotoPreview(image, sources, signal);
+  if (!ready && sources.original && !hasCachedPhotoPreview(sources)) {
     loadPreviewThumbnail(thumbnail, `${mediaEndpoint(item.path, 'thumbnail')}&cached=1`, signal);
   }
 
   try {
-    const native = await loadPhotoPreview(image, loading, signal, sources, {
-      preparing: 'Preparing preview…',
-      downloading: 'Downloading preview…',
-      opening: 'Opening preview…',
-    });
-    if (signal.aborted) return;
+    if (!ready) {
+      const native = await loadPhotoPreview(image, loading, signal, sources, {
+        preparing: 'Preparing preview…',
+        downloading: 'Downloading preview…',
+        opening: 'Opening preview…',
+      });
+      if (signal.aborted) return;
+      if (native) image.dataset.nativePreview = '';
+      image.hidden = false;
+    }
     loading.remove();
     thumbnail.remove();
-    if (native) image.dataset.nativePreview = '';
-    image.hidden = false;
     prefetchPhotoPreviews((direction) => viewer.items[viewer.index + direction], sharedImageSources, signal);
   } catch {
     if (signal.aborted) return;
@@ -244,9 +247,17 @@ function openMedia(path) {
   const items = [...currentFiles.values()].filter((item) => item.media);
   const index = items.findIndex((item) => item.path === path);
   if (index < 0) return;
+  stopMediaViewer();
   mediaViewer = {items, index};
   renderMedia();
   mediaDialog.showModal();
+}
+
+function stopMediaViewer() {
+  if (!mediaViewer) return;
+  stopFullImagePreview(mediaViewer);
+  mediaViewer.previewRequest?.abort();
+  mediaViewer = undefined;
 }
 
 function moveMedia(direction) {
@@ -607,10 +618,8 @@ mediaDialog.addEventListener('keydown', (event) => {
   moveMedia(event.key === 'ArrowLeft' ? -1 : 1);
 });
 mediaDialog.addEventListener('close', () => {
-  if (mediaDialog.open || !mediaViewer) return;
-  stopFullImagePreview(mediaViewer);
-  mediaViewer.previewRequest?.abort();
-  mediaViewer = undefined;
+  if (mediaDialog.open) return;
+  stopMediaViewer();
   mediaPreview.replaceChildren();
 });
 

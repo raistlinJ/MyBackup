@@ -3,11 +3,18 @@
 package library
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
+	"image/jpeg"
+	"io"
 	"mime"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -139,6 +146,80 @@ func TestDownloadMediaSelectionAcrossFolders(t *testing.T) {
 	if invalid.Code != http.StatusBadRequest || invalid.Header().Get("Content-Disposition") != "" {
 		t.Fatalf("invalid selection started a download: %d %v", invalid.Code, invalid.Header())
 	}
+}
+
+func TestDownloadSelectionAsJPGArchive(t *testing.T) {
+	if _, err := exec.LookPath("heif-thumbnailer"); err != nil && runtime.GOOS != "darwin" {
+		t.Skip("The full-size HEIF converter is optional for native installs")
+	}
+	workspace, mux := testLibrary(t)
+	heic, err := os.ReadFile("testdata/tiled-primary.heic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := workspace.Root.MkdirAll("files/Album/Nested", 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{
+		"Camera.HEIC": heic, "Camera.heif": heic, "Camera.JPG": []byte("original JPG"),
+		"Broken.heic": []byte("invalid"), "Nested/Photo.HEIC": heic, "Nested/notes.txt": []byte("notes"),
+	} {
+		if err := workspace.Root.WriteFile("files/Album/"+name, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	response := requestSelectionDownload(t, mux, "/api/files/download", url.Values{"path": {"Album"}, "format": {"jpg"}},
+		[]string{"Album/Camera.HEIC", "Album/Camera.heif", "Album/Camera.JPG", "Album/Broken.heic", "Album/Nested"})
+	if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/zip" {
+		t.Fatalf("expected ZIP download, got %d %v", response.Code, response.Header())
+	}
+	want := map[string]string{
+		"Camera (2).jpg": "", "Camera (3).jpg": "", "Nested/Photo.jpg": "",
+		"Camera.JPG": "original JPG", "Broken.heic": "invalid", "Nested/notes.txt": "notes", "Nested/": "",
+		"JPG conversion notes.txt": "Broken.heic",
+	}
+	archive, err := zip.NewReader(bytes.NewReader(response.Body.Bytes()), int64(response.Body.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range archive.File {
+		expected, exists := want[entry.Name]
+		if !exists {
+			t.Fatalf("unexpected archive entry %s", entry.Name)
+		}
+		delete(want, entry.Name)
+		file, err := entry.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(file)
+		file.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case strings.HasSuffix(entry.Name, ".jpg"):
+			photo, err := jpeg.DecodeConfig(bytes.NewReader(data))
+			if err != nil || photo.Width != 2560 || photo.Height != 1920 {
+				t.Fatalf("%s did not contain a full-resolution JPEG: %dx%d, %v", entry.Name, photo.Width, photo.Height, err)
+			}
+		case entry.Name == "JPG conversion notes.txt":
+			if !bytes.Contains(data, []byte(expected)) {
+				t.Fatalf("conversion notes did not list %s", expected)
+			}
+		default:
+			if string(data) != expected {
+				t.Fatalf("original entry %s changed", entry.Name)
+			}
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing ZIP entries: %v", want)
+	}
+
+	original := requestSelectionDownload(t, mux, "/api/download", url.Values{"format": {"original"}},
+		[]string{"Album/Camera.HEIC"})
+	assertShareArchive(t, original, "Camera.HEIC.zip", map[string]string{"Album/Camera.HEIC": string(heic)})
 }
 
 func requestFileDownload(t *testing.T, mux http.Handler, folder string, paths []string) *httptest.ResponseRecorder {

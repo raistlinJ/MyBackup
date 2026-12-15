@@ -602,14 +602,31 @@ function shareSelectionToolbar() {
   const files = route.name === 'files';
   const status = files ? ' role="status"' : '';
   const disabled = shareSelection.size === 0;
-  const download = button('Download', files ? 'download-selected-files' : 'download-selected-media', {
-    appearance: 'secondary small', glyph: 'download', disabled: files || disabled,
-  });
+  const downloadAction = files ? 'download-selected-files' : 'download-selected-media';
+  const download = splitDownloadButton(
+    button('Download', downloadAction, {appearance: 'secondary small', glyph: 'download', disabled: files || disabled}),
+    button('Originals (ZIP)', downloadAction, {value: 'original', appearance: 'plain'}) +
+      button('Convert HEIC to JPG (ZIP)', downloadAction, {value: 'jpg', appearance: 'plain'}),
+    'secondary small', 'Download formats for selected items', {selection: true, showFormats: !files && shareSelection.size > 1},
+  );
   const trash = files ? button('Move to Trash', 'trash-selected-files', {appearance: 'danger-text small', glyph: 'trash', disabled: true}) : '';
   return `<div id="share-selection-bar" class="row spread share-selection-bar${files ? ' files-selection-bar' : ''}"${shareSelection.size ? '' : ' hidden'}>
     <strong data-share-selection-count${status}>${plural(shareSelection.size, 'item')} selected</strong>
     <div class="row selection-actions" id="selection-actions">${download}${trash}${button('Share selected', 'share-selected', {appearance: 'primary small', glyph: 'link', disabled})}${button('Clear', 'clear-share-selection', {appearance: 'plain small', disabled})}</div>
   </div>`;
+}
+
+function updateSelectionDownload(group, count, disabled) {
+  if (!group) return;
+  group.firstElementChild.disabled = disabled;
+  const toggle = group.querySelector('.download-format-toggle');
+  const control = toggle.closest('details') || toggle;
+  const hideFormats = count < 2 || disabled;
+  if (hideFormats) {
+    const menu = openDownloadOptions(group);
+    if (menu) closeDownloadOptions(menu);
+  }
+  control.hidden = hideFormats;
 }
 
 function shareSelectionControls(countId) {
@@ -627,9 +644,10 @@ function updateMobileSelectionCount() {
 
 function updateShareSelectionBar(change) {
   updateMobileSelectionCount();
-  for (const action of el('#selection-actions')?.querySelectorAll('[data-action="clear-share-selection"], [data-action="share-selected"], [data-action="download-selected-media"]') || []) {
+  for (const action of el('#selection-actions')?.querySelectorAll('[data-action="clear-share-selection"], [data-action="share-selected"]') || []) {
     action.disabled = shareSelection.size === 0;
   }
+  if (route.name === 'media') updateSelectionDownload(el('[data-selection-download]'), shareSelection.size, shareSelection.size === 0);
   const clear = main.querySelector('.toolbar [data-action="clear-share-selection"]');
   if (clear) clear.disabled = shareSelection.size === 0;
   const tally = main.querySelector('[data-share-selection-tally]');
@@ -931,10 +949,10 @@ function updateFileSelection() {
   if (!scope) return;
   const control = el('[data-file-folder-select]');
   const selected = control ? selectedListedFiles(scope).length : 0;
-  const download = el('[data-action="download-selected-files"]');
+  const download = el('[data-selection-download]');
   const trash = el('[data-action="trash-selected-files"]');
   download.hidden = selected === 0 && !mobileLayout.matches;
-  download.disabled = selected === 0 || Boolean(scope.downloading);
+  updateSelectionDownload(download, selected, selected === 0 || Boolean(scope.downloading));
   trash.hidden = selected === 0 && !mobileLayout.matches;
   trash.disabled = selected === 0;
   if (!control) return;
@@ -974,14 +992,14 @@ async function selectFolderItems(checked) {
   }
 }
 
-async function downloadFileSelection() {
+async function downloadFileSelection(format) {
   const scope = fileSelectionScope;
   if (!scope || scope.downloading) return;
   scope.downloading = true;
   updateFileSelection();
   try {
     const paths = await selectedFileActionPaths(scope);
-    if (!scope.signal.aborted) submitSelectionDownload('/api/files/download', paths, {path: scope.path});
+    if (!scope.signal.aborted) submitSelectionDownload('/api/files/download', paths, {path: scope.path, format: format || ''});
   } finally {
     scope.downloading = false;
     if (!scope.signal.aborted) updateFileSelection();
@@ -2645,7 +2663,7 @@ const actions = {
   'start-selection': () => setMobileSelection(true),
   'cancel-selection': () => setMobileSelection(false),
   'download-selected-files': downloadFileSelection,
-  'download-selected-media': () => submitSelectionDownload('/api/download', [...shareSelection]),
+  'download-selected-media': (format) => submitSelectionDownload('/api/download', [...shareSelection], {format: format || ''}),
   'trash-file': confirmTrashFiles,
   'trash-selected-files': confirmTrashFiles,
   'clear-share-selection': clearShareSelection,

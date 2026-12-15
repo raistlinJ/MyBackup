@@ -76,7 +76,7 @@ h3 { font-size: 1.02rem; }
 .button.small { min-height: 36px; padding: 6px 10px; font-size: .85rem; }
 .button.icon-only { min-width: 40px; padding-inline: 8px; }
 .download-split { display: inline-flex; align-items: flex-start; }
-.download-split > a { border-start-end-radius: 0; border-end-end-radius: 0; }
+.download-split:has(> :is(.download-format-toggle, details):not([hidden])) > .button:not(.download-format-toggle) { border-start-end-radius: 0; border-end-end-radius: 0; }
 .button.download-format-toggle {
   border-start-start-radius: 0;
   border-end-start-radius: 0;
@@ -95,6 +95,7 @@ h3 { font-size: 1.02rem; }
 }
 .download-options {
   min-width: 8rem;
+  max-width: calc(100vw - 16px);
   padding: 4px;
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -104,8 +105,8 @@ h3 { font-size: 1.02rem; }
   text-align: start;
 }
 .download-options[popover] { position: fixed; inset: auto; margin: 0; }
-.download-options a { display: flex; align-items: center; min-height: 44px; padding: 0 12px; border-radius: 6px; text-decoration: none; }
-.download-options a:hover { background: var(--green-soft); }
+.download-options :is(a, button) { display: flex; align-items: center; width: 100%; min-height: 44px; padding: 0 12px; border: 0; border-radius: 6px; text-align: start; text-decoration: none; }
+.download-options :is(a, button):hover { background: var(--green-soft); }
 .jpg-download-panel {
   position: fixed;
   inset-block: auto max(12px, env(safe-area-inset-bottom));

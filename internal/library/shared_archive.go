@@ -6,6 +6,7 @@ import (
 	"archive/zip"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"mime"
@@ -30,6 +31,19 @@ type archiveTarget struct {
 	info     fs.FileInfo
 }
 
+type archiveJPEGRenderer func(context.Context, storage.File, fs.FileInfo, string) []byte
+
+type zipDownload struct {
+	writer        *zip.Writer
+	buffer        []byte
+	renderJPEG    archiveJPEGRenderer
+	names         map[string]bool
+	siblingDir    string
+	siblingNames  map[string]bool
+	fallbacks     []string
+	fallbackCount int
+}
+
 // DownloadShareArchive streams the selected guest-visible items as a ZIP.
 func DownloadShareArchive(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, share shares.Share, folder shares.Folder, paths []string) {
 	ctx := r.Context()
@@ -52,27 +66,34 @@ func DownloadShareArchive(w http.ResponseWriter, r *http.Request, workspace *sto
 	} else if share.Kind == "folder" && share.Path != "" {
 		filename = path.Base(share.Path)
 	}
-	writeArchive(w, r, workspace.Root, filename, targets)
+	writeArchive(w, r, workspace.Root, filename, targets, nil)
 }
 
-func writeArchive(w http.ResponseWriter, r *http.Request, vault *storage.Root, filename string, targets []archiveTarget) {
+func writeArchive(w http.ResponseWriter, r *http.Request, vault *storage.Root, filename string, targets []archiveTarget, renderJPEG archiveJPEGRenderer) {
 	ctx := r.Context()
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{
 		"filename": portableArchiveSegment(filename) + ".zip",
 	}))
-	archive := zip.NewWriter(w)
-	buffer := make([]byte, 128<<10)
+	archive := zipDownload{writer: zip.NewWriter(w), buffer: make([]byte, 128<<10), renderJPEG: renderJPEG}
+	if renderJPEG != nil {
+		archive.names = make(map[string]bool)
+		// Hand the streaming download to the browser before preparing its first photo.
+		_ = http.NewResponseController(w).Flush()
+	}
 	for _, target := range targets {
-		if err := writeArchiveTarget(ctx, vault, archive, target, buffer); err != nil {
+		if err := archive.writeTarget(ctx, vault, target); err != nil {
 			if ctx.Err() != nil {
 				return
 			}
 			panic(http.ErrAbortHandler)
 		}
 	}
-	if err := archive.Close(); err != nil && ctx.Err() == nil {
+	if err := archive.writeConversionNotes(); err != nil && ctx.Err() == nil {
+		panic(http.ErrAbortHandler)
+	}
+	if err := archive.writer.Close(); err != nil && ctx.Err() == nil {
 		panic(http.ErrAbortHandler)
 	}
 }
@@ -156,12 +177,12 @@ func withoutCoveredArchiveTargets(targets []archiveTarget) []archiveTarget {
 	})
 }
 
-func writeArchiveTarget(ctx context.Context, vault *storage.Root, archive *zip.Writer, target archiveTarget, buffer []byte) error {
+func (archive *zipDownload) writeTarget(ctx context.Context, vault *storage.Root, target archiveTarget) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if !target.scope.info.IsDir() {
-		return writeArchiveFile(ctx, archive, vault, target.scope.path, target.name, target.info, buffer)
+		return archive.writeFile(ctx, vault, target.scope.path, target.name, target.info)
 	}
 	root, err := openVerifiedFolder(vault, target.scope.path, target.scope.info)
 	if err != nil {
@@ -169,7 +190,7 @@ func writeArchiveTarget(ctx context.Context, vault *storage.Root, archive *zip.W
 	}
 	defer root.Close()
 	if !target.info.IsDir() {
-		return writeArchiveFile(ctx, archive, root, target.relative, target.name, target.info, buffer)
+		return archive.writeFile(ctx, root, target.relative, target.name, target.info)
 	}
 	if target.relative != "." {
 		selected, err := openVerifiedFolder(root, target.relative, target.info)
@@ -206,13 +227,13 @@ func writeArchiveTarget(ctx context.Context, vault *storage.Root, archive *zip.W
 			if err != nil {
 				return err
 			}
-			_, err = createArchiveEntry(archive, name, info)
+			_, err = archive.createEntry(name, info)
 			return err
 		}
 		if !entry.Type().IsRegular() {
 			return nil
 		}
-		err = writeArchiveFile(ctx, archive, root, relative, name, nil, buffer)
+		err = archive.writeFile(ctx, root, relative, name, nil)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
@@ -220,7 +241,7 @@ func writeArchiveTarget(ctx context.Context, vault *storage.Root, archive *zip.W
 	})
 }
 
-func writeArchiveFile(ctx context.Context, archive *zip.Writer, root *storage.Root, relative, name string, expected fs.FileInfo, buffer []byte) error {
+func (archive *zipDownload) writeFile(ctx context.Context, root *storage.Root, relative, name string, expected fs.FileInfo) error {
 	file, info, err := openRegular(root, relative)
 	if err != nil {
 		return err
@@ -229,29 +250,105 @@ func writeArchiveFile(ctx context.Context, archive *zip.Writer, root *storage.Ro
 	if expected != nil && !storage.SameFile(expected, info) {
 		return fs.ErrNotExist
 	}
-	writer, err := createArchiveEntry(archive, name, info)
+	if archive.renderJPEG != nil && mediaFor(relative).isHEIF() {
+		jpegName, err := archive.jpegName(root, relative, name)
+		if err == nil {
+			if data := archive.renderJPEG(ctx, file, info, name); len(data) > 0 {
+				writer, err := archive.createEntry(jpegName, info)
+				if err != nil {
+					return err
+				}
+				_, err = writer.Write(data)
+				return err
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		archive.fallbackCount++
+		if len(archive.fallbacks) < 100 {
+			archive.fallbacks = append(archive.fallbacks, portableArchivePath(name))
+		}
+	}
+	writer, err := archive.createEntry(name, info)
 	if err != nil {
 		return err
 	}
-	_, err = io.CopyBuffer(writer, contextReader{ctx: ctx, input: file}, buffer)
+	_, err = io.CopyBuffer(writer, contextReader{ctx: ctx, input: file}, archive.buffer)
 	return err
 }
 
-func createArchiveEntry(archive *zip.Writer, name string, info fs.FileInfo) (io.Writer, error) {
+func (archive *zipDownload) jpegName(root *storage.Root, relative, name string) (string, error) {
+	dir := path.Dir(name)
+	if archive.siblingNames == nil || archive.siblingDir != dir {
+		siblings, err := fs.ReadDir(root.FS(), path.Dir(relative))
+		if err != nil {
+			return "", err
+		}
+		archive.siblingDir = dir
+		archive.siblingNames = make(map[string]bool, len(siblings))
+		for _, sibling := range siblings {
+			archive.siblingNames[archivePathKey(path.Join(dir, sibling.Name()))] = true
+		}
+	}
+	stem := strings.TrimSuffix(name, path.Ext(name))
+	return archive.availableName(stem, ".jpg", archive.siblingNames), nil
+}
+
+func (archive *zipDownload) availableName(stem, extension string, reserved map[string]bool) string {
+	name := stem + extension
+	for number := 2; archive.names[archivePathKey(name)] || reserved[archivePathKey(name)]; number++ {
+		name = fmt.Sprintf("%s (%d)%s", stem, number, extension)
+	}
+	return name
+}
+
+func (archive *zipDownload) writeConversionNotes() error {
+	if archive.fallbackCount == 0 {
+		return nil
+	}
+	writer, err := archive.writer.Create(archive.availableName("JPG conversion notes", ".txt", nil))
+	if err != nil {
+		return err
+	}
+	notes := fmt.Sprintf("%d photo(s) could not be converted to JPG. Their originals are included.\n\n", archive.fallbackCount)
+	notes += strings.Join(archive.fallbacks, "\n") + "\n"
+	if remaining := archive.fallbackCount - len(archive.fallbacks); remaining > 0 {
+		notes += fmt.Sprintf("…and %d more.\n", remaining)
+	}
+	_, err = io.WriteString(writer, notes)
+	return err
+}
+
+func (archive *zipDownload) createEntry(name string, info fs.FileInfo) (io.Writer, error) {
 	header, err := zip.FileInfoHeader(info)
 	if err != nil {
 		return nil, err
 	}
-	parts := strings.Split(name, "/")
-	for index := range parts {
-		parts[index] = portableArchiveSegment(parts[index])
+	header.Name = portableArchivePath(name)
+	if archive.names != nil {
+		archive.names[strings.ToLower(header.Name)] = true
 	}
-	header.Name = strings.Join(parts, "/")
 	header.SetMode(info.Mode().Type() | info.Mode().Perm())
 	if info.IsDir() {
 		header.Name += "/"
 	}
-	return archive.CreateHeader(header)
+	return archive.writer.CreateHeader(header)
+}
+
+func archivePathKey(name string) string {
+	return strings.ToLower(portableArchivePath(name))
+}
+
+func portableArchivePath(name string) string {
+	parts := strings.Split(name, "/")
+	for index := range parts {
+		parts[index] = portableArchiveSegment(parts[index])
+	}
+	return strings.Join(parts, "/")
 }
 
 // Encode ambiguous path characters before giving names to ZIP extractors.

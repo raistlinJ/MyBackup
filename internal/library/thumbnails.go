@@ -127,6 +127,42 @@ func (h *handler) downloadHEIFAsJPEG(w http.ResponseWriter, r *http.Request, fil
 }
 
 func (h *handler) serveJPEG(w http.ResponseWriter, r *http.Request, file storage.File, info fs.FileInfo, name string, edge int, root *storage.Root, guest bool, attachment string) {
+	ctx := r.Context()
+	cachedOnly := edge == thumbnailEdge && r.URL.Query().Get("cached") == "1"
+	data := h.jpegPreview(ctx, file, info, name, edge, root, cachedOnly)
+	if data == nil {
+		if ctx.Err() != nil {
+			return
+		}
+		switch {
+		case cachedOnly:
+			w.Header().Set("Cache-Control", "private, no-store")
+			w.WriteHeader(http.StatusNotFound)
+		case attachment != "":
+			errorJSON(w, http.StatusUnprocessableEntity, "This image could not be converted to JPG.")
+		default:
+			errorJSON(w, http.StatusNotFound, "This image preview is unavailable.")
+		}
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if attachment != "" {
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": attachment}))
+	}
+	modified := info.ModTime()
+	if mediaFor(name).isHEIF() {
+		// Older clients may have a preview of a different item with the same file mtime.
+		if !guest && attachment == "" {
+			w.Header().Set("Cache-Control", "private, no-cache")
+		}
+		w.Header().Set("ETag", fmt.Sprintf(`"%x"`, sha256.Sum256(data)))
+		modified = time.Time{}
+	}
+	http.ServeContent(w, r, "preview.jpg", modified, bytes.NewReader(data))
+}
+
+func (h *handler) jpegPreview(ctx context.Context, file storage.File, info fs.FileInfo, name string, edge int, root *storage.Root, cachedOnly bool) []byte {
 	media := mediaFor(name)
 	key := thumbnailKey{file: file.Name(), edge: edge}
 	cache := &h.cache
@@ -137,58 +173,34 @@ func (h *handler) serveJPEG(w http.ResponseWriter, r *http.Request, file storage
 	generation := root.Generation()
 	lookup := func() []byte {
 		if catalog != nil {
-			return catalog.Thumbnail(r.Context(), id, name, edge, info)
+			return catalog.Thumbnail(ctx, id, name, edge, info)
 		}
 		return cache.get(key, info)
 	}
 	data := lookup()
-	if data == nil && edge == thumbnailEdge && r.URL.Query().Get("cached") == "1" {
-		w.Header().Set("Cache-Control", "private, no-store")
-		w.WriteHeader(http.StatusNotFound)
-		return
+	if data != nil || cachedOnly {
+		return data
 	}
-	if data == nil {
-		select {
-		case <-r.Context().Done():
-			return
-		case h.workers <- struct{}{}:
-		}
-		defer func() { <-h.workers }()
-		data = lookup()
-		if data == nil {
-			data = h.renderJPEG(r.Context(), file, media, edge, catalog)
-		}
-		if data == nil {
-			if attachment != "" {
-				errorJSON(w, http.StatusUnprocessableEntity, "This image could not be converted to JPG.")
-			} else {
-				errorJSON(w, http.StatusNotFound, "This image preview is unavailable.")
-			}
-			return
-		}
+	select {
+	case <-ctx.Done():
+		return nil
+	case h.workers <- struct{}{}:
+	}
+	defer func() { <-h.workers }()
+	if data = lookup(); data != nil {
+		return data
+	}
+	data = h.renderJPEG(ctx, file, media, edge, catalog)
+	if data != nil {
 		if current, err := file.Stat(); err == nil && sameVersion(current, info) {
 			if catalog == nil {
 				cache.add(key, info, data)
 			} else {
-				_ = root.CacheIfCurrent(generation, func() error { return catalog.SaveThumbnail(r.Context(), id, name, edge, info, data) })
+				_ = root.CacheIfCurrent(generation, func() error { return catalog.SaveThumbnail(ctx, id, name, edge, info, data) })
 			}
 		}
 	}
-	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if attachment != "" {
-		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": attachment}))
-	}
-	modified := info.ModTime()
-	if media.isHEIF() {
-		// Older clients may have a preview of a different item with the same file mtime.
-		if !guest && attachment == "" {
-			w.Header().Set("Cache-Control", "private, no-cache")
-		}
-		w.Header().Set("ETag", fmt.Sprintf(`"%x"`, sha256.Sum256(data)))
-		modified = time.Time{}
-	}
-	http.ServeContent(w, r, "preview.jpg", modified, bytes.NewReader(data))
+	return data
 }
 
 func (media mediaFormat) isHEIF() bool {

@@ -3,6 +3,7 @@
 package library
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -40,6 +41,11 @@ func (h *handler) downloadSelection(w http.ResponseWriter, r *http.Request, curr
 		errorJSON(w, http.StatusBadRequest, invalidSelection)
 		return
 	}
+	format := r.PostForm.Get("format")
+	if format != "" && format != "original" && format != "jpg" {
+		errorJSON(w, http.StatusBadRequest, "Choose an original or JPG download.")
+		return
+	}
 
 	folderPath := path.Join("files", folder)
 	info, err := shareInfo(workspace.Root, folderPath, "folder")
@@ -75,7 +81,7 @@ func (h *handler) downloadSelection(w http.ResponseWriter, r *http.Request, curr
 	}
 
 	w.Header().Set("Cache-Control", "private, no-store")
-	if len(targets) == 1 && !targets[0].info.IsDir() {
+	if format == "" && len(targets) == 1 && !targets[0].info.IsDir() {
 		target := targets[0]
 		file, info, err := openRegular(root, target.name)
 		if err != nil {
@@ -97,5 +103,15 @@ func (h *handler) downloadSelection(w http.ResponseWriter, r *http.Request, curr
 	} else if currentFolder && folder != "." {
 		filename = path.Base(folder)
 	}
-	writeArchive(w, r, root, filename, withoutCoveredArchiveTargets(targets))
+	var renderJPEG archiveJPEGRenderer
+	if format == "jpg" {
+		filename += " - JPG"
+		renderJPEG = func(ctx context.Context, file storage.File, info fs.FileInfo, name string) []byte {
+			if !h.canRenderImage(mediaFor(name)) {
+				return nil
+			}
+			return h.jpegPreview(ctx, file, info, path.Join(folder, name), fullSizeEdge, workspace.Root, false)
+		}
+	}
+	writeArchive(w, r, root, filename, withoutCoveredArchiveTargets(targets), renderJPEG)
 }

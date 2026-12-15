@@ -21,15 +21,21 @@ function photoDownloadButton(item, url, {appearance, label = 'Download original'
   const format = /\.heif$/i.test(item.name) ? 'HEIF' : 'HEIC';
   const options = `<a href="${escape(url)}" aria-label="Download ${format}">${format}</a>
     <a href="${escape(jpeg.pathname + jpeg.search)}" aria-label="Download JPG" data-jpg-name="${escape(jpegName)}">JPG</a>`;
-  const toggle = `class="button ${appearance} download-format-toggle" aria-label="Download formats for ${escape(item.name)}"`;
+  return splitDownloadButton(original, options, appearance, `Download formats for ${item.name}`);
+}
+
+function splitDownloadButton(mainButton, options, appearance, label, {selection = false, showFormats = true} = {}) {
+  const split = `class="download-split"${selection ? ' data-selection-download' : ''}`;
+  const toggle = `class="button ${appearance} download-format-toggle" aria-label="${escape(label)}"`;
   const chevron = '<span class="download-format-chevron" aria-hidden="true"></span>';
+  const hidden = showFormats ? '' : ' hidden';
   if (!supportsDownloadPopover) {
-    return `<div class="download-split">${original}<details><summary ${toggle}>${chevron}</summary>
+    return `<div ${split}>${mainButton}<details${hidden}><summary ${toggle}>${chevron}</summary>
       <div class="download-options">${options}</div></details></div>`;
   }
   const id = `photo-download-options-${++downloadOptionsID}`;
-  return `<div class="download-split">${original}
-    <button type="button" ${toggle} popovertarget="${id}">${chevron}</button>
+  return `<div ${split}>${mainButton}
+    <button type="button" ${toggle} popovertarget="${id}"${hidden}>${chevron}</button>
     <div id="${id}" class="download-options" popover>${options}</div>
   </div>`;
 }
@@ -49,8 +55,10 @@ function positionDownloadOptions(menu) {
   const viewport = document.documentElement;
   const below = viewport.clientHeight - trigger.bottom;
   const above = trigger.top;
-  const openAbove = below < Math.max(104, menu.getBoundingClientRect().height + 4) && above > below;
-  menu.style.right = `${Math.max(8, viewport.clientWidth - trigger.right)}px`;
+  const {width, height} = menu.getBoundingClientRect();
+  const openAbove = below < Math.max(104, height + 4) && above > below;
+  const right = Math.min(Math.max(8, viewport.clientWidth - trigger.right), Math.max(8, viewport.clientWidth - width - 8));
+  menu.style.right = `${right}px`;
   menu.style.top = openAbove ? 'auto' : `${trigger.bottom + 4}px`;
   menu.style.bottom = openAbove ? `${viewport.clientHeight - trigger.top + 4}px` : 'auto';
 }
@@ -213,6 +221,9 @@ if (supportsDownloadPopover) {
       positionDownloadOptions(event.target);
     }
   }, true);
+  document.addEventListener('toggle', (event) => {
+    if (event.newState === 'open' && event.target.matches('.download-options[popover]')) positionDownloadOptions(event.target);
+  }, true);
   const reposition = () => {
     const menu = openDownloadOptions(document);
     if (menu) positionDownloadOptions(menu);
@@ -230,7 +241,7 @@ document.addEventListener('keydown', (event) => {
 }, true);
 
 document.addEventListener('click', (event) => {
-  const link = event.target.closest('.download-options a');
+  const link = event.target.closest('.download-options :is(a, button)');
   if (!link || event.defaultPrevented) return;
   const menu = link.parentElement;
   if (link.hasAttribute('data-jpg-name')) {

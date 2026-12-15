@@ -366,6 +366,10 @@ func (h *handler) download(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
+	if r.URL.Query().Get("format") == "jpg" {
+		h.downloadHEIFAsJPEG(w, r, file, info, name, h.workspace(r).Root, false)
+		return
+	}
 	serveOriginal(w, r, file, info, path.Base(name))
 }
 
@@ -395,7 +399,7 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request) {
 			errorJSON(w, http.StatusUnsupportedMediaType, "A full-size preview is unavailable.")
 			return
 		}
-		h.serveJPEG(w, r, file, info, name, fullSizeEdge, h.workspace(r).Root, false)
+		h.serveJPEG(w, r, file, info, name, fullSizeEdge, h.workspace(r).Root, false, "")
 		return
 	}
 	if media.inline {
@@ -403,7 +407,7 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.canRenderImage(media) {
-		h.serveJPEG(w, r, file, info, name, previewEdge, h.workspace(r).Root, false)
+		h.serveJPEG(w, r, file, info, name, previewEdge, h.workspace(r).Root, false, "")
 		return
 	}
 	if textPreviewSupported(name) {

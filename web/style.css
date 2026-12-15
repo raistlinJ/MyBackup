@@ -75,6 +75,30 @@ h3 { font-size: 1.02rem; }
 .button.danger-text:hover { background: var(--danger-soft); }
 .button.small { min-height: 36px; padding: 6px 10px; font-size: .85rem; }
 .button.icon-only { min-width: 40px; padding-inline: 8px; }
+.download-split { display: inline-flex; align-items: flex-start; }
+.download-split > a { border-start-end-radius: 0; border-end-end-radius: 0; }
+.button.download-format-toggle {
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+  border-inline-start-color: var(--line-strong);
+  min-width: 40px;
+  padding-inline: 8px;
+}
+.download-format-toggle::before { display: none; }
+.download-format-chevron { width: 16px; height: 16px; background: currentColor; mask: var(--dropdown-chevron) center / contain no-repeat; }
+.download-options {
+  min-width: 8rem;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--white);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+  text-align: start;
+}
+.download-options[popover] { position: fixed; inset: auto; margin: 0; }
+.download-options a { display: flex; align-items: center; min-height: 44px; padding: 0 12px; border-radius: 6px; text-decoration: none; }
+.download-options a:hover { background: var(--green-soft); }
 .startup { display: grid; min-height: 100dvh; place-items: center; color: var(--muted); }
 .signin { min-height: 100dvh; display: grid; place-items: center; padding: 24px; }
 .signin-card { border: 1px solid var(--line); border-radius: 20px; background: var(--white); width: min(100%, 430px); padding: 34px; box-shadow: 0 12px 40px #192c2210; }

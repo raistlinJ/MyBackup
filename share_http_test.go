@@ -14,6 +14,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"mime"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -374,6 +375,22 @@ func TestPublicShares(t *testing.T) {
 				if err != nil || photo.Width != preview.width {
 					t.Fatalf("guest HEIC preview width is %d, want %d: %v", photo.Width, preview.width, err)
 				}
+			}
+			target := folderLink + "/file?path=Nested%2FCamera.HEIC&format=jpg"
+			call(otherGuest, "GET", target, "", "", 404)
+			response, err := guest.Get(server.URL + target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			disposition, params, _ := mime.ParseMediaType(response.Header.Get("Content-Disposition"))
+			if response.StatusCode != http.StatusOK || disposition != "attachment" || params["filename"] != "Camera.jpg" ||
+				response.Header.Get("Content-Type") != "image/jpeg" || response.Header.Get("Cache-Control") != "private, no-store" {
+				t.Fatalf("invalid guest JPG download: %d, %v", response.StatusCode, response.Header)
+			}
+			photo, err := jpeg.DecodeConfig(response.Body)
+			if err != nil || photo.Width != 2560 || photo.Height != 1920 {
+				t.Fatalf("guest JPG download: %dx%d, %v", photo.Width, photo.Height, err)
 			}
 		})
 

@@ -17,11 +17,13 @@ import (
 	_ "image/png"
 	"io"
 	"io/fs"
+	"mime"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -110,10 +112,21 @@ func (h *handler) thumbnail(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, http.StatusNotFound, "This file has no thumbnail.")
 		return
 	}
-	h.serveJPEG(w, r, file, info, name, thumbnailEdge, h.workspace(r).Root, false)
+	h.serveJPEG(w, r, file, info, name, thumbnailEdge, h.workspace(r).Root, false, "")
 }
 
-func (h *handler) serveJPEG(w http.ResponseWriter, r *http.Request, file storage.File, info fs.FileInfo, name string, edge int, root *storage.Root, guest bool) {
+func (h *handler) downloadHEIFAsJPEG(w http.ResponseWriter, r *http.Request, file storage.File, info fs.FileInfo, name string, root *storage.Root, guest bool) {
+	media := mediaFor(name)
+	if !media.isHEIF() || !h.canRenderImage(media) {
+		errorJSON(w, http.StatusUnsupportedMediaType, "JPG download is unavailable for this file.")
+		return
+	}
+	filename := info.Name()
+	filename = strings.TrimSuffix(filename, filepath.Ext(filename)) + ".jpg"
+	h.serveJPEG(w, r, file, info, name, fullSizeEdge, root, guest, filename)
+}
+
+func (h *handler) serveJPEG(w http.ResponseWriter, r *http.Request, file storage.File, info fs.FileInfo, name string, edge int, root *storage.Root, guest bool, attachment string) {
 	media := mediaFor(name)
 	key := thumbnailKey{file: file.Name(), edge: edge}
 	cache := &h.cache
@@ -146,7 +159,11 @@ func (h *handler) serveJPEG(w http.ResponseWriter, r *http.Request, file storage
 			data = h.renderJPEG(r.Context(), file, media, edge, catalog)
 		}
 		if data == nil {
-			errorJSON(w, http.StatusNotFound, "This image preview is unavailable.")
+			if attachment != "" {
+				errorJSON(w, http.StatusUnprocessableEntity, "This image could not be converted to JPG.")
+			} else {
+				errorJSON(w, http.StatusNotFound, "This image preview is unavailable.")
+			}
 			return
 		}
 		if current, err := file.Stat(); err == nil && sameVersion(current, info) {
@@ -159,10 +176,13 @@ func (h *handler) serveJPEG(w http.ResponseWriter, r *http.Request, file storage
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if attachment != "" {
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": attachment}))
+	}
 	modified := info.ModTime()
 	if media.isHEIF() {
 		// Older clients may have a preview of a different item with the same file mtime.
-		if !guest {
+		if !guest && attachment == "" {
 			w.Header().Set("Cache-Control", "private, no-cache")
 		}
 		w.Header().Set("ETag", fmt.Sprintf(`"%x"`, sha256.Sum256(data)))

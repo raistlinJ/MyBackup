@@ -12,6 +12,7 @@
   <script src="/image-preview.js" defer></script>
   <script src="/full-image-preview.js" defer></script>
   <script src="/upload-picker.js" defer></script>
+  <script src="/photo-download.js" defer></script>
   <script src="/share.js" defer></script>
 </head>
 <body>
@@ -54,7 +55,7 @@
         <p class="subtle break" data-media-details></p>
         <div class="row">
           <button type="button" class="button secondary" data-action="toggle-full-size" hidden>View full size</button>
-          <a class="button secondary" download>Download original</a>
+          <div data-photo-download></div>
         </div>
       </div>
     </div>

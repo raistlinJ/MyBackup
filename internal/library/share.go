@@ -259,6 +259,10 @@ func downloadShare(w http.ResponseWriter, r *http.Request, workspace *storage.Wo
 	case "thumbnail", "preview":
 		serveSharedMedia(w, r, file, info, workspace.Root, path.Join(ownerPath, requested))
 	default:
+		if r.URL.Query().Get("format") == "jpg" {
+			sharedPreviewHandler().downloadHEIFAsJPEG(w, r, file, info, path.Join(ownerPath, requested), workspace.Root, true)
+			return
+		}
 		serveOriginal(w, r, file, info, info.Name())
 	}
 }
@@ -271,7 +275,7 @@ func serveSharedMedia(w http.ResponseWriter, r *http.Request, file storage.File,
 	if query.Get("view") == "thumbnail" {
 		h := sharedPreviewHandler()
 		if media.kind == "image" || media.kind == "video" && h.ffmpeg != "" {
-			h.serveJPEG(w, r, file, info, name, thumbnailEdge, root, true)
+			h.serveJPEG(w, r, file, info, name, thumbnailEdge, root, true, "")
 			return
 		}
 		errorJSON(w, http.StatusUnsupportedMediaType, "This file is available as an original download.")
@@ -289,7 +293,7 @@ func serveSharedMedia(w http.ResponseWriter, r *http.Request, file storage.File,
 		serveInlineMedia(w, r, file, info, media, path.Base(name))
 		return
 	} else if h := sharedPreviewHandler(); h.canRenderImage(media) {
-		h.serveJPEG(w, r, file, info, name, edge, root, true)
+		h.serveJPEG(w, r, file, info, name, edge, root, true, "")
 		return
 	}
 	errorJSON(w, http.StatusUnsupportedMediaType, "This file is available as an original download.")

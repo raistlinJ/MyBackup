@@ -10,6 +10,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io/fs"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -391,6 +392,21 @@ func TestTiledHEIFThumbnailAndPreview(t *testing.T) {
 	photo, err := jpeg.DecodeConfig(cached.Body)
 	if err != nil || photo.Width != 480 || photo.Height != 360 {
 		t.Fatalf("cached thumbnail: %dx%d, %v", photo.Width, photo.Height, err)
+	}
+	const download = "/api/file?path=Camera+photo.HEIC&download=1"
+	heic := request(t, mux, http.MethodGet, download, "", http.StatusOK)
+	disposition, params, _ := mime.ParseMediaType(heic.Header().Get("Content-Disposition"))
+	if disposition != "attachment" || params["filename"] != "Camera photo.HEIC" || !bytes.Equal(heic.Body.Bytes(), original) {
+		t.Fatalf("original download did not preserve the HEIC: %v", heic.Header())
+	}
+	jpg := request(t, mux, http.MethodGet, download+"&format=jpg", "", http.StatusOK)
+	disposition, params, _ = mime.ParseMediaType(jpg.Header().Get("Content-Disposition"))
+	if disposition != "attachment" || params["filename"] != "Camera photo.jpg" || jpg.Header().Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("invalid JPG download headers: %v", jpg.Header())
+	}
+	photo, err = jpeg.DecodeConfig(jpg.Body)
+	if err != nil || photo.Width != 2560 || photo.Height != 1920 {
+		t.Fatalf("full-size JPG download: %dx%d, %v", photo.Width, photo.Height, err)
 	}
 }
 

@@ -112,7 +112,7 @@ function fileRow(item, canReplace, selectable) {
     <td role="cell" class="guest-file-name"><div class="file-select-name">${checkbox}<div>${name}</div></div></td>
     <td role="cell" class="guest-file-size secondary-cell nowrap">${folder ? '—' : size(item.size)}</td>
     <td role="cell" class="actions">${folder ? '' : `<div class="row">
-      <a class="button secondary small" href="${escape(endpoint(item.path, true))}" aria-label="Download ${escape(item.name)}" download>Download</a>
+      ${photoDownloadButton(item, endpoint(item.path, true), {appearance: 'secondary small', label: 'Download'})}
       ${canReplace ? `<button type="button" class="button plain small" data-replace-path="${escape(item.path)}" aria-label="Replace ${escape(item.name)}">Replace</button>` : ''}
     </div>`}</td>
   </tr>`;
@@ -250,7 +250,7 @@ function renderMedia() {
   const {signal} = viewer.previewRequest;
 
   mediaDialog.querySelector('h2').textContent = item.name;
-  mediaDialog.querySelector('[download]').href = endpoint(item.path, true);
+  mediaDialog.querySelector('[data-photo-download]').innerHTML = photoDownloadButton(item, endpoint(item.path, true), {appearance: 'secondary'});
   mediaDialog.querySelector('[data-media-details]').textContent = `${size(item.size)} · Modified ${date(item.modified)}`;
   mediaDialog.querySelector('[data-image-error]').hidden = true;
   mediaNavigation.hidden = viewer.items.length < 2;
@@ -595,7 +595,7 @@ mediaPreview.addEventListener('click', (event) => {
   if (button) zoomFullImage(mediaViewer, mediaDialog, button.dataset.value);
 });
 mediaDialog.addEventListener('keydown', (event) => {
-  if (!mediaViewer || handleFullImageEscape(event, mediaViewer, mediaDialog)) return;
+  if (!mediaViewer || event.defaultPrevented || openDownloadOptions(mediaDialog) || handleFullImageEscape(event, mediaViewer, mediaDialog)) return;
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   if (event.target.closest('audio, video, .full-image-viewport')) return;
   if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;

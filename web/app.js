@@ -168,9 +168,10 @@ function rowSwipeActions(label, action, value, glyph, removeLabel) {
 }
 
 function download(item, compact = false) {
-  const url = escape(endpoint('file', item.path, {download: '1'}));
-  const label = compact ? ` aria-label="Download ${escape(item.name)}" title="Download ${escape(item.name)}"` : '';
-  return `<a class="button ${compact ? 'plain small icon-only' : 'primary'}" href="${url}"${label}>${icon('download')}${compact ? '' : 'Download original'}</a>`;
+  return photoDownloadButton(item, endpoint('file', item.path, {download: '1'}), {
+    appearance: compact ? 'plain small icon-only' : 'primary',
+    glyph: icon('download'), iconOnly: compact,
+  });
 }
 
 async function api(path, {method = 'GET', body, signal, keepalive = false} = {}) {
@@ -2758,7 +2759,7 @@ document.addEventListener('error', (event) => {
 bindImageSwipe(dialog, moveImage);
 dialog.addEventListener('keydown', (event) => {
   const viewer = imageViewer;
-  if (!viewer) return;
+  if (!viewer || event.defaultPrevented || openDownloadOptions(dialog)) return;
   if (handleFullImageEscape(event, viewer, dialog)) return;
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   if (event.target.closest('.full-image-viewport')) return;

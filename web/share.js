@@ -5,6 +5,7 @@
 const claim = document.querySelector('#share-claim');
 const claimForm = document.querySelector('#claim-form');
 const content = document.querySelector('#share-content');
+const shareAppLink = document.querySelector('#share-app-link');
 const replaceDialog = document.querySelector('#share-replace');
 const replaceForm = document.querySelector('#replace-form');
 const cancelReplace = document.querySelector('#cancel-replace');
@@ -241,6 +242,7 @@ async function request(url, options = {}) {
 function unavailable(title, message) {
   clearImagePreviewCache();
   clearJPGDownloads();
+  shareAppLink.hidden = true;
   content.setAttribute('aria-busy', 'false');
   content.innerHTML = `<div class="surface panel stack share-claim">
     <h1>${escape(title)}</h1><p class="subtle" role="status">${escape(message)}</p>
@@ -764,6 +766,8 @@ function listing(share) {
   const writable = share.mode === 'write';
   const collection = share.kind === 'collection';
   const selectable = collection || share.kind === 'folder';
+  shareAppLink.href = appStoreURL;
+  shareAppLink.hidden = !selectable;
   const canUpload = writable && (share.kind === 'folder' || (collection && !share.path));
   const files = sortedShareItems(share.items || []);
   const canSelectMedia = canSaveToPhotos && files.some((item) => item.mediaType);
@@ -832,10 +836,7 @@ function listing(share) {
     </div>
     ${selectable ? selectionBar() : ''}
     </section>
-    ${selectable ? `<aside class="share-app-promo">
-      <span>Back up your photos and videos to your own SFTP server.</span>
-      <a href="${appStoreURL}">Get MyBackup on the App Store</a>
-    </aside>` : ''}`;
+    ${selectable ? `<p class="share-app-promo">Back up your photos and videos to your own SFTP server.</p>` : ''}`;
   showShareView(currentView);
   updateMediaFilter(mediaFilter);
   updateShareSelection();
@@ -1262,6 +1263,7 @@ function openLocation(focusHeading = false) {
   content.hidden = awaitingClaim;
   claim.hidden = !awaitingClaim;
   if (awaitingClaim) {
+    shareAppLink.hidden = true;
     listingRequest?.abort();
     selectedPaths.clear();
     feedback(document.querySelector('#claim-error'), '');

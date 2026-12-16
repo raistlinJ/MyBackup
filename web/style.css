@@ -553,7 +553,9 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
   margin: 0 auto;
   padding: max(var(--share-padding), env(safe-area-inset-top)) max(var(--share-padding), env(safe-area-inset-right)) max(var(--share-padding), env(safe-area-inset-bottom)) max(var(--share-padding), env(safe-area-inset-left));
 }
-.public-share > .brand { margin-bottom: 25px; }
+.share-page-top { flex-wrap: nowrap; margin-bottom: 25px; }
+.share-page-top .brand { align-self: center; }
+#share-app-link { color: var(--green-dark); white-space: nowrap; }
 .share-brand-icon { display: grid; place-items: center; }
 .share-claim { max-width: 510px; margin: clamp(16px, 5vw, 52px) auto 0; padding: clamp(18px, 4vw, 28px); }
 .share-claim h1 { font-size: clamp(1.7rem, 4vw, 2.45rem); }
@@ -613,22 +615,16 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
 .share-upload label { flex: 1 1 245px; min-width: 0; }
 .share-upload :is(.form-error, .upload-photo-format) { width: 100%; }
 .share-app-promo {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 0 10px;
   margin-top: 20px;
   color: var(--muted);
   font-size: .85rem;
   line-height: 1.5;
   text-align: center;
 }
-.share-app-promo a { padding-block: 6px; color: var(--green-dark); font-weight: 650; text-underline-offset: .15em; }
 
 @media (max-width: 680px) {
   .public-share { --share-padding: 14px; padding-bottom: max(22px, env(safe-area-inset-bottom)); }
-  .public-share > .brand { margin-bottom: 16px; }
+  .share-page-top { margin-bottom: 16px; }
   .public-share .share-claim .button, .public-share .share-upload .button { width: 100%; }
   .public-share .page-header h1 { font-size: clamp(1.6rem, 6.5vw, 2rem); }
   .public-share .page-header > .pill { margin-top: 2px; }

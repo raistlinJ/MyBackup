@@ -552,21 +552,33 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
 .share-claim { max-width: 510px; margin: clamp(16px, 5vw, 52px) auto 0; padding: clamp(18px, 4vw, 28px); }
 .share-claim h1 { font-size: clamp(1.7rem, 4vw, 2.45rem); }
 .public-share .page-header > div { min-width: 0; }
-.share-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: 12px 0; }
+.share-controls { border-bottom: 1px solid var(--line); gap: 0 10px; margin: 12px 0; }
+.share-tabs { display: flex; gap: 4px; }
+.share-sort { display: flex; align-items: center; gap: 7px; margin: 4px 0; font-size: .85rem; color: var(--muted); }
+.share-sort select { margin: 0; min-height: 36px; width: auto; }
 .share-tabs a { display: grid; min-height: 44px; place-items: center; padding: 0 16px; border-bottom: 2px solid transparent; color: var(--muted); font-weight: 650; text-decoration: none; }
 .share-tabs a:hover { color: var(--green-dark); }
 .share-tabs a[aria-current="page"] { border-color: var(--green); color: var(--green-dark); }
 .share-media-folders { margin-bottom: 12px; }
 .share-media-folders a { max-width: 100%; }
+.share-media-controls { margin: 0 0 10px; }
 .share-media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 145px), 1fr)); gap: 10px; }
-.share-media-tile { min-width: 0; padding: 0; overflow: hidden; text-align: left; cursor: pointer; }
+.share-media-entry { min-width: 0; position: relative; }
+.share-media-tile { width: 100%; height: 100%; min-width: 0; padding: 0; overflow: hidden; text-align: left; cursor: pointer; }
 .share-media-tile:hover { border-color: var(--green); }
+.share-media-entry:has(input:checked) .share-media-tile { outline: 2px solid var(--green); outline-offset: -2px; }
+.share-media-checkbox { position: absolute; top: 6px; right: 6px; border-radius: 50%; background: var(--white); box-shadow: var(--shadow); }
+.share-batch-status { flex-basis: 100%; overflow-wrap: anywhere; }
 .share-media-art { position: relative; display: grid; place-items: center; aspect-ratio: 1; background: var(--green-soft); color: var(--green-dark); }
 .share-media-art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.share-media-art img:not([data-thumbnail-ready]) { opacity: 0; }
+.share-thumbnail-loading { font-size: .85rem; color: var(--muted); }
+.share-thumbnail-loading:not([hidden]) ~ .share-play { visibility: hidden; }
 .share-media-name { display: block; padding: 8px 10px; font-size: .86rem; }
 .share-play { position: absolute; right: 8px; bottom: 8px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: #182b25d9; color: var(--white); font-size: .8rem; }
 .share-list { margin: 11px 0 16px; }
 .share-list .file-select-name > div { min-width: 0; }
+.guest-file-date-mobile { display: none; }
 .share-feedback { margin: 10px 0; color: var(--green-dark); }
 .share-contributions { margin-bottom: 12px; }
 .share-contributions > summary { cursor: pointer; }
@@ -599,6 +611,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
   .public-share .share-feedback, .public-share .form-error, #share-replace .form-error { overflow-wrap: anywhere; }
   .public-share .button, #share-replace .button { min-height: 44px; }
   .public-share .share-select { min-width: 44px; min-height: 44px; }
+  .share-sort select { min-height: 44px; }
   .guest-file-table, .guest-file-table thead, .guest-file-table thead tr, .guest-file-table tbody { display: block; }
   .guest-file-table thead th:first-child { display: block; padding: 1px 12px; }
   .guest-file-table thead :is(.secondary-cell, .actions) { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); display: block; white-space: nowrap; }
@@ -608,6 +621,8 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
   .guest-file-table .guest-file-name { grid-column: 1 / -1; min-width: 0; }
   .guest-file-table .guest-file-name a { min-height: 44px; }
   .guest-file-table .guest-file-size { display: block; color: var(--muted); }
+  .guest-file-table .guest-file-modified { display: none; }
+  .guest-file-date-mobile { display: block; font-size: .82rem; }
   .guest-file-table .guest-folder-row :is(.guest-file-size, .actions) { display: none; }
   .guest-file-table .actions > .row { gap: 4px; }
   .public-share .share-upload { flex-direction: column; align-items: stretch; }

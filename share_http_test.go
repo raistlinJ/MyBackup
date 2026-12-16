@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -336,8 +337,8 @@ func TestPublicShares(t *testing.T) {
 		checkDefault(folderLink, true)
 		checkDefault(fileLink, true)
 		checkDefault(open(create("read", "Empty")), false)
-		if items := call(guest, "GET", folderLink+"?path=Nested", "", "", 200); !bytes.Contains(items, []byte(`"kind":"file","media":"image"`)) {
-			t.Fatalf("shared photo should retain its file kind and have a media kind: %s", items)
+		if items := call(guest, "GET", folderLink+"?path=Nested", "", "", 200); !bytes.Contains(items, []byte(`"kind":"file","media":"image","mediaType":"image/png"`)) {
+			t.Fatalf("shared photo should include its original media type: %s", items)
 		}
 		if data := call(guest, "GET", fileLink+"/file?view=preview", "", "", 200); !bytes.Equal(data, original.Bytes()) {
 			t.Fatal("direct image preview did not return the original PNG")
@@ -720,6 +721,20 @@ func testSharedFolderRoutes(t *testing.T, vault *storage.Workspace, owner, membe
 	}
 	assertStored(call(otherGuest, "PUT", writeLink+"/file?path=Mixed%2Fphoto.heic&photos=1", string(heic), "", 201), "Mixed/photo.heic", string(heic))
 	assertStored(call(otherGuest, "PUT", writeLink+"/file?path=Mixed%2Fnotes.txt", "mixed notes", "", 201), "Mixed/notes.txt", "mixed notes")
+	type sharedMedia struct{ Name, MediaType string }
+	for _, check := range []struct{ query, name, mediaType string }{
+		{"", "owner.mov", "video/quicktime"},
+		{"?path=Mixed", "photo.heic", "image/heic"},
+	} {
+		response := call(guest, "GET", readLink+check.query, "", "", 200)
+		var listing struct{ Items []sharedMedia }
+		if err := json.Unmarshal(response, &listing); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(listing.Items, sharedMedia{Name: check.name, MediaType: check.mediaType}) {
+			t.Fatalf("expected %s to be listed with type %s: %s", check.name, check.mediaType, response)
+		}
+	}
 	call(guest, "PUT", readLink+"/file?path=denied.jpg&photos=1", "denied", "", 403)
 	if data := call(guest, "GET", readLink+"/file?path=Mixed%2Fphoto.heic", "", "", 200); !bytes.Equal(data, heic) {
 		t.Fatal("the guest HEIC download differed from the original upload")

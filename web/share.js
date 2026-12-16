@@ -14,17 +14,31 @@ const mediaNavigation = mediaDialog.querySelector('.image-navigation');
 const previousMedia = mediaNavigation.querySelector('[data-media-step="-1"]');
 const nextMedia = mediaNavigation.querySelector('[data-media-step="1"]');
 const fullSizeButton = mediaDialog.querySelector('[data-action="toggle-full-size"]');
+const saveToPhotosButton = mediaDialog.querySelector('[data-action="save-to-photos"]');
+const saveToPhotosStatus = mediaDialog.querySelector('[data-save-to-photos-status]');
+const canSaveToPhotos = typeof navigator.share === 'function' && typeof navigator.canShare === 'function' &&
+  (/iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
 const mediaLabels = {image: 'Photo', video: 'Video', audio: 'Audio'};
 const dates = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle: 'short'});
 const sizes = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1});
+const names = new Intl.Collator(undefined, {numeric: true, sensitivity: 'base'});
+const shareSortOptions = {
+  'name-asc': 'Name (A–Z)', 'name-desc': 'Name (Z–A)',
+  'modified-desc': 'Modified (newest)', 'modified-asc': 'Modified (oldest)',
+  'size-desc': 'Size (largest)', 'size-asc': 'Size (smallest)',
+};
 const escapes = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'};
 const guestPreviewCacheAge = 60_000;
 let shareId = '';
 let shareExpiresAt = Infinity;
 let currentPath = '';
 let currentView = '';
+let shareSort = 'name-asc';
 let currentFiles = new Map();
 const selectedPaths = new Set();
+const selectedMedia = new Set();
+let selectingMedia = false;
+let batchPhotoSave;
 let listingRequest;
 let mediaViewer;
 let replacementPath;
@@ -32,6 +46,10 @@ let uploading = false;
 
 function escape(value) {
   return String(value ?? '').replace(/[&<>"']/g, (character) => escapes[character]);
+}
+
+function pathAttribute(path) {
+  return escape(path).replaceAll('\r', '&#13;');
 }
 
 function date(value) {
@@ -45,6 +63,32 @@ function size(bytes) {
   return `${sizes.format(bytes / 1024 ** index)} ${units[index]}`;
 }
 
+function sortedShareItems(items) {
+  const [field, order] = shareSort.split('-');
+  const sortValue = field === 'modified' ? (item) => Date.parse(item.modified) || 0 : (item) => item.size;
+  return [...items].sort((a, b) => {
+    const foldersFirst = Number(b.kind === 'folder') - Number(a.kind === 'folder');
+    if (foldersFirst) return foldersFirst;
+    const byName = names.compare(a.name, b.name) || a.name.localeCompare(b.name);
+    const compared = field === 'name' ? byName : sortValue(a) - sortValue(b);
+    return (order === 'desc' ? -compared : compared) || byName;
+  });
+}
+
+function sortShare(value) {
+  if (!Object.hasOwn(shareSortOptions, value)) return;
+  shareSort = value;
+  const files = sortedShareItems(currentFiles.values());
+  currentFiles = new Map(files.map((item) => [item.path, item]));
+  for (const container of content.querySelectorAll('[data-share-order]')) {
+    const entries = new Map(Array.from(container.children, (entry) => [entry.dataset.sharePath, entry]));
+    for (const {path} of files) {
+      const entry = entries.get(path);
+      if (entry) container.append(entry);
+    }
+  }
+}
+
 function address(path = '', view = currentView) {
   const parameters = new URLSearchParams({id: shareId});
   if (path) parameters.set('path', path);
@@ -55,6 +99,7 @@ function address(path = '', view = currentView) {
 function setShareId(id) {
   if (id !== shareId) {
     selectedPaths.clear();
+    shareSort = 'name-asc';
     clearImagePreviewCache();
     clearJPGDownloads();
     shareExpiresAt = Infinity;
@@ -112,14 +157,21 @@ function breadcrumbs(name, path) {
 
 function fileRow(item, canReplace, selectable) {
   const folder = item.kind === 'folder';
+  const path = pathAttribute(item.path);
   const checkbox = selectable ? `<label class="share-select"><input type="checkbox" data-select-shared-path
-    value="${escape(item.path).replaceAll('\r', '&#13;')}" aria-label="Select ${escape(item.name)}"${selectedPaths.has(item.path) ? ' checked' : ''}></label>` : '';
-  const name = folder
-    ? `<a class="item break" data-share-folder-link href="${escape(address(item.path))}">${escape(item.name)}</a><span class="path-label">Folder</span>`
-    : `<strong class="break">${escape(item.name)}</strong>`;
-  return `<tr role="row"${folder ? ' class="guest-folder-row"' : ''}>
+    value="${path}" aria-label="Select ${escape(item.name)}"${selectedPaths.has(item.path) ? ' checked' : ''}></label>` : '';
+  let name = `<strong class="break">${escape(item.name)}</strong>`;
+  if (folder) {
+    name = `<a class="item break" data-share-folder-link href="${escape(address(item.path))}">${escape(item.name)}</a><span class="path-label">Folder</span>`;
+  } else if (item.media) {
+    name = `<button type="button" class="item break" data-preview-path="${path}">${escape(item.name)}</button>`;
+  }
+  const modified = escape(date(item.modified));
+  return `<tr role="row" data-share-path="${path}"${folder ? ' class="guest-folder-row"' : ''}>
     <td role="cell" class="guest-file-name"><div class="file-select-name">${checkbox}<div>${name}</div></div></td>
-    <td role="cell" class="guest-file-size secondary-cell nowrap">${folder ? '—' : size(item.size)}</td>
+    <td role="cell" class="guest-file-modified secondary-cell nowrap">${modified}</td>
+    <td role="cell" class="guest-file-size secondary-cell">${folder ? '—' : `<span class="nowrap">${size(item.size)}</span>`}
+      <span class="guest-file-date-mobile">${modified}</span></td>
     <td role="cell" class="actions">${folder ? '' : `<div class="row">
       ${photoDownloadButton(item, endpoint(item.path, true), {appearance: 'secondary small', label: 'Download'})}
       ${canReplace ? `<button type="button" class="button plain small" data-replace-path="${escape(item.path)}" aria-label="Replace ${escape(item.name)}">Replace</button>` : ''}
@@ -165,6 +217,7 @@ function setVisibleSelection(checked) {
 }
 
 function showShareView(view) {
+  if (view !== 'media' && selectingMedia) setMediaSelection(false);
   currentView = view;
   for (const link of content.querySelectorAll('[data-share-view]')) {
     if (link.dataset.shareView === view) link.setAttribute('aria-current', 'page');
@@ -180,23 +233,86 @@ function showShareView(view) {
   }
 }
 
+function resetBatchPhotoSave() {
+  batchPhotoSave?.controller.abort();
+  batchPhotoSave = undefined;
+  feedback(content.querySelector('[data-batch-save-status]'), '');
+}
+
+function updateMediaSelection() {
+  const bar = content.querySelector('[data-media-selection-bar]');
+  if (!bar) return;
+  const all = content.querySelector('[data-select-all-media]');
+  const count = selectedMedia.size;
+  all.textContent = count === content.querySelectorAll('[data-select-media]').length ? 'Clear Selection' : 'Select All';
+  bar.hidden = !count;
+  bar.querySelector('[data-media-selection-count]').textContent = `${count} selected`;
+  bar.querySelector('[data-save-selected-media]').disabled = !count;
+}
+
+function selectAllMedia(checked) {
+  selectedMedia.clear();
+  for (const input of content.querySelectorAll('[data-select-media]')) {
+    input.checked = checked;
+    if (checked) selectedMedia.add(input.value);
+  }
+  resetBatchPhotoSave();
+  updateMediaSelection();
+}
+
+function setMediaSelection(enabled) {
+  if (selectingMedia === enabled) return;
+  selectingMedia = enabled;
+  if (!enabled) selectAllMedia(false);
+  const toggle = content.querySelector('[data-toggle-media-selection]');
+  if (!toggle) return;
+  toggle.textContent = enabled ? 'Done' : 'Select';
+  content.querySelector('[data-select-all-media]').hidden = !enabled;
+  for (const input of content.querySelectorAll('[data-select-media]')) {
+    input.parentElement.hidden = !enabled;
+    input.parentElement.previousElementSibling.tabIndex = enabled ? -1 : 0;
+  }
+  if (enabled) updateMediaSelection();
+}
+
 function mediaGallery(files) {
   const folders = files.filter((item) => item.kind === 'folder');
   const media = files.filter((item) => item.media);
+  const canSelect = canSaveToPhotos && media.some((item) => item.mediaType);
   const tiles = media.map((item) => {
+    const path = pathAttribute(item.path);
     const label = mediaLabels[item.media] || 'Media';
-    const thumbnail = item.media === 'image' || item.media === 'video'
-      ? `<img data-share-thumbnail src="${escape(mediaEndpoint(item.path, 'thumbnail'))}" alt="" loading="lazy" decoding="async">` : '';
-    return `<button type="button" class="surface share-media-tile" data-preview-path="${escape(item.path).replaceAll('\r', '&#13;')}">
-      <span class="share-media-art" aria-hidden="true">${label}${thumbnail}${item.media === 'video' ? '<span class="share-play">▶</span>' : ''}</span>
-      <span class="share-media-name break">${escape(item.name)}</span>
-    </button>`;
+    const hasThumbnail = item.media === 'image' || item.media === 'video';
+    const thumbnail = hasThumbnail
+      ? `<span class="share-thumbnail-loading" data-thumbnail-loading>Loading…</span>
+        <img data-share-thumbnail src="${escape(mediaEndpoint(item.path, 'thumbnail'))}" alt="" loading="lazy" decoding="async">` : '';
+    return `<div class="share-media-entry" data-share-path="${path}">
+      <button type="button" class="surface share-media-tile" data-preview-path="${path}">
+        <span class="share-media-art" aria-hidden="true"><span data-thumbnail-fallback${hasThumbnail ? ' hidden' : ''}>${label}</span>
+          ${thumbnail}${item.media === 'video' ? '<span class="share-play">▶</span>' : ''}</span>
+        <span class="share-media-name break">${escape(item.name)}</span>
+      </button>
+      ${canSelect && item.mediaType ? `<label class="share-select share-media-checkbox" hidden><input type="checkbox" data-select-media
+        value="${path}" aria-label="Select ${escape(item.name)}"></label>` : ''}
+    </div>`;
   });
   return `
-    ${folders.length ? `<nav class="row share-media-folders" aria-label="Shared folders">${folders.map((item) =>
-      `<a class="button secondary small break" data-share-folder-link href="${escape(address(item.path))}">${escape(item.name)}</a>`).join('')}</nav>` : ''}
-    ${tiles.length ? `<div class="share-media-grid">${tiles.join('')}</div>` :
-      '<div class="surface empty"><h2>No media in this folder</h2></div>'}`;
+    ${folders.length ? `<nav class="row share-media-folders" aria-label="Shared folders" data-share-order>${folders.map((item) =>
+      `<a class="button secondary small break" data-share-path="${pathAttribute(item.path)}" data-share-folder-link href="${escape(address(item.path))}">${escape(item.name)}</a>`).join('')}</nav>` : ''}
+    ${canSelect ? `<div class="row share-media-controls">
+      <button type="button" class="button secondary small" data-toggle-media-selection>Select</button>
+      <button type="button" class="button plain small" data-select-all-media hidden>Select All</button>
+    </div>` : ''}
+    ${tiles.length ? `<div class="share-media-grid" data-share-order>${tiles.join('')}</div>` :
+      '<div class="surface empty"><h2>No media in this folder</h2></div>'}
+    ${canSelect ? `<div class="row spread share-selection-bar" data-media-selection-bar hidden>
+      <strong data-media-selection-count role="status"></strong>
+      <div class="row">
+        <button type="button" class="button plain small" data-clear-selected-media>Clear</button>
+        <button type="button" class="button primary small" data-save-selected-media>Save to Photos</button>
+      </div>
+      <p class="quiet share-batch-status" data-batch-save-status role="status" hidden></p>
+    </div>` : ''}`;
 }
 
 function sharedImageSources(item, full = false) {
@@ -271,6 +387,72 @@ function moveMedia(direction) {
   renderMedia(direction);
 }
 
+async function saveOriginalsToPhotos(items, job, button, output, fromSelection = false) {
+  if (!items.length || button.disabled) return;
+  const {signal} = job.controller;
+  const alreadyPrepared = !!job.files;
+  const multiple = items.length > 1;
+  const ready = `${multiple ? 'Originals' : 'Original'} ready. Tap Save to Photos again.`;
+  const fallback = fromSelection ? 'Try a different selection or download the originals from Files.' : 'Use Download original.';
+  button.disabled = true;
+  feedback(output, '');
+  try {
+    if (!alreadyPrepared) {
+      const files = [];
+      for (const [index, item] of items.entries()) {
+        feedback(output, multiple ? `Preparing original ${index + 1} of ${items.length}…` : 'Preparing original…');
+        const response = await fetch(endpoint(item.path, true), {cache: 'no-store', signal});
+        if (!response.ok) {
+          const problem = await response.json().catch(() => ({}));
+          if (!signal.aborted) feedback(output, `${multiple ? `${item.name} · ` : ''}${problem.error || 'Couldn’t load the original. Try again.'}`);
+          return;
+        }
+        const blob = await response.blob();
+        signal.throwIfAborted();
+        files.push(new File([blob], item.name, {type: item.mediaType, lastModified: Date.parse(item.modified)}));
+      }
+      job.files = files;
+    }
+    const data = {files: job.files};
+    if (!navigator.canShare(data)) {
+      job.files = undefined;
+      feedback(output, `Your browser can’t share ${multiple ? 'this selection' : 'this file'}. ${fallback}`);
+      return;
+    }
+    // Safari can require a fresh tap if downloading the original outlasts the gesture.
+    if (navigator.userActivation?.isActive === false) {
+      feedback(output, ready);
+      return;
+    }
+    feedback(output, '');
+    await navigator.share(data);
+    job.files = undefined;
+  } catch (error) {
+    if (signal.aborted || error.name === 'AbortError') return;
+    if (error.name === 'NotAllowedError' && job.files && !alreadyPrepared) {
+      feedback(output, ready);
+    } else {
+      const message = job.files ? 'Couldn’t open the share sheet.' : 'Couldn’t prepare the original download.';
+      job.files = undefined;
+      feedback(output, `${message} ${fallback}`);
+    }
+  } finally {
+    if (!signal.aborted) button.disabled = false;
+  }
+}
+
+function saveMediaToPhotos() {
+  const viewer = mediaViewer;
+  if (!viewer || saveToPhotosButton.hidden) return;
+  saveOriginalsToPhotos([viewer.items[viewer.index]], viewer.photoSave, saveToPhotosButton, saveToPhotosStatus);
+}
+
+function saveSelectedMedia(button) {
+  const items = [...currentFiles.values()].filter((item) => selectedMedia.has(item.path));
+  batchPhotoSave ??= {controller: new AbortController()};
+  saveOriginalsToPhotos(items, batchPhotoSave, button, content.querySelector('[data-batch-save-status]'), true);
+}
+
 function renderMedia(direction = 1) {
   const viewer = mediaViewer;
   const item = viewer.items[viewer.index];
@@ -278,12 +460,16 @@ function renderMedia(direction = 1) {
   stopFullImagePreview(viewer);
   viewer.previewRequest?.abort();
   viewer.previewRequest = new AbortController();
+  viewer.photoSave = {controller: viewer.previewRequest};
   const {signal} = viewer.previewRequest;
 
   mediaDialog.querySelector('h2').textContent = item.name;
   mediaDialog.querySelector('[data-photo-download]').innerHTML = photoDownloadButton(item, endpoint(item.path, true), {appearance: 'secondary'});
   mediaDialog.querySelector('[data-media-details]').textContent = `${size(item.size)} · Modified ${date(item.modified)}`;
   mediaDialog.querySelector('[data-image-error]').hidden = true;
+  saveToPhotosButton.hidden = !canSaveToPhotos || !item.mediaType;
+  saveToPhotosButton.disabled = false;
+  feedback(saveToPhotosStatus, '');
   mediaNavigation.hidden = viewer.items.length < 2;
   previousMedia.disabled = viewer.index === 0;
   nextMedia.disabled = viewer.index === viewer.items.length - 1;
@@ -292,7 +478,8 @@ function renderMedia(direction = 1) {
   fullSizeButton.hidden = !heic;
   if (focused === previousMedia && previousMedia.disabled) nextMedia.focus({preventScroll: true});
   if (focused === nextMedia && nextMedia.disabled) previousMedia.focus({preventScroll: true});
-  if ((focused === fullSizeButton && !heic) || mediaPreview.contains(focused) || !focused.isConnected) {
+  if ((focused === fullSizeButton && !heic) || (focused === saveToPhotosButton && saveToPhotosButton.hidden) ||
+      mediaPreview.contains(focused) || !focused.isConnected) {
     (heic ? fullSizeButton : mediaDialog.querySelector('.dialog-close')).focus({preventScroll: true});
   }
 
@@ -328,13 +515,14 @@ function renderMedia(direction = 1) {
 }
 
 function listing(share) {
+  setMediaSelection(false);
   const expires = Date.parse(share.expiresAt);
   shareExpiresAt = expires > 0 ? expires : Infinity;
   const writable = share.mode === 'write';
   const collection = share.kind === 'collection';
   const selectable = collection || share.kind === 'folder';
   const canUpload = writable && (share.kind === 'folder' || (collection && !share.path));
-  const files = share.items || [];
+  const files = sortedShareItems(share.items || []);
   currentPath = share.path;
   currentView ||= share.mediaOnly ? 'media' : 'files';
   currentFiles = new Map(files.map((item) => [item.path, item]));
@@ -342,10 +530,16 @@ function listing(share) {
       <div><h1 class="break" tabindex="-1">${escape(share.name)}</h1><p class="subtle">Access ends ${escape(date(share.expiresAt))}.</p></div>
       <span class="pill">${writable ? (selectable ? 'Uploads allowed' : 'Replacement allowed') : 'Read-only'}</span>
     </header>
-    <nav class="share-tabs" aria-label="Share views">
-      <a data-share-view="media" href="${escape(address(share.path, 'media'))}">Media</a>
-      <a data-share-view="files" href="${escape(address(share.path, 'files'))}">Files</a>
-    </nav>
+    <div class="row spread share-controls">
+      <nav class="share-tabs" aria-label="Share views">
+        <a data-share-view="media" href="${escape(address(share.path, 'media'))}">Media</a>
+        <a data-share-view="files" href="${escape(address(share.path, 'files'))}">Files</a>
+      </nav>
+      <label class="share-sort">Sort by
+        <select data-share-sort>${Object.entries(shareSortOptions).map(([value, label]) =>
+          `<option value="${value}"${shareSort === value ? ' selected' : ''}>${label}</option>`).join('')}</select>
+      </label>
+    </div>
     ${breadcrumbs(share.name, share.path)}
     <p class="share-feedback" id="upload-feedback" role="status" hidden></p>
     ${canUpload ? `<details class="surface panel share-contributions" aria-label="Upload to share">
@@ -372,8 +566,9 @@ function listing(share) {
       ${files.length ? `<div class="surface table-panel"><table class="data-table guest-file-table" role="table" aria-label="Shared files">
         <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">${selectable ? `<div class="file-select-name"><label class="share-select" title="Select all in this folder">
           <input type="checkbox" id="select-shared-folder" aria-label="Select all in this folder"></label>Name</div>` : 'Name'}</th>
+          <th scope="col" role="columnheader" class="secondary-cell">Modified</th>
           <th scope="col" role="columnheader" class="secondary-cell">Size</th><th scope="col" role="columnheader" class="actions">Actions</th></tr></thead>
-        <tbody role="rowgroup">${files.map((item) => fileRow(item, writable && !selectable, selectable)).join('')}</tbody>
+        <tbody role="rowgroup" data-share-order>${files.map((item) => fileRow(item, writable && !selectable, selectable)).join('')}</tbody>
       </table></div>` : '<div class="surface empty"><h2>This folder is empty</h2></div>'}
     </div>
     ${selectable ? selectionBar() : ''}
@@ -405,7 +600,10 @@ async function load(focusHeading = false) {
       if (focusHeading) content.querySelector('h1').focus();
     }
   } catch (error) {
-    if (!signal.aborted && location.href === source) unavailable('Share unavailable', error.message);
+    if (!signal.aborted && location.href === source) {
+      setMediaSelection(false);
+      unavailable('Share unavailable', error.message);
+    }
   } finally {
     if (listingRequest === controller) {
       listingRequest = undefined;
@@ -547,7 +745,14 @@ content.addEventListener('submit', (event) => {
 
 content.addEventListener('change', (event) => {
   const input = event.target;
-  if (input.id === 'select-shared-folder') {
+  if (input.matches('[data-share-sort]')) {
+    sortShare(input.value);
+  } else if (input.matches('[data-select-media]')) {
+    if (input.checked) selectedMedia.add(input.value);
+    else selectedMedia.delete(input.value);
+    resetBatchPhotoSave();
+    updateMediaSelection();
+  } else if (input.id === 'select-shared-folder') {
     setVisibleSelection(input.checked);
   } else if (input.matches('[data-select-shared-path]')) {
     if (input.checked) selectedPaths.add(input.value);
@@ -571,9 +776,29 @@ content.addEventListener('click', (event) => {
     }
     return;
   }
+  if (event.target.closest('[data-toggle-media-selection]')) {
+    setMediaSelection(!selectingMedia);
+    return;
+  }
+  if (event.target.closest('[data-select-all-media]')) {
+    selectAllMedia(selectedMedia.size < content.querySelectorAll('[data-select-media]').length);
+    return;
+  }
+  if (event.target.closest('[data-clear-selected-media]')) {
+    selectAllMedia(false);
+    content.querySelector('[data-select-all-media]').focus({preventScroll: true});
+    return;
+  }
+  const save = event.target.closest('[data-save-selected-media]');
+  if (save) {
+    saveSelectedMedia(save);
+    return;
+  }
   const preview = event.target.closest('[data-preview-path]');
   if (preview) {
-    openMedia(preview.dataset.previewPath);
+    const selection = selectingMedia && preview.parentElement.querySelector('[data-select-media]');
+    if (selection) selection.click();
+    else openMedia(preview.dataset.previewPath);
     return;
   }
   if (event.target.closest('#clear-share-selection')) {
@@ -593,12 +818,22 @@ content.addEventListener('click', (event) => {
   replaceDialog.showModal();
 });
 
-content.addEventListener('error', (event) => {
-  if (event.target.matches('[data-share-thumbnail]')) event.target.hidden = true;
-}, true);
+function showThumbnailResult(event) {
+  const image = event.target;
+  if (!image.matches('[data-share-thumbnail]')) return;
+  const loaded = event.type === 'load';
+  image.toggleAttribute('data-thumbnail-ready', loaded);
+  image.hidden = !loaded;
+  image.parentElement.querySelector('[data-thumbnail-loading]').hidden = true;
+  image.parentElement.querySelector('[data-thumbnail-fallback]').hidden = loaded;
+}
+
+content.addEventListener('load', showThumbnailResult, true);
+content.addEventListener('error', showThumbnailResult, true);
 
 bindImageSwipe(mediaDialog, moveMedia);
 mediaDialog.querySelector('.dialog-close').addEventListener('click', () => mediaDialog.close());
+saveToPhotosButton.addEventListener('click', saveMediaToPhotos);
 mediaNavigation.addEventListener('click', (event) => {
   const button = event.target.closest('[data-media-step]');
   if (button) moveMedia(Number(button.dataset.mediaStep));
@@ -636,6 +871,7 @@ cancelReplace.addEventListener('click', () => replaceDialog.close());
 replaceDialog.addEventListener('cancel', (event) => { if (uploading) event.preventDefault(); });
 
 function openLocation(focusHeading = false) {
+  setMediaSelection(false);
   const parameters = new URLSearchParams(location.search);
   setShareId(parameters.get('id') || '');
   currentPath = parameters.get('path') || '';

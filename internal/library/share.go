@@ -22,6 +22,7 @@ type sharedItem struct {
 	Name             string    `json:"name"`
 	Kind             string    `json:"kind"`
 	Media            string    `json:"media,omitempty"`
+	MediaType        string    `json:"mediaType,omitempty"`
 	Size             int64     `json:"size"`
 	Modified         time.Time `json:"modified"`
 	Version          string    `json:"version,omitempty"`
@@ -58,6 +59,9 @@ func sharedItemFrom(relative string, info fs.FileInfo) sharedItem {
 	} else {
 		media := mediaFor(info.Name())
 		item.Media = media.kind
+		if media.kind == "image" || media.kind == "video" {
+			item.MediaType = media.mime
+		}
 		item.ConvertedPreview = media.needsConvertedPreview()
 		item.Version = fileVersion(info)
 	}

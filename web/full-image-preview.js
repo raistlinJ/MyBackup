@@ -43,6 +43,7 @@ async function toggleFullImagePreview(viewer, dialog, name, sources, originalIma
   viewer.fullPreviewRequest = new AbortController();
   const {signal} = viewer.fullPreviewRequest;
   const toggle = dialog.querySelector('[data-action="toggle-full-size"]');
+  const defaultLabel = toggle.textContent;
   const notice = dialog.querySelector('[data-image-error]');
   notice.hidden = true;
   toggle.textContent = 'Cancel';
@@ -52,7 +53,7 @@ async function toggleFullImagePreview(viewer, dialog, name, sources, originalIma
   const loading = full.querySelector('[data-preview-loading]');
   signal.addEventListener('abort', () => {
     full.remove();
-    toggle.textContent = 'View full size';
+    toggle.textContent = defaultLabel;
   }, {once: true});
 
   try {
@@ -74,7 +75,7 @@ async function toggleFullImagePreview(viewer, dialog, name, sources, originalIma
     const viewport = full.querySelector('.full-image-viewport');
     viewport.hidden = false;
     full.querySelector('.full-image-tools').hidden = false;
-    toggle.textContent = 'Back to preview';
+    toggle.textContent = toggle.dataset.previewLabel || 'Back to preview';
     zoomFullImage(viewer, dialog, 'fit');
     const resize = new ResizeObserver(() => zoomFullImage(viewer, dialog, 'current'));
     resize.observe(viewport, {box: 'border-box'});

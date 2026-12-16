@@ -539,6 +539,9 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
 .image-navigation[aria-busy="true"] button { cursor: wait; }
 .image-announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .preview-details { margin-top: 12px; }
+.share-preview-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+#share-media-preview .share-preview-actions .button { flex: none; min-height: 40px; white-space: nowrap; }
+.share-download-icon { display: none; }
 .toast { position: fixed; right: 18px; bottom: 18px; z-index: 4; max-width: min(490px, calc(100vw - 36px)); padding: 12px 16px; border-radius: 10px; background: var(--ink); color: var(--white); box-shadow: var(--shadow); }
 
 .public-share {
@@ -554,14 +557,17 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
 .public-share .page-header > div { min-width: 0; }
 .share-controls { border-bottom: 1px solid var(--line); gap: 0 10px; margin: 12px 0; }
 .share-tabs { display: flex; gap: 4px; }
-.share-sort { display: flex; align-items: center; gap: 7px; margin: 4px 0; font-size: .85rem; color: var(--muted); }
-.share-sort select { margin: 0; min-height: 36px; width: auto; }
+.share-list-actions { gap: 6px; margin-block: 4px; }
+.share-sort-actions, .share-sort { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.share-sort { color: var(--muted); font-size: .85rem; white-space: nowrap; }
+.share-sort label { color: inherit; font-size: inherit; }
+.share-sort select { width: auto; min-width: 0; min-height: 36px; margin: 0; padding-block: 6px; border-radius: 9px; font-size: .85rem; font-weight: 620; }
+.share-sort select:hover { background-color: var(--green-soft); }
 .share-tabs a { display: grid; min-height: 44px; place-items: center; padding: 0 16px; border-bottom: 2px solid transparent; color: var(--muted); font-weight: 650; text-decoration: none; }
 .share-tabs a:hover { color: var(--green-dark); }
 .share-tabs a[aria-current="page"] { border-color: var(--green); color: var(--green-dark); }
 .share-media-folders { margin-bottom: 12px; }
 .share-media-folders a { max-width: 100%; }
-.share-media-controls { margin: 0 0 10px; }
 .share-media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 145px), 1fr)); gap: 10px; }
 .share-media-entry { min-width: 0; position: relative; }
 .share-media-tile { width: 100%; height: 100%; min-width: 0; padding: 0; overflow: hidden; text-align: left; cursor: pointer; }
@@ -612,6 +618,10 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
   .public-share .button, #share-replace .button { min-height: 44px; }
   .public-share .share-select { min-width: 44px; min-height: 44px; }
   .share-sort select { min-height: 44px; }
+  #share-media-preview .dialog-body { padding-inline: 12px; }
+  .share-preview-actions { width: 100%; gap: 5px; }
+  .share-preview-actions .button { padding-inline: 7px; font-size: .85rem; }
+  .share-preview-actions .download-format-toggle { min-width: 32px; }
   .guest-file-table, .guest-file-table thead, .guest-file-table thead tr, .guest-file-table tbody { display: block; }
   .guest-file-table thead th:first-child { display: block; padding: 1px 12px; }
   .guest-file-table thead :is(.secondary-cell, .actions) { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); display: block; white-space: nowrap; }
@@ -910,6 +920,9 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
   .topbar #account-name { display: none; }
   .description-index-label { display: none; }
   .workspace.selection-available .topbar:has(.description-index-link:not([hidden])):has(.duplicate-queue:not([hidden])) .mobile-brand { display: none; }
+  .share-preview-actions [data-photo-download] a.button { min-width: 40px; }
+  .share-download-icon { display: block; }
+  .share-preview-actions .download-label { display: none; }
 }
 @media (max-width: 420px) {
   .topbar:has(.description-index-link:not([hidden])) .mobile-brand > :last-child { display: none; }

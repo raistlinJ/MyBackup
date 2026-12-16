@@ -12,7 +12,7 @@ const jpgDownloadDialogs = new MutationObserver(mountJPGDownloadPanel);
 function photoDownloadButton(item, url, {appearance, label = 'Download original', glyph = '', iconOnly = false} = {}) {
   const accessibleName = iconOnly || label === 'Download' ? ` aria-label="Download ${escape(item.name)}"` : '';
   const tooltip = iconOnly ? ` title="Download ${escape(item.name)}"` : '';
-  const original = `<a class="button ${appearance}" href="${escape(url)}"${accessibleName}${tooltip}>${glyph}${iconOnly ? '' : label}</a>`;
+  const original = `<a class="button ${appearance}" href="${escape(url)}"${accessibleName}${tooltip}>${glyph}${iconOnly ? '' : `<span class="download-label">${label}</span>`}</a>`;
   if (!isHEIF(item)) return original;
 
   const jpeg = new URL(url, location.href);

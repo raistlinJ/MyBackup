@@ -219,6 +219,8 @@ function setVisibleSelection(checked) {
 function showShareView(view) {
   if (view !== 'media' && selectingMedia) setMediaSelection(false);
   currentView = view;
+  const selectMedia = content.querySelector('[data-toggle-media-selection]');
+  if (selectMedia) selectMedia.hidden = view !== 'media';
   for (const link of content.querySelectorAll('[data-share-view]')) {
     if (link.dataset.shareView === view) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
@@ -275,10 +277,9 @@ function setMediaSelection(enabled) {
   if (enabled) updateMediaSelection();
 }
 
-function mediaGallery(files) {
+function mediaGallery(files, canSelect) {
   const folders = files.filter((item) => item.kind === 'folder');
   const media = files.filter((item) => item.media);
-  const canSelect = canSaveToPhotos && media.some((item) => item.mediaType);
   const tiles = media.map((item) => {
     const path = pathAttribute(item.path);
     const label = mediaLabels[item.media] || 'Media';
@@ -299,10 +300,6 @@ function mediaGallery(files) {
   return `
     ${folders.length ? `<nav class="row share-media-folders" aria-label="Shared folders" data-share-order>${folders.map((item) =>
       `<a class="button secondary small break" data-share-path="${pathAttribute(item.path)}" data-share-folder-link href="${escape(address(item.path))}">${escape(item.name)}</a>`).join('')}</nav>` : ''}
-    ${canSelect ? `<div class="row share-media-controls">
-      <button type="button" class="button secondary small" data-toggle-media-selection>Select</button>
-      <button type="button" class="button plain small" data-select-all-media hidden>Select All</button>
-    </div>` : ''}
     ${tiles.length ? `<div class="share-media-grid" data-share-order>${tiles.join('')}</div>` :
       '<div class="surface empty"><h2>No media in this folder</h2></div>'}
     ${canSelect ? `<div class="row spread share-selection-bar" data-media-selection-bar hidden>
@@ -464,7 +461,10 @@ function renderMedia(direction = 1) {
   const {signal} = viewer.previewRequest;
 
   mediaDialog.querySelector('h2').textContent = item.name;
-  mediaDialog.querySelector('[data-photo-download]').innerHTML = photoDownloadButton(item, endpoint(item.path, true), {appearance: 'secondary'});
+  mediaDialog.querySelector('[data-photo-download]').innerHTML = photoDownloadButton(item, endpoint(item.path, true), {
+    appearance: 'secondary', label: 'Download',
+    glyph: '<svg class="share-download-icon" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>',
+  });
   mediaDialog.querySelector('[data-media-details]').textContent = `${size(item.size)} · Modified ${date(item.modified)}`;
   mediaDialog.querySelector('[data-image-error]').hidden = true;
   saveToPhotosButton.hidden = !canSaveToPhotos || !item.mediaType;
@@ -523,6 +523,7 @@ function listing(share) {
   const selectable = collection || share.kind === 'folder';
   const canUpload = writable && (share.kind === 'folder' || (collection && !share.path));
   const files = sortedShareItems(share.items || []);
+  const canSelectMedia = canSaveToPhotos && files.some((item) => item.mediaType);
   currentPath = share.path;
   currentView ||= share.mediaOnly ? 'media' : 'files';
   currentFiles = new Map(files.map((item) => [item.path, item]));
@@ -535,10 +536,17 @@ function listing(share) {
         <a data-share-view="media" href="${escape(address(share.path, 'media'))}">Media</a>
         <a data-share-view="files" href="${escape(address(share.path, 'files'))}">Files</a>
       </nav>
-      <label class="share-sort">Sort by
-        <select data-share-sort>${Object.entries(shareSortOptions).map(([value, label]) =>
-          `<option value="${value}"${shareSort === value ? ' selected' : ''}>${label}</option>`).join('')}</select>
-      </label>
+      <div class="row share-list-actions">
+        <div class="share-sort-actions">
+          <div class="share-sort">
+            <label for="share-sort-order">Sort by</label>
+            <select id="share-sort-order" data-share-sort>${Object.entries(shareSortOptions).map(([value, label]) =>
+              `<option value="${value}"${shareSort === value ? ' selected' : ''}>${label}</option>`).join('')}</select>
+          </div>
+          ${canSelectMedia ? '<button type="button" class="button secondary small" data-toggle-media-selection hidden>Select</button>' : ''}
+        </div>
+        ${canSelectMedia ? '<button type="button" class="button plain small" data-select-all-media hidden>Select All</button>' : ''}
+      </div>
     </div>
     ${breadcrumbs(share.name, share.path)}
     <p class="share-feedback" id="upload-feedback" role="status" hidden></p>
@@ -560,7 +568,7 @@ function listing(share) {
         </form>` : ''}
       </div>
     </details>` : ''}
-    <section data-share-panel="media" aria-label="Shared media"${currentView === 'media' ? '' : ' hidden'}>${mediaGallery(files)}</section>
+    <section data-share-panel="media" aria-label="Shared media"${currentView === 'media' ? '' : ' hidden'}>${mediaGallery(files, canSelectMedia)}</section>
     <section data-share-panel="files" aria-label="Shared files"${currentView === 'files' ? '' : ' hidden'}>
     <div class="share-list">
       ${files.length ? `<div class="surface table-panel"><table class="data-table guest-file-table" role="table" aria-label="Shared files">

@@ -63,6 +63,17 @@
       </div>
     </div>
   </dialog>
+  <dialog id="share-media-actions" class="dialog" aria-labelledby="share-media-actions-title">
+    <header class="dialog-header">
+      <h2 id="share-media-actions-title"></h2>
+      <button type="button" class="button plain dialog-close" autofocus>Close</button>
+    </header>
+    <div class="dialog-body stack">
+      <button type="button" class="button primary" data-hold-save>Save to Photos</button>
+      <a class="button secondary" data-track-download>Download original</a>
+      <p class="quiet" data-video-save-help hidden>For large videos, download the original, then open it in Files and choose Share → Save Video.</p>
+    </div>
+  </dialog>
   <dialog id="share-replace" class="dialog" aria-labelledby="share-replace-title">
     <header class="dialog-header"><h2 id="share-replace-title">Replace file</h2></header>
     <div class="dialog-body">
@@ -77,5 +88,6 @@
       </form>
     </div>
   </dialog>
+  <p id="share-toast" class="toast share-toast" role="status" hidden></p>
 </body>
 </html>

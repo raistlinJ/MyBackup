@@ -9,6 +9,10 @@ const replaceDialog = document.querySelector('#share-replace');
 const replaceForm = document.querySelector('#replace-form');
 const cancelReplace = document.querySelector('#cancel-replace');
 const mediaDialog = document.querySelector('#share-media-preview');
+const mediaActions = document.querySelector('#share-media-actions');
+const holdSave = mediaActions.querySelector('[data-hold-save]');
+const holdDownload = mediaActions.querySelector('[data-track-download]');
+const shareToast = document.querySelector('#share-toast');
 const mediaPreview = mediaDialog.querySelector('.preview');
 const mediaNavigation = mediaDialog.querySelector('.image-navigation');
 const previousMedia = mediaNavigation.querySelector('[data-media-step="-1"]');
@@ -17,8 +21,8 @@ const fullSizeButton = mediaDialog.querySelector('[data-action="toggle-full-size
 const saveToPhotosButton = mediaDialog.querySelector('[data-action="save-to-photos"]');
 const saveToPhotosStatus = mediaDialog.querySelector('[data-save-to-photos-status]');
 const saveToPhotosProgress = mediaDialog.querySelector('[data-save-to-photos-progress]');
-const canSaveToPhotos = typeof navigator.share === 'function' && typeof navigator.canShare === 'function' &&
-  (/iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
+const appleMobile = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const canSaveToPhotos = appleMobile && typeof navigator.share === 'function' && typeof navigator.canShare === 'function';
 const mediaLabels = {image: 'Photo', video: 'Video', audio: 'Audio'};
 const dates = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle: 'short'});
 const sizes = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1});
@@ -46,6 +50,9 @@ let listingRequest;
 let mediaViewer;
 let replacementPath;
 let uploading = false;
+let toastTimeout;
+let mediaPress;
+let contextItem;
 
 function escape(value) {
   return String(value ?? '').replace(/[&<>"']/g, (character) => escapes[character]);
@@ -138,6 +145,14 @@ function feedback(output, message) {
   if (!output) return;
   output.textContent = message;
   output.hidden = !message;
+}
+
+function showShareToast(message) {
+  const host = [...document.querySelectorAll('dialog[open]')].at(-1) || document.body;
+  if (shareToast.parentElement !== host) host.append(shareToast);
+  feedback(shareToast, message);
+  clearTimeout(toastTimeout);
+  toastTimeout = setTimeout(() => feedback(shareToast, ''), 4000);
 }
 
 async function request(url, options = {}) {
@@ -449,15 +464,17 @@ async function saveOriginalsToPhotos(items, job, button, {output, progress, from
   const {signal} = job.controller;
   const alreadyPrepared = !!job.files;
   const multiple = items.length > 1;
-  const ready = `${multiple ? 'Originals' : 'Original'} ready. Tap Save to Photos again.`;
-  const fallback = fromSelection ? 'Try a different selection or download the originals from Files.' : 'Use Download original.';
+  const video = !fromSelection && items[0].media === 'video';
+  const ready = `${multiple ? 'Originals' : 'Original'} ready. Tap ${button.textContent} again.${video ? ' Then choose Save Video in the share sheet.' : ''}`;
+  const fallback = video ? 'Download the original, then open it in Files and choose Share → Save Video.'
+    : fromSelection ? 'Try a different selection or download the originals from Files.' : 'Use Download to get the original.';
   button.disabled = true;
   feedback(output, '');
   try {
     if (!alreadyPrepared) {
       const files = [];
       for (const [index, item] of items.entries()) {
-        const message = multiple ? `Downloading ${index + 1} of ${items.length}` : 'Downloading original';
+        const message = multiple ? `Downloading ${index + 1} of ${items.length}` : 'Downloading original for the share sheet';
         feedback(output, `${message}…`);
         progress.hidden = false;
         progress.removeAttribute('value');
@@ -499,15 +516,19 @@ async function saveOriginalsToPhotos(items, job, button, {output, progress, from
       feedback(output, ready);
       return;
     }
-    feedback(output, '');
+    feedback(output, video ? 'Choose Save Video in the share sheet to add the original to Apple Photos.' : 'Opening share sheet…');
     await navigator.share(data);
     job.files = undefined;
+    if (!signal.aborted) {
+      feedback(output, '');
+      showShareToast(multiple ? 'All originals shared.' : 'Original shared.');
+    }
   } catch (error) {
-    if (signal.aborted || error.name === 'AbortError') return;
+    if (signal.aborted) return;
     if (error.name === 'NotAllowedError' && job.files && !alreadyPrepared) {
       feedback(output, ready);
     } else {
-      const message = job.files ? 'Couldn’t open the share sheet.' : 'Couldn’t prepare the original download.';
+      const message = job.files ? 'Sharing didn’t finish.' : 'Couldn’t prepare the original download.';
       job.files = undefined;
       feedback(output, `${message} ${fallback}`);
     }
@@ -564,6 +585,7 @@ function renderMedia(direction = 1) {
   });
   mediaDialog.querySelector('[data-media-details]').textContent = `${size(item.size)} · Modified ${date(item.modified)}`;
   mediaDialog.querySelector('[data-image-error]').hidden = true;
+  saveToPhotosButton.textContent = item.media === 'video' ? 'Save Video' : 'Save to Photos';
   saveToPhotosButton.hidden = !canSaveToPhotos || !item.mediaType;
   saveToPhotosButton.disabled = false;
   feedback(saveToPhotosStatus, '');
@@ -963,6 +985,79 @@ document.addEventListener('click', (event) => {
   setTimeout(() => { link.href = href; }, 0);
 });
 
+function mediaActionItem(target) {
+  const tile = target.closest('[data-preview-path]');
+  if (tile) return currentFiles.get(tile.dataset.previewPath);
+  const preview = target.closest('.image-preview, .full-image-canvas, video');
+  if (preview && mediaPreview.contains(preview) && mediaDialog.open) return mediaViewer?.items[mediaViewer.index];
+}
+
+function showMediaActions(item) {
+  if (mediaActions.open || !item) return;
+  contextItem = item;
+  mediaActions.querySelector('h2').textContent = item.name;
+  holdSave.textContent = item.media === 'video' ? 'Save Video' : 'Save to Photos';
+  holdSave.hidden = !canSaveToPhotos || !item.mediaType;
+  mediaActions.querySelector('[data-video-save-help]').hidden = !appleMobile || item.media !== 'video';
+  holdDownload.href = originalDownloadURL(item.path);
+  holdDownload.dataset.trackDownload = item.name;
+  mediaActions.showModal();
+}
+
+function cancelMediaPress() {
+  if (mediaPress) clearTimeout(mediaPress.timer);
+  mediaPress = undefined;
+}
+
+document.addEventListener('pointerdown', (event) => {
+  if (event.pointerType !== 'touch') return;
+  cancelMediaPress();
+  const item = event.isPrimary && mediaActionItem(event.target);
+  if (!item) return;
+  const timer = setTimeout(() => showMediaActions(item), 500);
+  mediaPress = {id: event.pointerId, x: event.clientX, y: event.clientY, timer};
+});
+
+document.addEventListener('pointermove', (event) => {
+  if (mediaPress?.id === event.pointerId && Math.hypot(event.clientX - mediaPress.x, event.clientY - mediaPress.y) > 10) {
+    cancelMediaPress();
+  }
+});
+
+for (const type of ['pointerup', 'pointercancel']) {
+  document.addEventListener(type, (event) => {
+    if (mediaPress?.id === event.pointerId) cancelMediaPress();
+  });
+}
+
+document.addEventListener('click', (event) => {
+  if (!mediaActions.open || !mediaActionItem(event.target)) return;
+  event.preventDefault();
+  event.stopPropagation();
+}, true);
+
+document.addEventListener('contextmenu', (event) => {
+  const item = mediaActionItem(event.target);
+  if (!item) return;
+  event.preventDefault();
+  cancelMediaPress();
+  showMediaActions(item);
+});
+
+mediaActions.querySelector('.dialog-close').addEventListener('click', () => mediaActions.close());
+holdDownload.addEventListener('click', () => mediaActions.close());
+holdSave.addEventListener('click', () => {
+  const item = contextItem;
+  mediaActions.close();
+  if (!item) return;
+  if (!mediaDialog.open || mediaViewer?.items[mediaViewer.index]?.path !== item.path) openMedia(item.path);
+  saveMediaToPhotos();
+});
+
+document.addEventListener('mybackup-downloads-complete', () => {
+  showShareToast(appleMobile ? 'All downloads sent to your browser. Check Files → Downloads.' : 'All downloads sent to your browser.');
+});
+
 function showThumbnailResult(event) {
   const image = event.target;
   if (!image.matches('[data-share-thumbnail]')) return;
@@ -1016,6 +1111,8 @@ cancelReplace.addEventListener('click', () => replaceDialog.close());
 replaceDialog.addEventListener('cancel', (event) => { if (uploading) event.preventDefault(); });
 
 function openLocation(focusHeading = false) {
+  cancelMediaPress();
+  if (mediaActions.open) mediaActions.close();
   setMediaSelection(false);
   const parameters = new URLSearchParams(location.search);
   setShareId(parameters.get('id') || '');

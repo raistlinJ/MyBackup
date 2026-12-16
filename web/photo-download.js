@@ -7,6 +7,7 @@ let downloadOptionsID = 0;
 const jpgDownloads = new Map();
 let jpgDownloadPanel;
 let activeJPGDownload;
+let downloadBatch;
 const jpgDownloadDialogs = new MutationObserver(mountJPGDownloadPanel);
 
 function photoDownloadButton(item, url, {appearance, label = 'Download original', glyph = '', iconOnly = false, track = false} = {}) {
@@ -124,6 +125,9 @@ function createDownloadRow(key, name, message) {
     save: row.querySelector('a'),
     dismiss: row.querySelector('button'),
   };
+  downloadBatch ??= {pending: 0, failed: false};
+  job.batch = downloadBatch;
+  job.batch.pending++;
   job.status.textContent = message;
   job.progress.setAttribute('aria-label', `Download progress for ${name}`);
   job.dismiss.setAttribute('aria-label', `Cancel ${name}`);
@@ -131,6 +135,16 @@ function createDownloadRow(key, name, message) {
   jpgDownloads.set(key, job);
   jpgDownloadPanel.querySelector('ol').append(row);
   return job;
+}
+
+function finishDownloadRow(job, completed) {
+  const batch = job.batch;
+  if (!batch) return;
+  job.batch = undefined;
+  batch.failed ||= !completed;
+  if (--batch.pending > 0) return;
+  downloadBatch = undefined;
+  if (!batch.failed) document.dispatchEvent(new Event('mybackup-downloads-complete'));
 }
 
 async function trackNativeDownload(statusURL, name, archive) {
@@ -148,6 +162,7 @@ async function trackNativeDownload(statusURL, name, archive) {
   const {signal} = job.controller;
   const start = Date.now();
   let seen = false;
+  let completed = false;
   try {
     while (!signal.aborted) {
       const response = await fetch(statusURL, {cache: 'no-store', signal});
@@ -160,6 +175,7 @@ async function trackNativeDownload(statusURL, name, archive) {
       seen = true;
       if (result.state === 'completed') {
         job.status.textContent = 'Sent to browser';
+        completed = true;
         break;
       }
       if (result.state === 'failed' || result.state === 'canceled') {
@@ -189,12 +205,14 @@ async function trackNativeDownload(statusURL, name, archive) {
       job.dismiss.setAttribute('aria-label', `Dismiss ${name}`);
       job.expiry = setTimeout(() => removeJPGDownload(job), 60_000);
       updateJPGDownloadCount();
+      finishDownloadRow(job, completed);
     }
   }
 }
 
 function removeJPGDownload(job) {
   job.controller?.abort();
+  finishDownloadRow(job, false);
   releaseZIPProgress(job);
   clearTimeout(job.expiry);
   if (job.url) URL.revokeObjectURL(job.url);
@@ -340,6 +358,7 @@ async function processJPGDownloads() {
     job.dismiss.textContent = 'Dismiss';
     job.dismiss.setAttribute('aria-label', `Dismiss ${job.name}`);
     activeJPGDownload = undefined;
+    finishDownloadRow(job, job.state === 'ready');
     if (jpgDownloadPanel) updateJPGDownloadCount();
     processJPGDownloads();
   }

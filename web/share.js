@@ -16,6 +16,7 @@ const nextMedia = mediaNavigation.querySelector('[data-media-step="1"]');
 const fullSizeButton = mediaDialog.querySelector('[data-action="toggle-full-size"]');
 const saveToPhotosButton = mediaDialog.querySelector('[data-action="save-to-photos"]');
 const saveToPhotosStatus = mediaDialog.querySelector('[data-save-to-photos-status]');
+const saveToPhotosProgress = mediaDialog.querySelector('[data-save-to-photos-progress]');
 const canSaveToPhotos = typeof navigator.share === 'function' && typeof navigator.canShare === 'function' &&
   (/iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
 const mediaLabels = {image: 'Photo', video: 'Video', audio: 'Audio'};
@@ -34,6 +35,7 @@ let shareExpiresAt = Infinity;
 let currentPath = '';
 let currentView = '';
 let shareSort = 'name-asc';
+let mediaFilter = 'all';
 let currentFiles = new Map();
 const selectedPaths = new Set();
 const selectedMedia = new Set();
@@ -100,6 +102,7 @@ function setShareId(id) {
   if (id !== shareId) {
     selectedPaths.clear();
     shareSort = 'name-asc';
+    mediaFilter = 'all';
     clearImagePreviewCache();
     clearJPGDownloads();
     shareExpiresAt = Infinity;
@@ -115,6 +118,15 @@ function endpoint(path, file = false, replace = false) {
 
 function originalDownloadURL(path) {
   return endpoint(path, true);
+}
+
+function trackShareAttachment(source, name, archive = false) {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  const id = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  const url = new URL(source, location.href);
+  url.searchParams.set('progress', id);
+  trackNativeDownload(`/api/public/shares/${encodeURIComponent(shareId)}/downloads/${id}`, name, archive);
+  return url.href;
 }
 
 function mediaEndpoint(path, view) {
@@ -177,7 +189,7 @@ function fileRow(item, canReplace, selectable) {
     <td role="cell" class="guest-file-size secondary-cell">${folder ? '—' : `<span class="nowrap">${size(item.size)}</span>`}
       <span class="guest-file-date-mobile">${modified}</span></td>
     <td role="cell" class="actions">${folder ? '' : `<div class="row">
-      ${photoDownloadButton(item, originalDownloadURL(item.path), {appearance: 'secondary small', label: 'Download'})}
+      ${photoDownloadButton(item, originalDownloadURL(item.path), {appearance: 'secondary small', label: 'Download', track: true})}
       ${canReplace ? `<button type="button" class="button plain small" data-replace-path="${escape(item.path)}" aria-label="Replace ${escape(item.name)}">Replace</button>` : ''}
     </div>`}</td>
   </tr>`;
@@ -225,6 +237,7 @@ function showShareView(view) {
   currentView = view;
   const selectMedia = content.querySelector('[data-toggle-media-selection]');
   if (selectMedia) selectMedia.hidden = view !== 'media';
+  content.querySelector('[data-media-filter-control]').hidden = view !== 'media';
   for (const link of content.querySelectorAll('[data-share-view]')) {
     if (link.dataset.shareView === view) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
@@ -243,6 +256,33 @@ function resetBatchPhotoSave() {
   batchPhotoSave?.controller.abort();
   batchPhotoSave = undefined;
   feedback(content.querySelector('[data-batch-save-status]'), '');
+  const progress = content.querySelector('[data-batch-save-progress]');
+  if (progress) progress.hidden = true;
+}
+
+function visibleMediaInputs() {
+  return content.querySelectorAll('.share-media-entry:not([hidden]) [data-select-media]');
+}
+
+function updateMediaFilter(value) {
+  mediaFilter = value;
+  let visible = 0;
+  let selectionChanged = false;
+  for (const entry of content.querySelectorAll('.share-media-entry')) {
+    entry.hidden = value !== 'all' && value !== entry.dataset.mediaKind;
+    if (!entry.hidden) visible++;
+    else if (selectedMedia.delete(entry.dataset.sharePath)) {
+      entry.querySelector('[data-select-media]').checked = false;
+      selectionChanged = true;
+    }
+  }
+  const empty = content.querySelector('[data-empty-media]');
+  empty.hidden = visible > 0;
+  empty.querySelector('h2').textContent = {all: 'No media in this folder', image: 'No photos in this folder', video: 'No videos in this folder'}[value];
+  const select = content.querySelector('[data-toggle-media-selection]');
+  if (select) select.disabled = visibleMediaInputs().length === 0 && !selectingMedia;
+  if (selectionChanged) resetBatchPhotoSave();
+  updateMediaSelection();
 }
 
 function updateMediaSelection() {
@@ -250,7 +290,9 @@ function updateMediaSelection() {
   if (!bar) return;
   const all = content.querySelector('[data-select-all-media]');
   const count = selectedMedia.size;
-  all.textContent = count === content.querySelectorAll('[data-select-media]').length ? 'Clear Selection' : 'Select All';
+  const visible = visibleMediaInputs().length;
+  all.textContent = visible > 0 && count === visible ? 'Clear Selection' : 'Select All';
+  all.disabled = visible === 0;
   bar.hidden = !count;
   bar.querySelector('[data-media-selection-count]').textContent = `${count} selected`;
   bar.querySelector('[data-save-selected-media]').disabled = !count;
@@ -258,7 +300,7 @@ function updateMediaSelection() {
 
 function selectAllMedia(checked) {
   selectedMedia.clear();
-  for (const input of content.querySelectorAll('[data-select-media]')) {
+  for (const input of visibleMediaInputs()) {
     input.checked = checked;
     if (checked) selectedMedia.add(input.value);
   }
@@ -273,6 +315,7 @@ function setMediaSelection(enabled) {
   const toggle = content.querySelector('[data-toggle-media-selection]');
   if (!toggle) return;
   toggle.textContent = enabled ? 'Done' : 'Select';
+  toggle.disabled = !enabled && visibleMediaInputs().length === 0;
   content.querySelector('[data-select-all-media]').hidden = !enabled;
   for (const input of content.querySelectorAll('[data-select-media]')) {
     input.parentElement.hidden = !enabled;
@@ -291,7 +334,7 @@ function mediaGallery(files, canSelect) {
     const thumbnail = hasThumbnail
       ? `<span class="share-thumbnail-loading" data-thumbnail-loading>Loading…</span>
         <img data-share-thumbnail src="${escape(mediaEndpoint(item.path, 'thumbnail'))}" alt="" loading="lazy" decoding="async">` : '';
-    return `<div class="share-media-entry" data-share-path="${path}">
+    return `<div class="share-media-entry" data-share-path="${path}" data-media-kind="${escape(item.media)}">
       <button type="button" class="surface share-media-tile" data-preview-path="${path}">
         <span class="share-media-art" aria-hidden="true"><span data-thumbnail-fallback${hasThumbnail ? ' hidden' : ''}>${label}</span>
           ${thumbnail}${item.media === 'video' ? '<span class="share-play">▶</span>' : ''}</span>
@@ -304,8 +347,8 @@ function mediaGallery(files, canSelect) {
   return `
     ${folders.length ? `<nav class="row share-media-folders" aria-label="Shared folders" data-share-order>${folders.map((item) =>
       `<a class="button secondary small break" data-share-path="${pathAttribute(item.path)}" data-share-folder-link href="${escape(address(item.path))}">${escape(item.name)}</a>`).join('')}</nav>` : ''}
-    ${tiles.length ? `<div class="share-media-grid" data-share-order>${tiles.join('')}</div>` :
-      '<div class="surface empty"><h2>No media in this folder</h2></div>'}
+    <div class="share-media-grid" data-share-order>${tiles.join('')}</div>
+    <div class="surface empty" data-empty-media hidden><h2>No media in this folder</h2></div>
     ${canSelect ? `<div class="row spread share-selection-bar" data-media-selection-bar hidden>
       <strong data-media-selection-count role="status"></strong>
       <div class="row">
@@ -313,6 +356,7 @@ function mediaGallery(files, canSelect) {
         <button type="button" class="button primary small" data-save-selected-media>Save to Photos</button>
       </div>
       <p class="quiet share-batch-status" data-batch-save-status role="status" hidden></p>
+      <progress class="share-photo-progress" data-batch-save-progress aria-label="Save selected originals progress" hidden></progress>
     </div>` : ''}`;
 }
 
@@ -365,7 +409,8 @@ async function openSharedImage(item, viewer, signal, direction) {
 }
 
 function openMedia(path) {
-  const items = [...currentFiles.values()].filter((item) => item.media);
+  const items = [...currentFiles.values()].filter((item) => item.media &&
+    (currentView !== 'media' || mediaFilter === 'all' || item.media === mediaFilter));
   const index = items.findIndex((item) => item.path === path);
   if (index < 0) return;
   stopMediaViewer();
@@ -388,7 +433,7 @@ function moveMedia(direction) {
   renderMedia(direction);
 }
 
-async function saveOriginalsToPhotos(items, job, button, output, fromSelection = false) {
+async function saveOriginalsToPhotos(items, job, button, {output, progress, fromSelection = false}) {
   if (!items.length || button.disabled) return;
   const {signal} = job.controller;
   const alreadyPrepared = !!job.files;
@@ -401,7 +446,10 @@ async function saveOriginalsToPhotos(items, job, button, output, fromSelection =
     if (!alreadyPrepared) {
       const files = [];
       for (const [index, item] of items.entries()) {
-        feedback(output, multiple ? `Preparing original ${index + 1} of ${items.length}…` : 'Preparing original…');
+        const message = multiple ? `Downloading ${index + 1} of ${items.length}` : 'Downloading original';
+        feedback(output, `${message}…`);
+        progress.hidden = false;
+        progress.removeAttribute('value');
         const response = await fetch(originalDownloadURL(item.path), {cache: 'no-store', signal});
         if (!response.ok) {
           const problem = await response.json().catch(() => ({}));
@@ -409,10 +457,17 @@ async function saveOriginalsToPhotos(items, job, button, output, fromSelection =
           return;
         }
         const partial = response.status !== 200 || response.headers.has('Content-Range');
-        const blob = partial ? null : await response.blob();
+        const length = response.headers.has('Content-Encoding') ? null : response.headers.get('Content-Length');
+        const total = length !== null && Number(length) > 0 ? Number(length) : 0;
+        const blob = partial ? null : await readPhotoOriginal(response, (received) => {
+          if (signal.aborted) return;
+          const detail = total ? `${Math.min(100, Math.floor(received * 100 / total))}% · ${size(received)} of ${size(total)}` : size(received);
+          const next = `${message} · ${detail}`;
+          if (output.textContent !== next) feedback(output, next);
+          if (total) progress.value = Math.min(1, received / total);
+        });
         signal.throwIfAborted();
-        const length = response.headers.get('Content-Length');
-        if (!blob || (length !== null && !response.headers.has('Content-Encoding') && blob.size !== Number(length))) {
+        if (!blob || (length !== null && blob.size !== Number(length))) {
           if (partial) await response.body?.cancel();
           if (!signal.aborted) feedback(output, `${item.name} · The original download was incomplete. Try again.`);
           return;
@@ -421,6 +476,7 @@ async function saveOriginalsToPhotos(items, job, button, output, fromSelection =
       }
       job.files = files;
     }
+    progress.hidden = true;
     const data = {files: job.files};
     if (!navigator.canShare(data)) {
       job.files = undefined;
@@ -445,20 +501,39 @@ async function saveOriginalsToPhotos(items, job, button, output, fromSelection =
       feedback(output, `${message} ${fallback}`);
     }
   } finally {
-    if (!signal.aborted) button.disabled = false;
+    if (!signal.aborted) {
+      button.disabled = false;
+      progress.hidden = true;
+    }
   }
+}
+
+function readPhotoOriginal(response, progress) {
+  if (!response.body || typeof TransformStream !== 'function') return response.blob();
+  let received = 0;
+  const stream = response.body.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      received += chunk.byteLength;
+      progress(received);
+      controller.enqueue(chunk);
+    },
+  }));
+  return new Response(stream).blob();
 }
 
 function saveMediaToPhotos() {
   const viewer = mediaViewer;
   if (!viewer || saveToPhotosButton.hidden) return;
-  saveOriginalsToPhotos([viewer.items[viewer.index]], viewer.photoSave, saveToPhotosButton, saveToPhotosStatus);
+  saveOriginalsToPhotos([viewer.items[viewer.index]], viewer.photoSave, saveToPhotosButton,
+    {output: saveToPhotosStatus, progress: saveToPhotosProgress});
 }
 
 function saveSelectedMedia(button) {
   const items = [...currentFiles.values()].filter((item) => selectedMedia.has(item.path));
   batchPhotoSave ??= {controller: new AbortController()};
-  saveOriginalsToPhotos(items, batchPhotoSave, button, content.querySelector('[data-batch-save-status]'), true);
+  saveOriginalsToPhotos(items, batchPhotoSave, button, {
+    output: content.querySelector('[data-batch-save-status]'), progress: content.querySelector('[data-batch-save-progress]'), fromSelection: true,
+  });
 }
 
 function renderMedia(direction = 1) {
@@ -473,7 +548,7 @@ function renderMedia(direction = 1) {
 
   mediaDialog.querySelector('h2').textContent = item.name;
   mediaDialog.querySelector('[data-photo-download]').innerHTML = photoDownloadButton(item, originalDownloadURL(item.path), {
-    appearance: 'secondary', label: 'Download',
+    appearance: 'secondary', label: 'Download', track: true,
     glyph: '<svg class="share-download-icon" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>',
   });
   mediaDialog.querySelector('[data-media-details]').textContent = `${size(item.size)} · Modified ${date(item.modified)}`;
@@ -481,6 +556,7 @@ function renderMedia(direction = 1) {
   saveToPhotosButton.hidden = !canSaveToPhotos || !item.mediaType;
   saveToPhotosButton.disabled = false;
   feedback(saveToPhotosStatus, '');
+  saveToPhotosProgress.hidden = true;
   mediaNavigation.hidden = viewer.items.length < 2;
   previousMedia.disabled = viewer.index === 0;
   nextMedia.disabled = viewer.index === viewer.items.length - 1;
@@ -556,6 +632,13 @@ function listing(share) {
           </div>
           ${canSelectMedia ? '<button type="button" class="button secondary small" data-toggle-media-selection hidden>Select</button>' : ''}
         </div>
+        <div class="share-media-filter" data-media-filter-control hidden>
+          <select aria-label="Media type" data-media-filter>
+            <option value="all"${mediaFilter === 'all' ? ' selected' : ''}>All media</option>
+            <option value="image"${mediaFilter === 'image' ? ' selected' : ''}>Photos</option>
+            <option value="video"${mediaFilter === 'video' ? ' selected' : ''}>Videos</option>
+          </select>
+        </div>
         ${canSelectMedia ? '<button type="button" class="button plain small" data-select-all-media hidden>Select All</button>' : ''}
       </div>
     </div>
@@ -597,6 +680,7 @@ function listing(share) {
       <a href="https://apps.apple.com/app/id6845248187">Get MyBackup on the App Store</a>
     </aside>` : ''}`;
   showShareView(currentView);
+  updateMediaFilter(mediaFilter);
   updateShareSelection();
 }
 
@@ -756,6 +840,9 @@ content.addEventListener('submit', (event) => {
       return;
     }
     form.elements.paths.value = JSON.stringify([...selectedPaths]);
+    const action = form.action;
+    form.action = trackShareAttachment(action, 'Selected files.zip', true);
+    setTimeout(() => { form.action = action; }, 0);
   } else if (form.id === 'share-upload-files' || form.id === 'share-upload-folder') {
     event.preventDefault();
     uploadFiles(form);
@@ -766,6 +853,8 @@ content.addEventListener('change', (event) => {
   const input = event.target;
   if (input.matches('[data-share-sort]')) {
     sortShare(input.value);
+  } else if (input.matches('[data-media-filter]')) {
+    updateMediaFilter(input.value);
   } else if (input.matches('[data-select-media]')) {
     if (input.checked) selectedMedia.add(input.value);
     else selectedMedia.delete(input.value);
@@ -800,7 +889,7 @@ content.addEventListener('click', (event) => {
     return;
   }
   if (event.target.closest('[data-select-all-media]')) {
-    selectAllMedia(selectedMedia.size < content.querySelectorAll('[data-select-media]').length);
+    selectAllMedia(selectedMedia.size < visibleMediaInputs().length);
     return;
   }
   if (event.target.closest('[data-clear-selected-media]')) {
@@ -835,6 +924,14 @@ content.addEventListener('click', (event) => {
   feedback(replaceForm.querySelector('.form-error'), '');
   document.querySelector('#replace-name').textContent = `The replacement will keep the name ${item.name}.`;
   replaceDialog.showModal();
+});
+
+document.addEventListener('click', (event) => {
+  const link = event.target.closest('a[data-track-download]');
+  if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  const href = link.href;
+  link.href = trackShareAttachment(href, link.dataset.trackDownload);
+  setTimeout(() => { link.href = href; }, 0);
 });
 
 function showThumbnailResult(event) {

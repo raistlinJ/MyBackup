@@ -22,7 +22,7 @@ func (h *handler) downloadSelection(w http.ResponseWriter, r *http.Request, curr
 	}
 	var progress *zipProgressJob
 	if id := r.URL.Query().Get("progress"); id != "" {
-		progress = h.zipProgress.find(id, workspace)
+		progress = h.zipProgress.find(id, downloadScope{workspace: workspace})
 		if progress == nil {
 			errorJSON(w, http.StatusNotFound, "This ZIP download is unavailable.")
 			return

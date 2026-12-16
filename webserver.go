@@ -70,6 +70,7 @@ type webApp struct {
 	loginLimits map[string]loginLimit
 
 	chunkUploads       library.ChunkUploads
+	shareDownloads     library.ShareDownloads
 	stopDuplicateMoves func()
 }
 

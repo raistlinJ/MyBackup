@@ -9,17 +9,18 @@ let jpgDownloadPanel;
 let activeJPGDownload;
 const jpgDownloadDialogs = new MutationObserver(mountJPGDownloadPanel);
 
-function photoDownloadButton(item, url, {appearance, label = 'Download original', glyph = '', iconOnly = false} = {}) {
+function photoDownloadButton(item, url, {appearance, label = 'Download original', glyph = '', iconOnly = false, track = false} = {}) {
   const accessibleName = iconOnly || label === 'Download' ? ` aria-label="Download ${escape(item.name)}"` : '';
   const tooltip = iconOnly ? ` title="Download ${escape(item.name)}"` : '';
-  const original = `<a class="button ${appearance}" href="${escape(url)}"${accessibleName}${tooltip}>${glyph}${iconOnly ? '' : `<span class="download-label">${label}</span>`}</a>`;
+  const tracking = track ? ` data-track-download="${escape(item.name)}"` : '';
+  const original = `<a class="button ${appearance}" href="${escape(url)}"${accessibleName}${tooltip}${tracking}>${glyph}${iconOnly ? '' : `<span class="download-label">${label}</span>`}</a>`;
   if (!isHEIF(item)) return original;
 
   const jpeg = new URL(url, location.href);
   jpeg.searchParams.set('format', 'jpg');
   const jpegName = item.name.replace(/\.hei[cf]$/i, '') + '.jpg';
   const format = /\.heif$/i.test(item.name) ? 'HEIF' : 'HEIC';
-  const options = `<a href="${escape(url)}" aria-label="Download ${format}">${format}</a>
+  const options = `<a href="${escape(url)}" aria-label="Download ${format}"${tracking}>${format}</a>
     <a href="${escape(jpeg.pathname + jpeg.search)}" aria-label="Download JPG" data-jpg-name="${escape(jpegName)}">JPG</a>`;
   return splitDownloadButton(original, options, appearance, `Download formats for ${item.name}`);
 }
@@ -75,7 +76,7 @@ function openJPGDownloadPanel() {
     jpgDownloadPanel = document.createElement('details');
     jpgDownloadPanel.className = 'jpg-download-panel';
     if (supportsDownloadPopover) jpgDownloadPanel.setAttribute('popover', 'manual');
-    jpgDownloadPanel.innerHTML = '<summary>JPG downloads <span data-download-count></span></summary><ol></ol>';
+    jpgDownloadPanel.innerHTML = '<summary><span data-download-title>JPG downloads</span> <span data-download-count></span></summary><ol></ol>';
     for (const dialog of document.querySelectorAll('dialog')) {
       jpgDownloadDialogs.observe(dialog, {childList: true, attributes: true, attributeFilter: ['open']});
     }
@@ -85,7 +86,8 @@ function openJPGDownloadPanel() {
 }
 
 function updateJPGDownloadCount() {
-  const count = [...jpgDownloads.values()].filter((job) => job.state === 'queued' || job === activeJPGDownload).length;
+  const count = [...jpgDownloads.values()].filter((job) => job.state === 'queued' || job.state === 'downloading' || job === activeJPGDownload).length;
+  jpgDownloadPanel.querySelector('[data-download-title]').textContent = [...jpgDownloads.values()].some((job) => job.native) ? 'Downloads' : 'JPG downloads';
   jpgDownloadPanel.querySelector('[data-download-count]').textContent = count ? `(${count})` : '';
 }
 
@@ -100,6 +102,13 @@ function enqueueJPGDownload(source, name, archive) {
   }
   if (previous && previous.state !== 'failed') return;
 
+  const job = createDownloadRow(key, name, 'Queued');
+  Object.assign(job, {source, archive, state: 'queued'});
+  updateJPGDownloadCount();
+  processJPGDownloads();
+}
+
+function createDownloadRow(key, name, message) {
   const row = document.createElement('li');
   row.innerHTML = `<strong data-download-name></strong>
     <div class="row spread"><p role="status" aria-atomic="true">Queued</p><span data-download-percent aria-hidden="true"></span></div>
@@ -108,20 +117,80 @@ function enqueueJPGDownload(source, name, archive) {
     <button type="button" class="button plain small">Cancel</button></div>`;
   row.querySelector('[data-download-name]').textContent = name;
   const job = {
-    key, source, name, row, archive, state: 'queued',
+    key, name, row,
     status: row.querySelector('[role="status"]'),
     percent: row.querySelector('[data-download-percent]'),
     progress: row.querySelector('progress'),
     save: row.querySelector('a'),
     dismiss: row.querySelector('button'),
   };
+  job.status.textContent = message;
   job.progress.setAttribute('aria-label', `Download progress for ${name}`);
   job.dismiss.setAttribute('aria-label', `Cancel ${name}`);
   job.dismiss.addEventListener('click', () => removeJPGDownload(job));
   jpgDownloads.set(key, job);
   jpgDownloadPanel.querySelector('ol').append(row);
+  return job;
+}
+
+async function trackNativeDownload(statusURL, name, archive) {
+  openJPGDownloadPanel();
+  const job = createDownloadRow(Symbol(), name, archive ? 'Preparing ZIP…' : 'Starting download…');
+  job.native = true;
+  job.state = 'downloading';
+  job.controller = new AbortController();
+  job.dismiss.textContent = 'Hide';
+  job.dismiss.setAttribute('aria-label', `Hide progress for ${name}`);
+  job.progress.hidden = false;
+  job.progress.removeAttribute('value');
   updateJPGDownloadCount();
-  processJPGDownloads();
+
+  const {signal} = job.controller;
+  const start = Date.now();
+  let seen = false;
+  try {
+    while (!signal.aborted) {
+      const response = await fetch(statusURL, {cache: 'no-store', signal});
+      if (response.status === 404 && !seen && Date.now() - start < 15_000) {
+        await new Promise((resolve) => setTimeout(resolve, 450));
+        continue;
+      }
+      if (!response.ok) throw new Error();
+      const result = await response.json();
+      seen = true;
+      if (result.state === 'completed') {
+        job.status.textContent = 'Sent to browser';
+        break;
+      }
+      if (result.state === 'failed' || result.state === 'canceled') {
+        job.status.textContent = result.state === 'failed' ? 'Download failed. Try again.' : 'Download canceled.';
+        break;
+      }
+      if (result.state === 'downloading') {
+        const sent = result.bytesSent || 0;
+        const total = result.totalBytes || 0;
+        const message = `${archive ? 'Downloading ZIP' : 'Downloading'} · ${size(sent)}${total ? ` of ${size(total)}` : ' sent'}`;
+        if (job.status.textContent !== message) job.status.textContent = message;
+        if (total) {
+          job.progress.value = Math.min(100, Math.floor(sent * 100 / total));
+          job.percent.textContent = `${job.progress.value}%`;
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 450));
+    }
+  } catch {
+    if (!signal.aborted) job.status.textContent = 'Check your browser’s Downloads for status.';
+  } finally {
+    if (!signal.aborted) {
+      job.state = 'ready';
+      job.progress.hidden = true;
+      job.percent.textContent = '';
+      job.dismiss.textContent = 'Dismiss';
+      job.dismiss.setAttribute('aria-label', `Dismiss ${name}`);
+      job.expiry = setTimeout(() => removeJPGDownload(job), 60_000);
+      updateJPGDownloadCount();
+    }
+  }
 }
 
 function removeJPGDownload(job) {

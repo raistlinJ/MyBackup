@@ -36,8 +36,9 @@ func (app *webApp) registerShares(root, api *http.ServeMux, webRoot fs.FS) {
 	})
 	root.HandleFunc("POST /api/public/shares/claim", app.claimShare)
 	root.HandleFunc("GET /api/public/shares/{id}", app.browseShare)
-	root.HandleFunc("GET /api/public/shares/{id}/file", app.downloadShare)
-	root.HandleFunc("POST /api/public/shares/{id}/archive", app.downloadShareArchive)
+	root.HandleFunc("GET /api/public/shares/{id}/file", app.trackedShareDownload(app.downloadShare))
+	root.HandleFunc("POST /api/public/shares/{id}/archive", app.trackedShareDownload(app.downloadShareArchive))
+	root.HandleFunc("GET /api/public/shares/{id}/downloads/{transfer}", app.shareDownloadStatus)
 	root.HandleFunc("PUT /api/public/shares/{id}/file", app.uploadShare)
 }
 
@@ -292,26 +293,43 @@ func (app *webApp) browseShare(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (app *webApp) downloadShare(w http.ResponseWriter, r *http.Request) {
-	if share, workspace, ok := app.guestShare(w, r); ok {
-		if share.Kind != "collection" {
-			library.DownloadShare(w, r, workspace, share.Path, share.Kind)
-			return
-		}
-		folder, err := app.shares.Folder(share.UserID, share.FolderID)
-		if err != nil {
-			shareError(w, err)
-			return
-		}
-		library.DownloadSharedFolder(w, r, workspace, folder)
+func shareDownloadSession(r *http.Request, share shares.Share) string {
+	cookie, _ := r.Cookie(shareCookie) // guestShare has already validated this cookie.
+	return share.ID + ":" + cookie.Value
+}
+
+func (app *webApp) shareDownloadStatus(w http.ResponseWriter, r *http.Request) {
+	if share, _, ok := app.guestShare(w, r); ok {
+		app.shareDownloads.Status(w, r, shareDownloadSession(r, share))
 	}
 }
 
-func (app *webApp) downloadShareArchive(w http.ResponseWriter, r *http.Request) {
-	share, workspace, ok := app.guestShare(w, r)
-	if !ok {
+func (app *webApp) trackedShareDownload(download func(http.ResponseWriter, *http.Request, shares.Share, *storage.Workspace)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		share, workspace, ok := app.guestShare(w, r)
+		if !ok {
+			return
+		}
+		app.shareDownloads.Track(w, r, shareDownloadSession(r, share), func(w http.ResponseWriter, r *http.Request) {
+			download(w, r, share, workspace)
+		})
+	}
+}
+
+func (app *webApp) downloadShare(w http.ResponseWriter, r *http.Request, share shares.Share, workspace *storage.Workspace) {
+	if share.Kind != "collection" {
+		library.DownloadShare(w, r, workspace, share.Path, share.Kind)
 		return
 	}
+	folder, err := app.shares.Folder(share.UserID, share.FolderID)
+	if err != nil {
+		shareError(w, err)
+		return
+	}
+	library.DownloadSharedFolder(w, r, workspace, folder)
+}
+
+func (app *webApp) downloadShareArchive(w http.ResponseWriter, r *http.Request, share shares.Share, workspace *storage.Workspace) {
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
 	if err := r.ParseForm(); err != nil {
 		var tooLarge *http.MaxBytesError

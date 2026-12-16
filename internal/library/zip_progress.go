@@ -15,16 +15,23 @@ import (
 const zipProgressLifetime = 2 * time.Minute
 
 type zipProgressStatus struct {
-	ID        string `json:"id"`
-	State     string `json:"state"`
-	Total     int    `json:"total"`
-	Processed int    `json:"processed"`
-	Originals int    `json:"originals"`
-	Current   string `json:"current,omitempty"`
+	ID         string `json:"id"`
+	State      string `json:"state"`
+	Total      int    `json:"total"`
+	Processed  int    `json:"processed"`
+	Originals  int    `json:"originals"`
+	Current    string `json:"current,omitempty"`
+	BytesSent  int64  `json:"bytesSent,omitempty"`
+	TotalBytes int64  `json:"totalBytes,omitempty"`
+}
+
+type downloadScope struct {
+	workspace *storage.Workspace
+	session   string
 }
 
 type zipProgressJob struct {
-	owner  *storage.Workspace
+	owner  downloadScope
 	mu     sync.Mutex
 	status zipProgressStatus
 	expiry time.Time
@@ -67,31 +74,37 @@ func (h *handler) createZIPProgress(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, http.StatusUnauthorized, "Sign in to access your files.")
 		return
 	}
-	store := &h.zipProgress
+	job := h.zipProgress.add(rand.Text(), downloadScope{workspace: owner})
+	if job == nil {
+		errorJSON(w, http.StatusServiceUnavailable, "The ZIP download queue is busy. Try again shortly.")
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	jsonResponse(w, job.snapshot())
+}
+
+func (store *zipProgressStore) add(id string, owner downloadScope) *zipProgressJob {
 	store.mu.Lock()
+	defer store.mu.Unlock()
 	now := time.Now()
 	for id, job := range store.jobs {
 		if job.expired(now) {
 			delete(store.jobs, id)
 		}
 	}
-	if len(store.jobs) >= 256 {
-		store.mu.Unlock()
-		errorJSON(w, http.StatusServiceUnavailable, "The ZIP download queue is busy. Try again shortly.")
-		return
+	if len(store.jobs) >= 256 || store.jobs[id] != nil {
+		return nil
 	}
 	if store.jobs == nil {
 		store.jobs = make(map[string]*zipProgressJob)
 	}
-	id := rand.Text()
 	status := zipProgressStatus{ID: id, State: "waiting"}
-	store.jobs[id] = &zipProgressJob{owner: owner, status: status, expiry: now.Add(zipProgressLifetime)}
-	store.mu.Unlock()
-	w.Header().Set("Cache-Control", "private, no-store")
-	jsonResponse(w, status)
+	job := &zipProgressJob{owner: owner, status: status, expiry: now.Add(zipProgressLifetime)}
+	store.jobs[id] = job
+	return job
 }
 
-func (store *zipProgressStore) find(id string, owner *storage.Workspace) *zipProgressJob {
+func (store *zipProgressStore) find(id string, owner downloadScope) *zipProgressJob {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	job := store.jobs[id]
@@ -108,21 +121,24 @@ func (job *zipProgressJob) expired(now time.Time) bool {
 }
 
 func (h *handler) getZIPProgress(w http.ResponseWriter, r *http.Request) {
-	job := h.zipProgress.find(r.PathValue("id"), h.workspace(r))
+	job := h.zipProgress.find(r.PathValue("id"), downloadScope{workspace: h.workspace(r)})
 	if job == nil {
 		errorJSON(w, http.StatusNotFound, "This ZIP download is unavailable.")
 		return
 	}
-	job.mu.Lock()
-	status := job.status
-	job.mu.Unlock()
 	w.Header().Set("Cache-Control", "private, no-store")
-	jsonResponse(w, status)
+	jsonResponse(w, job.snapshot())
+}
+
+func (job *zipProgressJob) snapshot() zipProgressStatus {
+	job.mu.Lock()
+	defer job.mu.Unlock()
+	return job.status
 }
 
 func (h *handler) deleteZIPProgress(w http.ResponseWriter, r *http.Request) {
 	store := &h.zipProgress
-	owner := h.workspace(r)
+	owner := downloadScope{workspace: h.workspace(r)}
 	store.mu.Lock()
 	id := r.PathValue("id")
 	if job := store.jobs[id]; job != nil && job.owner == owner {

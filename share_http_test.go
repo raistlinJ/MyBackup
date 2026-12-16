@@ -180,6 +180,49 @@ func TestPublicShares(t *testing.T) {
 	call(guest, "POST", readPath+"/archive", fileSelection, "https://other.example", 403)
 	call(guest, "POST", readPath+"/archive", "", "", 400)
 	assertSharedArchive(t, call(guest, "POST", readPath+"/archive", fileSelection, "", 200), map[string]string{"photo.txt": "shared photo"})
+	t.Run("guest download progress", func(t *testing.T) {
+		var link struct{ ID, URL string }
+		body := call(ownerClient, "POST", "/api/shares", `{"path":"Shared","mode":"read","maxUses":0}`, "", 201)
+		if err := json.Unmarshal(body, &link); err != nil {
+			t.Fatal(err)
+		}
+		first, second := newClient(), newClient()
+		for _, client := range []*http.Client{first, second} {
+			call(client, "POST", "/api/public/shares/claim", claim(strings.TrimPrefix(link.URL, "/share#")), "", 200)
+		}
+		base := "/api/public/shares/" + link.ID
+		check := func(id string, size, total int) {
+			t.Helper()
+			var status struct {
+				State                 string
+				BytesSent, TotalBytes int
+			}
+			path := base + "/downloads/" + id
+			body := call(first, "GET", path, "", "", 200)
+			if err := json.Unmarshal(body, &status); err != nil || status.State != "completed" || status.BytesSent != size || status.TotalBytes != total {
+				t.Fatalf("unexpected download progress: %s (%v)", body, err)
+			}
+			call(second, "GET", path, "", "", 404)
+		}
+		const originalID = "00000000000000000000000000000001"
+		original := call(first, "GET", base+"/file?path=photo.txt&progress="+originalID, "", "", 200)
+		if string(original) != "shared photo" {
+			t.Fatalf("tracked original bytes: %q", original)
+		}
+		check(originalID, len(original), len(original))
+		const archiveID = "00000000000000000000000000000002"
+		archive, err := first.PostForm(server.URL+base+"/archive?progress="+archiveID, url.Values{"paths": {`["photo.txt"]`}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer archive.Body.Close()
+		data, err := io.ReadAll(archive.Body)
+		if err != nil || archive.StatusCode != http.StatusOK {
+			t.Fatalf("tracked archive response: %d, %v", archive.StatusCode, err)
+		}
+		assertSharedArchive(t, data, map[string]string{"photo.txt": "shared photo"})
+		check(archiveID, len(data), 0)
+	})
 	call(guest, "PUT", readPath+"/file?path=photo.txt&replace=1", "deny", "", 403)
 
 	writeID, writeToken := create("write", "Shared")

@@ -113,6 +113,10 @@ function endpoint(path, file = false, replace = false) {
   return `/api/public/shares/${encodeURIComponent(shareId)}${file ? '/file' : ''}?${parameters}`;
 }
 
+function originalDownloadURL(path) {
+  return endpoint(path, true);
+}
+
 function mediaEndpoint(path, view) {
   return `${endpoint(path, true)}&view=${view}`;
 }
@@ -173,7 +177,7 @@ function fileRow(item, canReplace, selectable) {
     <td role="cell" class="guest-file-size secondary-cell">${folder ? '—' : `<span class="nowrap">${size(item.size)}</span>`}
       <span class="guest-file-date-mobile">${modified}</span></td>
     <td role="cell" class="actions">${folder ? '' : `<div class="row">
-      ${photoDownloadButton(item, endpoint(item.path, true), {appearance: 'secondary small', label: 'Download'})}
+      ${photoDownloadButton(item, originalDownloadURL(item.path), {appearance: 'secondary small', label: 'Download'})}
       ${canReplace ? `<button type="button" class="button plain small" data-replace-path="${escape(item.path)}" aria-label="Replace ${escape(item.name)}">Replace</button>` : ''}
     </div>`}</td>
   </tr>`;
@@ -398,14 +402,21 @@ async function saveOriginalsToPhotos(items, job, button, output, fromSelection =
       const files = [];
       for (const [index, item] of items.entries()) {
         feedback(output, multiple ? `Preparing original ${index + 1} of ${items.length}…` : 'Preparing original…');
-        const response = await fetch(endpoint(item.path, true), {cache: 'no-store', signal});
+        const response = await fetch(originalDownloadURL(item.path), {cache: 'no-store', signal});
         if (!response.ok) {
           const problem = await response.json().catch(() => ({}));
           if (!signal.aborted) feedback(output, `${multiple ? `${item.name} · ` : ''}${problem.error || 'Couldn’t load the original. Try again.'}`);
           return;
         }
-        const blob = await response.blob();
+        const partial = response.status !== 200 || response.headers.has('Content-Range');
+        const blob = partial ? null : await response.blob();
         signal.throwIfAborted();
+        const length = response.headers.get('Content-Length');
+        if (!blob || (length !== null && !response.headers.has('Content-Encoding') && blob.size !== Number(length))) {
+          if (partial) await response.body?.cancel();
+          if (!signal.aborted) feedback(output, `${item.name} · The original download was incomplete. Try again.`);
+          return;
+        }
         files.push(new File([blob], item.name, {type: item.mediaType, lastModified: Date.parse(item.modified)}));
       }
       job.files = files;
@@ -461,7 +472,7 @@ function renderMedia(direction = 1) {
   const {signal} = viewer.previewRequest;
 
   mediaDialog.querySelector('h2').textContent = item.name;
-  mediaDialog.querySelector('[data-photo-download]').innerHTML = photoDownloadButton(item, endpoint(item.path, true), {
+  mediaDialog.querySelector('[data-photo-download]').innerHTML = photoDownloadButton(item, originalDownloadURL(item.path), {
     appearance: 'secondary', label: 'Download',
     glyph: '<svg class="share-download-icon" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>',
   });

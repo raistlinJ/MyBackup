@@ -739,6 +739,15 @@ func testSharedFolderRoutes(t *testing.T, vault *storage.Workspace, owner, membe
 	if data := call(guest, "GET", readLink+"/file?path=Mixed%2Fphoto.heic", "", "", 200); !bytes.Equal(data, heic) {
 		t.Fatal("the guest HEIC download differed from the original upload")
 	}
+	if data := call(guest, "GET", readLink+"/file?path=owner.mov", "", "", 200); string(data) != "video bytes" {
+		t.Fatal("the guest video download differed from the original upload")
+	}
+	assertSharedArchive(t, call(guest, "POST", readLink+"/archive",
+		shareArchiveForm("Mixed/photo.heic", "Mixed/notes.txt", "owner.mov"), "", 200), map[string]string{
+		"Mixed/photo.heic": string(heic),
+		"Mixed/notes.txt":  "mixed notes",
+		"owner.mov":        "video bytes",
+	})
 	if _, err := vault.Root.Stat("files/Photos"); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("a collection upload created a Photos directory: %v", err)
 	}

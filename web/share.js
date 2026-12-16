@@ -39,7 +39,8 @@ const guestPreviewCacheAge = 60_000;
 // iOS Web Share buffers and copies entire originals. Route larger saves through native Downloads.
 const photoShareBudget = 256 * 1024 ** 2;
 const saveVideoFromFiles = 'Open the original in Files → Downloads, then tap Share → Save Video.';
-const saveVideoInApp = 'Open in MyBackup to save the original directly to Photos.';
+const appStoreURL = 'https://apps.apple.com/app/id6845248187';
+const directPhotoSaveHelp = `Saving directly to Photos requires the <a href="${appStoreURL}">MyBackup app</a>.`;
 let shareId = '';
 let shareExpiresAt = Infinity;
 let currentPath = '';
@@ -137,8 +138,11 @@ function originalDownloadURL(path) {
 function configureNativeVideo(dialog, item, signal) {
   const button = dialog.querySelector('[data-native-video]');
   const status = dialog.querySelector('[data-native-video-status]');
+  const help = dialog.querySelector('[data-native-video-help]');
   button.hidden = !canOpenNativeVideo || item.media !== 'video';
   const primary = !button.hidden && needsFilesDownload([item]);
+  help.hidden = !primary;
+  if (primary) help.innerHTML = directPhotoSaveHelp;
   button.classList.toggle('primary', primary);
   button.classList.toggle('secondary', !primary);
   button.onclick = null;
@@ -404,9 +408,13 @@ function updateMediaSelection() {
   }
   bar.querySelector('#share-media-archive-form').hidden = !useFiles || items.length < 2;
   const help = bar.querySelector('[data-media-files-help]');
-  help.textContent = items.length === 1 && items[0].media === 'video' ? saveVideoFromFiles
-    : 'Open the download in Files. For a ZIP, extract it first, then use Share to save the media.';
   help.hidden = !useFiles;
+  if (useFiles && items.length === 1 && items[0].media === 'video') {
+    if (canOpenNativeVideo) help.innerHTML = `${directPhotoSaveHelp} Open the video preview to continue.`;
+    else help.textContent = saveVideoFromFiles;
+  } else {
+    help.textContent = 'Open the download in Files. For a ZIP, extract it first, then use Share to save the media.';
+  }
 }
 
 function selectAllMedia(checked) {
@@ -471,7 +479,7 @@ function mediaGallery(files, canSelect) {
           <button type="submit" class="button primary small">Download ZIP</button>
         </form>
       </div>
-      <p class="quiet share-batch-status" data-media-files-help hidden></p>
+      <p class="quiet share-batch-status share-native-video-help" data-media-files-help hidden></p>
       <p class="quiet share-batch-status" data-batch-save-status role="status" hidden></p>
       <progress class="share-photo-progress" data-batch-save-progress aria-label="Save selected originals progress" hidden></progress>
     </div>` : ''}`;
@@ -701,9 +709,9 @@ function renderMedia(direction = 1) {
   saveToPhotosButton.disabled = false;
   configureNativeVideo(mediaDialog, item, signal);
   const saveHelp = item.media === 'video'
-    ? (useApp ? saveVideoInApp : saveVideoFromFiles)
+    ? saveVideoFromFiles
     : 'Open the original in Files → Downloads to save it to Photos.';
-  feedback(saveToPhotosStatus, useFiles ? saveHelp : '');
+  feedback(saveToPhotosStatus, useFiles && !useApp ? saveHelp : '');
   saveToPhotosProgress.hidden = true;
   mediaNavigation.hidden = viewer.items.length < 2;
   previousMedia.disabled = viewer.index === 0;
@@ -826,7 +834,7 @@ function listing(share) {
     </section>
     ${selectable ? `<aside class="share-app-promo">
       <span>Back up your photos and videos to your own SFTP server.</span>
-      <a href="https://apps.apple.com/app/id6845248187">Get MyBackup on the App Store</a>
+      <a href="${appStoreURL}">Get MyBackup on the App Store</a>
     </aside>` : ''}`;
   showShareView(currentView);
   updateMediaFilter(mediaFilter);
@@ -1118,7 +1126,7 @@ function showMediaActions(item) {
   contextHandoff?.abort();
   contextHandoff = new AbortController();
   configureNativeVideo(mediaActions, item, contextHandoff.signal);
-  feedback(mediaActions.querySelector('[data-video-save-help]'), showVideoHelp ? (useApp ? saveVideoInApp : saveVideoFromFiles) : '');
+  feedback(mediaActions.querySelector('[data-video-save-help]'), showVideoHelp && !useApp ? saveVideoFromFiles : '');
   holdDownload.classList.toggle('primary', useFiles && !useApp);
   holdDownload.classList.toggle('secondary', !useFiles || useApp);
   holdDownload.textContent = useFiles ? 'Download to Files' : 'Download original';

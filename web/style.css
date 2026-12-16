@@ -541,6 +541,9 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
 .preview-details { margin-top: 12px; }
 .share-preview-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 #share-media-preview .share-preview-actions .button { flex: none; min-height: 40px; white-space: nowrap; }
+#share-media-preview .share-native-video-help { margin-top: 4px; }
+.share-native-video-help { line-height: 1.45; }
+.share-native-video-help a { color: var(--green-dark); font-weight: 650; text-underline-offset: .15em; }
 .share-download-icon { display: none; }
 .toast { position: fixed; right: 18px; bottom: 18px; z-index: 4; max-width: min(490px, calc(100vw - 36px)); padding: 12px 16px; border-radius: 10px; background: var(--ink); color: var(--white); box-shadow: var(--shadow); }
 

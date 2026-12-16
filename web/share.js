@@ -28,6 +28,7 @@ const shareSortOptions = {
   'modified-desc': 'Modified (newest)', 'modified-asc': 'Modified (oldest)',
   'size-desc': 'Size (largest)', 'size-asc': 'Size (smallest)',
 };
+const mediaFilterOptions = {all: 'All media', image: 'Photos', video: 'Videos'};
 const escapes = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'};
 const guestPreviewCacheAge = 60_000;
 let shareId = '';
@@ -237,7 +238,9 @@ function showShareView(view) {
   currentView = view;
   const selectMedia = content.querySelector('[data-toggle-media-selection]');
   if (selectMedia) selectMedia.hidden = view !== 'media';
-  content.querySelector('[data-media-filter-control]').hidden = view !== 'media';
+  const filter = content.querySelector('[data-media-filter-control]');
+  filter.hidden = view !== 'media';
+  if (filter.hidden) filter.open = false;
   for (const link of content.querySelectorAll('[data-share-view]')) {
     if (link.dataset.shareView === view) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
@@ -266,6 +269,14 @@ function visibleMediaInputs() {
 
 function updateMediaFilter(value) {
   mediaFilter = value;
+  const filter = content.querySelector('[data-media-filter-control]');
+  filter.toggleAttribute('data-filter-active', value !== 'all');
+  const trigger = filter.querySelector('summary');
+  trigger.setAttribute('aria-label', `Filter media · ${mediaFilterOptions[value]}`);
+  trigger.title = `Filter media · ${mediaFilterOptions[value]}`;
+  for (const option of filter.querySelectorAll('[data-media-filter]')) {
+    option.setAttribute('aria-pressed', String(option.dataset.mediaFilter === value));
+  }
   let visible = 0;
   let selectionChanged = false;
   for (const entry of content.querySelectorAll('.share-media-entry')) {
@@ -623,22 +634,23 @@ function listing(share) {
         <a data-share-view="media" href="${escape(address(share.path, 'media'))}">Media</a>
         <a data-share-view="files" href="${escape(address(share.path, 'files'))}">Files</a>
       </nav>
-      <div class="row share-list-actions">
-        <div class="share-sort-actions">
-          <div class="share-sort">
-            <label for="share-sort-order">Sort by</label>
-            <select id="share-sort-order" data-share-sort>${Object.entries(shareSortOptions).map(([value, label]) =>
-              `<option value="${value}"${shareSort === value ? ' selected' : ''}>${label}</option>`).join('')}</select>
+      <div class="share-list-actions">
+        ${canSelectMedia ? '<button type="button" class="button secondary small" data-toggle-media-selection hidden>Select</button>' : ''}
+        <div class="share-sort">
+          <label for="share-sort-order">Sort by</label>
+          <select id="share-sort-order" data-share-sort>${Object.entries(shareSortOptions).map(([value, label]) =>
+            `<option value="${value}"${shareSort === value ? ' selected' : ''}>${label}</option>`).join('')}</select>
+        </div>
+        <details class="share-media-filter" data-media-filter-control hidden>
+          <summary class="button secondary small icon-only" aria-label="Filter media">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7"
+              stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+          </summary>
+          <div class="surface share-filter-options" role="group" aria-label="Media type">
+            ${Object.entries(mediaFilterOptions).map(([value, label]) =>
+              `<button type="button" class="button plain small" data-media-filter="${value}">${label}</button>`).join('')}
           </div>
-          ${canSelectMedia ? '<button type="button" class="button secondary small" data-toggle-media-selection hidden>Select</button>' : ''}
-        </div>
-        <div class="share-media-filter" data-media-filter-control hidden>
-          <select aria-label="Media type" data-media-filter>
-            <option value="all"${mediaFilter === 'all' ? ' selected' : ''}>All media</option>
-            <option value="image"${mediaFilter === 'image' ? ' selected' : ''}>Photos</option>
-            <option value="video"${mediaFilter === 'video' ? ' selected' : ''}>Videos</option>
-          </select>
-        </div>
+        </details>
         ${canSelectMedia ? '<button type="button" class="button plain small" data-select-all-media hidden>Select All</button>' : ''}
       </div>
     </div>
@@ -853,8 +865,6 @@ content.addEventListener('change', (event) => {
   const input = event.target;
   if (input.matches('[data-share-sort]')) {
     sortShare(input.value);
-  } else if (input.matches('[data-media-filter]')) {
-    updateMediaFilter(input.value);
   } else if (input.matches('[data-select-media]')) {
     if (input.checked) selectedMedia.add(input.value);
     else selectedMedia.delete(input.value);
@@ -870,6 +880,14 @@ content.addEventListener('change', (event) => {
 });
 
 content.addEventListener('click', (event) => {
+  const mediaOption = event.target.closest('[data-media-filter]');
+  if (mediaOption) {
+    updateMediaFilter(mediaOption.dataset.mediaFilter);
+    const filter = mediaOption.closest('[data-media-filter-control]');
+    filter.open = false;
+    filter.querySelector('summary').focus({preventScroll: true});
+    return;
+  }
   const tab = event.target.closest('[data-share-view]');
   const folder = event.target.closest('[data-share-folder-link]');
   if ((tab || folder) && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
@@ -926,7 +944,18 @@ content.addEventListener('click', (event) => {
   replaceDialog.showModal();
 });
 
+content.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  const filter = event.target.closest('[data-media-filter-control][open]');
+  if (!filter) return;
+  event.preventDefault();
+  filter.open = false;
+  filter.querySelector('summary').focus({preventScroll: true});
+});
+
 document.addEventListener('click', (event) => {
+  const filter = content.querySelector('[data-media-filter-control][open]');
+  if (filter && !filter.contains(event.target)) filter.open = false;
   const link = event.target.closest('a[data-track-download]');
   if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   const href = link.href;

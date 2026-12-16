@@ -35,6 +35,9 @@ const shareSortOptions = {
 const mediaFilterOptions = {all: 'All media', image: 'Photos', video: 'Videos'};
 const escapes = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'};
 const guestPreviewCacheAge = 60_000;
+// iOS Web Share buffers and copies entire originals. Route larger saves through native Downloads.
+const photoShareBudget = 256 * 1024 ** 2;
+const saveVideoFromFiles = 'Open the original in Files → Downloads, then tap Share → Save Video.';
 let shareId = '';
 let shareExpiresAt = Infinity;
 let currentPath = '';
@@ -128,6 +131,18 @@ function originalDownloadURL(path) {
   return endpoint(path, true);
 }
 
+function shareArchiveURL() {
+  return `/api/public/shares/${encodeURIComponent(shareId)}/archive`;
+}
+
+function needsFilesDownload(items) {
+  return appleMobile && items.reduce((total, item) => total + (item.size || 0), 0) >= photoShareBudget;
+}
+
+function selectedMediaItems() {
+  return [...selectedMedia].map((path) => currentFiles.get(path)).filter(Boolean);
+}
+
 function trackShareAttachment(source, name, archive = false) {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   const id = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -213,7 +228,7 @@ function fileRow(item, canReplace, selectable) {
 
 function selectionBar() {
   return `<form id="share-archive-form" class="row spread share-selection-bar" method="post"
-      action="/api/public/shares/${encodeURIComponent(shareId)}/archive" hidden>
+      action="${shareArchiveURL()}" hidden>
     <strong id="share-selection-count" role="status"></strong>
     <div class="row">
       <button type="button" class="button plain small" id="clear-share-selection">Clear</button>
@@ -321,7 +336,22 @@ function updateMediaSelection() {
   all.disabled = visible === 0;
   bar.hidden = !count;
   bar.querySelector('[data-media-selection-count]').textContent = `${count} selected`;
-  bar.querySelector('[data-save-selected-media]').disabled = !count;
+  const items = selectedMediaItems();
+  const useFiles = needsFilesDownload(items);
+  const save = bar.querySelector('[data-save-selected-media]');
+  save.disabled = !count;
+  save.hidden = useFiles;
+  const original = bar.querySelector('[data-media-download-one]');
+  original.hidden = !useFiles || items.length !== 1;
+  if (!original.hidden) {
+    original.href = originalDownloadURL(items[0].path);
+    original.dataset.trackDownload = items[0].name;
+  }
+  bar.querySelector('#share-media-archive-form').hidden = !useFiles || items.length < 2;
+  const help = bar.querySelector('[data-media-files-help]');
+  help.textContent = items.length === 1 && items[0].media === 'video' ? saveVideoFromFiles
+    : 'Open the download in Files. For a ZIP, extract it first, then use Share to save the media.';
+  help.hidden = !useFiles;
 }
 
 function selectAllMedia(checked) {
@@ -380,7 +410,13 @@ function mediaGallery(files, canSelect) {
       <div class="row">
         <button type="button" class="button plain small" data-clear-selected-media>Clear</button>
         <button type="button" class="button primary small" data-save-selected-media>Save to Photos</button>
+        <a class="button primary small" data-media-download-one data-track-download hidden>Download to Files</a>
+        <form id="share-media-archive-form" method="post" action="${shareArchiveURL()}" hidden>
+          <input type="hidden" name="paths">
+          <button type="submit" class="button primary small">Download ZIP</button>
+        </form>
       </div>
+      <p class="quiet share-batch-status" data-media-files-help hidden></p>
       <p class="quiet share-batch-status" data-batch-save-status role="status" hidden></p>
       <progress class="share-photo-progress" data-batch-save-progress aria-label="Save selected originals progress" hidden></progress>
     </div>` : ''}`;
@@ -466,13 +502,18 @@ async function saveOriginalsToPhotos(items, job, button, {output, progress, from
   const multiple = items.length > 1;
   const video = !fromSelection && items[0].media === 'video';
   const ready = `${multiple ? 'Originals' : 'Original'} ready. Tap ${button.textContent} again.${video ? ' Then choose Save Video in the share sheet.' : ''}`;
-  const fallback = video ? 'Download the original, then open it in Files and choose Share → Save Video.'
+  const fallback = video ? `Download the original. ${saveVideoFromFiles}`
     : fromSelection ? 'Try a different selection or download the originals from Files.' : 'Use Download to get the original.';
+  if (needsFilesDownload(items)) {
+    feedback(output, fallback);
+    return;
+  }
   button.disabled = true;
   feedback(output, '');
   try {
     if (!alreadyPrepared) {
       const files = [];
+      let preparedBytes = 0;
       for (const [index, item] of items.entries()) {
         const message = multiple ? `Downloading ${index + 1} of ${items.length}` : 'Downloading original for the share sheet';
         feedback(output, `${message}…`);
@@ -487,7 +528,13 @@ async function saveOriginalsToPhotos(items, job, button, {output, progress, from
         const partial = response.status !== 200 || response.headers.has('Content-Range');
         const length = response.headers.has('Content-Encoding') ? null : response.headers.get('Content-Length');
         const total = length !== null && Number(length) > 0 ? Number(length) : 0;
-        const blob = partial ? null : await readPhotoOriginal(response, (received) => {
+        const remaining = photoShareBudget - preparedBytes;
+        if (!partial && total >= remaining) {
+          await response.body?.cancel();
+          if (!signal.aborted) feedback(output, fallback);
+          return;
+        }
+        const blob = partial ? null : await readPhotoOriginal(response, remaining, (received) => {
           if (signal.aborted) return;
           const detail = total ? `${Math.min(100, Math.floor(received * 100 / total))}% · ${size(received)} of ${size(total)}` : size(received);
           const next = `${message} · ${detail}`;
@@ -501,6 +548,7 @@ async function saveOriginalsToPhotos(items, job, button, {output, progress, from
           return;
         }
         files.push(new File([blob], item.name, {type: item.mediaType, lastModified: Date.parse(item.modified)}));
+        preparedBytes += blob.size;
       }
       job.files = files;
     }
@@ -540,12 +588,18 @@ async function saveOriginalsToPhotos(items, job, button, {output, progress, from
   }
 }
 
-function readPhotoOriginal(response, progress) {
-  if (!response.body || typeof TransformStream !== 'function') return response.blob();
+function readPhotoOriginal(response, remaining, progress) {
+  if (!response.body || typeof TransformStream !== 'function') {
+    if (response.headers.has('Content-Encoding') || !response.headers.has('Content-Length')) {
+      throw new Error('The original size could not be determined.');
+    }
+    return response.blob();
+  }
   let received = 0;
   const stream = response.body.pipeThrough(new TransformStream({
     transform(chunk, controller) {
       received += chunk.byteLength;
+      if (received >= remaining) throw new Error('The original is too large for the share sheet.');
       progress(received);
       controller.enqueue(chunk);
     },
@@ -571,6 +625,7 @@ function saveSelectedMedia(button) {
 function renderMedia(direction = 1) {
   const viewer = mediaViewer;
   const item = viewer.items[viewer.index];
+  const useFiles = needsFilesDownload([item]);
   const focused = document.activeElement;
   stopFullImagePreview(viewer);
   viewer.previewRequest?.abort();
@@ -580,15 +635,15 @@ function renderMedia(direction = 1) {
 
   mediaDialog.querySelector('h2').textContent = item.name;
   mediaDialog.querySelector('[data-photo-download]').innerHTML = photoDownloadButton(item, originalDownloadURL(item.path), {
-    appearance: 'secondary', label: 'Download', track: true,
-    glyph: '<svg class="share-download-icon" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>',
+    appearance: useFiles ? 'primary' : 'secondary', label: useFiles ? 'Download to Files' : 'Download', track: true,
+    glyph: useFiles ? '' : '<svg class="share-download-icon" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>',
   });
   mediaDialog.querySelector('[data-media-details]').textContent = `${size(item.size)} · Modified ${date(item.modified)}`;
   mediaDialog.querySelector('[data-image-error]').hidden = true;
   saveToPhotosButton.textContent = item.media === 'video' ? 'Save Video' : 'Save to Photos';
-  saveToPhotosButton.hidden = !canSaveToPhotos || !item.mediaType;
+  saveToPhotosButton.hidden = !canSaveToPhotos || !item.mediaType || useFiles;
   saveToPhotosButton.disabled = false;
-  feedback(saveToPhotosStatus, '');
+  feedback(saveToPhotosStatus, useFiles ? (item.media === 'video' ? saveVideoFromFiles : 'Open the original in Files → Downloads to save it to Photos.') : '');
   saveToPhotosProgress.hidden = true;
   mediaNavigation.hidden = viewer.items.length < 2;
   previousMedia.disabled = viewer.index === 0;
@@ -868,12 +923,13 @@ claimForm.addEventListener('submit', async (event) => {
 
 content.addEventListener('submit', (event) => {
   const form = event.target;
-  if (form.id === 'share-archive-form') {
-    if (!selectedPaths.size) {
+  if (form.id === 'share-archive-form' || form.id === 'share-media-archive-form') {
+    const paths = form.id === 'share-media-archive-form' ? selectedMedia : selectedPaths;
+    if (!paths.size) {
       event.preventDefault();
       return;
     }
-    form.elements.paths.value = JSON.stringify([...selectedPaths]);
+    form.elements.paths.value = JSON.stringify([...paths]);
     const action = form.action;
     form.action = trackShareAttachment(action, 'Selected files.zip', true);
     setTimeout(() => { form.action = action; }, 0);
@@ -988,17 +1044,19 @@ document.addEventListener('click', (event) => {
 function mediaActionItem(target) {
   const tile = target.closest('[data-preview-path]');
   if (tile) return currentFiles.get(tile.dataset.previewPath);
-  const preview = target.closest('.image-preview, .full-image-canvas, video');
-  if (preview && mediaPreview.contains(preview) && mediaDialog.open) return mediaViewer?.items[mediaViewer.index];
 }
 
 function showMediaActions(item) {
   if (mediaActions.open || !item) return;
   contextItem = item;
+  const useFiles = needsFilesDownload([item]);
   mediaActions.querySelector('h2').textContent = item.name;
   holdSave.textContent = item.media === 'video' ? 'Save Video' : 'Save to Photos';
-  holdSave.hidden = !canSaveToPhotos || !item.mediaType;
+  holdSave.hidden = !canSaveToPhotos || !item.mediaType || useFiles;
   mediaActions.querySelector('[data-video-save-help]').hidden = !appleMobile || item.media !== 'video';
+  holdDownload.classList.toggle('primary', useFiles);
+  holdDownload.classList.toggle('secondary', !useFiles);
+  holdDownload.textContent = useFiles ? 'Download to Files' : 'Download original';
   holdDownload.href = originalDownloadURL(item.path);
   holdDownload.dataset.trackDownload = item.name;
   mediaActions.showModal();
@@ -1037,6 +1095,10 @@ document.addEventListener('click', (event) => {
 }, true);
 
 document.addEventListener('contextmenu', (event) => {
+  if (mediaPreview.contains(event.target)) {
+    event.preventDefault();
+    return;
+  }
   const item = mediaActionItem(event.target);
   if (!item) return;
   event.preventDefault();

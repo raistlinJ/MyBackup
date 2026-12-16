@@ -578,7 +578,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
 .share-media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 145px), 1fr)); gap: 10px; }
 .share-media-entry { min-width: 0; position: relative; }
 .share-media-tile { width: 100%; height: 100%; min-width: 0; padding: 0; overflow: hidden; text-align: left; cursor: pointer; }
-.public-share [data-preview-path], #share-media-preview :is(.image-preview, .full-image-canvas, video) {
+.public-share [data-preview-path], #share-media-preview .preview {
   -webkit-touch-callout: none;
   -webkit-user-select: none;
   user-select: none;
@@ -939,7 +939,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
   .workspace.selection-available .topbar:has(.description-index-link:not([hidden])):has(.duplicate-queue:not([hidden])) .mobile-brand { display: none; }
   .share-preview-actions [data-photo-download] a.button { min-width: 40px; }
   .share-download-icon { display: block; }
-  .share-preview-actions .download-label { display: none; }
+  .share-preview-actions .share-download-icon + .download-label { display: none; }
 }
 @media (max-width: 420px) {
   .topbar:has(.description-index-link:not([hidden])) .mobile-brand > :last-child { display: none; }

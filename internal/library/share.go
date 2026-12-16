@@ -229,10 +229,33 @@ func listSharedFolder(r *http.Request, root *storage.Root, relative string) ([]s
 }
 
 func DownloadShare(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, ownerPath, kind string) {
-	downloadShare(w, r, workspace, ownerPath, kind, r.URL.Query().Get("path"))
+	downloadShare(w, r, workspace, ownerPath, kind, r.URL.Query().Get("path"), nil)
 }
 
-func downloadShare(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, ownerPath, kind, requested string) {
+// SharedVideo handles the same paths as guest downloads but only accepts videos
+// and always serves the original. A check-only request validates the handoff scope.
+func SharedVideo(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, ownerPath, kind, requested string, folder *shares.Folder, ready func()) {
+	if folder != nil {
+		reference, relative, ok := sharedFolderDownloadPath(w, *folder, requested)
+		if !ok {
+			return
+		}
+		ownerPath, kind, requested = reference.Path, reference.Kind, relative
+	}
+	downloadShare(w, r, workspace, ownerPath, kind, requested, func(file storage.File, info fs.FileInfo) {
+		if mediaFor(info.Name()).kind != "video" || info.Size() <= 0 {
+			errorJSON(w, http.StatusUnsupportedMediaType, "Choose a video in this share.")
+			return
+		}
+		if ready != nil {
+			ready()
+			return
+		}
+		serveOriginal(w, r, file, info, info.Name())
+	})
+}
+
+func downloadShare(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, ownerPath, kind, requested string, original func(storage.File, fs.FileInfo)) {
 	name, err := shareVaultPath(ownerPath)
 	if _, valid := relativePath(requested, kind == "file"); err != nil || !valid || (kind == "file" && requested != "") {
 		errorJSON(w, http.StatusBadRequest, "Choose a valid file in this share.")
@@ -264,6 +287,10 @@ func downloadShare(w http.ResponseWriter, r *http.Request, workspace *storage.Wo
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
+	if original != nil {
+		original(file, info)
+		return
+	}
 	switch r.URL.Query().Get("view") {
 	case "thumbnail", "preview":
 		serveSharedMedia(w, r, file, info, workspace.Root, path.Join(ownerPath, requested))

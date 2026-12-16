@@ -123,17 +123,24 @@ func listSharedFolderDescendants(r *http.Request, workspace *storage.Workspace, 
 }
 
 func DownloadSharedFolder(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, folder shares.Folder) {
-	requested, valid := relativePath(r.URL.Query().Get("path"), false)
+	reference, relative, ok := sharedFolderDownloadPath(w, folder, r.URL.Query().Get("path"))
+	if ok {
+		downloadShare(w, r, workspace, reference.Path, reference.Kind, relative, nil)
+	}
+}
+
+func sharedFolderDownloadPath(w http.ResponseWriter, folder shares.Folder, requested string) (shares.Reference, string, bool) {
+	requested, valid := relativePath(requested, false)
 	if !valid {
 		errorJSON(w, http.StatusBadRequest, "Choose a valid file in this share.")
-		return
+		return shares.Reference{}, "", false
 	}
 	reference, relative, ok := resolveSharedFolderPath(folder, requested)
 	if !ok || (reference.Kind == "file") != (relative == "") {
 		fileError(w, fs.ErrNotExist)
-		return
+		return shares.Reference{}, "", false
 	}
-	downloadShare(w, r, workspace, reference.Path, reference.Kind, relative)
+	return reference, relative, true
 }
 
 func resolveSharedFolderPath(folder shares.Folder, requested string) (shares.Reference, string, bool) {

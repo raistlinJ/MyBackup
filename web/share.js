@@ -23,6 +23,7 @@ const saveToPhotosStatus = mediaDialog.querySelector('[data-save-to-photos-statu
 const saveToPhotosProgress = mediaDialog.querySelector('[data-save-to-photos-progress]');
 const appleMobile = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 const canSaveToPhotos = appleMobile && typeof navigator.share === 'function' && typeof navigator.canShare === 'function';
+const canOpenNativeVideo = appleMobile && location.protocol === 'https:';
 const mediaLabels = {image: 'Photo', video: 'Video', audio: 'Audio'};
 const dates = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle: 'short'});
 const sizes = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1});
@@ -38,6 +39,7 @@ const guestPreviewCacheAge = 60_000;
 // iOS Web Share buffers and copies entire originals. Route larger saves through native Downloads.
 const photoShareBudget = 256 * 1024 ** 2;
 const saveVideoFromFiles = 'Open the original in Files → Downloads, then tap Share → Save Video.';
+const saveVideoInApp = 'Open in MyBackup to save the original directly to Photos.';
 let shareId = '';
 let shareExpiresAt = Infinity;
 let currentPath = '';
@@ -56,6 +58,7 @@ let uploading = false;
 let toastTimeout;
 let mediaPress;
 let contextItem;
+let contextHandoff;
 
 function escape(value) {
   return String(value ?? '').replace(/[&<>"']/g, (character) => escapes[character]);
@@ -129,6 +132,58 @@ function endpoint(path, file = false, replace = false) {
 
 function originalDownloadURL(path) {
   return endpoint(path, true);
+}
+
+function configureNativeVideo(dialog, item, signal) {
+  const button = dialog.querySelector('[data-native-video]');
+  const status = dialog.querySelector('[data-native-video-status]');
+  button.hidden = !canOpenNativeVideo || item.media !== 'video';
+  const primary = !button.hidden && needsFilesDownload([item]);
+  button.classList.toggle('primary', primary);
+  button.classList.toggle('secondary', !primary);
+  button.onclick = null;
+  feedback(status, '');
+  if (button.hidden) return;
+
+  let preparing = false;
+  let waitingForLink = false;
+  let handoffURL;
+  let validUntil = 0;
+  async function prepare() {
+    if (preparing || signal.aborted) return;
+    preparing = true;
+    handoffURL = undefined;
+    button.setAttribute('aria-busy', 'true');
+    try {
+      const {token, expiresAt} = await request(`/api/public/shares/${encodeURIComponent(shareId)}/video-handoff`, {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({path: item.path}), signal,
+      });
+      if (signal.aborted) return;
+      validUntil = Date.parse(expiresAt);
+      if (!/^[a-f0-9]{64}$/.test(token) || !Number.isFinite(validUntil)) throw new Error('Invalid video handoff');
+      const params = new URLSearchParams({server: location.origin, id: shareId, token});
+      handoffURL = `com.jcacosta.mybackup://shared-video?${params}`;
+      feedback(status, waitingForLink ? 'Video ready. Tap Open in MyBackup.' : '');
+    } catch {
+      if (!signal.aborted) feedback(status, 'Couldn’t prepare the video. Try again or download the original.');
+    } finally {
+      preparing = false;
+      if (!signal.aborted) button.removeAttribute('aria-busy');
+    }
+  }
+
+  button.onclick = () => {
+    if (handoffURL && validUntil > Date.now()) {
+      location.href = handoffURL;
+      return;
+    }
+    waitingForLink = true;
+    feedback(status, 'Preparing the video. Tap Open in MyBackup when ready.');
+    prepare();
+  };
+  signal.addEventListener('abort', () => button.removeAttribute('aria-busy'), {once: true});
+  prepare();
 }
 
 function shareArchiveURL() {
@@ -626,6 +681,7 @@ function renderMedia(direction = 1) {
   const viewer = mediaViewer;
   const item = viewer.items[viewer.index];
   const useFiles = needsFilesDownload([item]);
+  const useApp = canOpenNativeVideo && item.media === 'video';
   const focused = document.activeElement;
   stopFullImagePreview(viewer);
   viewer.previewRequest?.abort();
@@ -635,7 +691,7 @@ function renderMedia(direction = 1) {
 
   mediaDialog.querySelector('h2').textContent = item.name;
   mediaDialog.querySelector('[data-photo-download]').innerHTML = photoDownloadButton(item, originalDownloadURL(item.path), {
-    appearance: useFiles ? 'primary' : 'secondary', label: useFiles ? 'Download to Files' : 'Download', track: true,
+    appearance: useFiles && !useApp ? 'primary' : 'secondary', label: useFiles ? 'Download to Files' : 'Download', track: true,
     glyph: useFiles ? '' : '<svg class="share-download-icon" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>',
   });
   mediaDialog.querySelector('[data-media-details]').textContent = `${size(item.size)} · Modified ${date(item.modified)}`;
@@ -643,7 +699,11 @@ function renderMedia(direction = 1) {
   saveToPhotosButton.textContent = item.media === 'video' ? 'Save Video' : 'Save to Photos';
   saveToPhotosButton.hidden = !canSaveToPhotos || !item.mediaType || useFiles;
   saveToPhotosButton.disabled = false;
-  feedback(saveToPhotosStatus, useFiles ? (item.media === 'video' ? saveVideoFromFiles : 'Open the original in Files → Downloads to save it to Photos.') : '');
+  configureNativeVideo(mediaDialog, item, signal);
+  const saveHelp = item.media === 'video'
+    ? (useApp ? saveVideoInApp : saveVideoFromFiles)
+    : 'Open the original in Files → Downloads to save it to Photos.';
+  feedback(saveToPhotosStatus, useFiles ? saveHelp : '');
   saveToPhotosProgress.hidden = true;
   mediaNavigation.hidden = viewer.items.length < 2;
   previousMedia.disabled = viewer.index === 0;
@@ -1050,12 +1110,17 @@ function showMediaActions(item) {
   if (mediaActions.open || !item) return;
   contextItem = item;
   const useFiles = needsFilesDownload([item]);
+  const showVideoHelp = useFiles && item.media === 'video';
+  const useApp = showVideoHelp && canOpenNativeVideo;
   mediaActions.querySelector('h2').textContent = item.name;
   holdSave.textContent = item.media === 'video' ? 'Save Video' : 'Save to Photos';
   holdSave.hidden = !canSaveToPhotos || !item.mediaType || useFiles;
-  mediaActions.querySelector('[data-video-save-help]').hidden = !appleMobile || item.media !== 'video';
-  holdDownload.classList.toggle('primary', useFiles);
-  holdDownload.classList.toggle('secondary', !useFiles);
+  contextHandoff?.abort();
+  contextHandoff = new AbortController();
+  configureNativeVideo(mediaActions, item, contextHandoff.signal);
+  feedback(mediaActions.querySelector('[data-video-save-help]'), showVideoHelp ? (useApp ? saveVideoInApp : saveVideoFromFiles) : '');
+  holdDownload.classList.toggle('primary', useFiles && !useApp);
+  holdDownload.classList.toggle('secondary', !useFiles || useApp);
   holdDownload.textContent = useFiles ? 'Download to Files' : 'Download original';
   holdDownload.href = originalDownloadURL(item.path);
   holdDownload.dataset.trackDownload = item.name;
@@ -1107,6 +1172,9 @@ document.addEventListener('contextmenu', (event) => {
 });
 
 mediaActions.querySelector('.dialog-close').addEventListener('click', () => mediaActions.close());
+mediaActions.addEventListener('close', () => {
+  if (!mediaActions.open) contextHandoff?.abort();
+});
 holdDownload.addEventListener('click', () => mediaActions.close());
 holdSave.addEventListener('click', () => {
   const item = contextItem;

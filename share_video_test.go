@@ -1,0 +1,137 @@
+// Copyright © 2026 Jaime C. Acosta
+
+package main
+
+import (
+	"encoding/json"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"mybackup/internal/accounts"
+	"mybackup/internal/shares"
+)
+
+func TestPublicShareVideoHandoff(t *testing.T) {
+	state := t.TempDir()
+	users, err := accounts.Open(state, filepath.Join(state, "vaults"), "admin", "temporary test password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(users.Close)
+	owner, _ := users.Lookup("admin")
+	vault, err := users.Workspace(owner.Username, owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.Root.Mkdir("files/Shared", 0700); err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range map[string]string{
+		"files/Shared/Clip.mov":  "original video",
+		"files/Shared/Notes.txt": "not a video",
+		"files/Private.mov":      "private video",
+	} {
+		if err := vault.Root.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store, err := shares.Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assets, err := fs.Sub(webFiles, "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := &webApp{users: users, shares: store}
+	handler := app.handler(assets)
+	t.Cleanup(app.stopDuplicateMoves)
+	options := shares.LinkOptions{Lifetime: time.Hour, MaxUses: 1}
+	folder, err := store.CreateFolder(owner.ID, "Shared folder", []shares.Reference{
+		{Path: "Shared", Kind: "folder"},
+		{Path: "Shared/Clip.mov", Kind: "file"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	collection, collectionToken, err := store.CreateFolderLink(owner.Username, owner.ID, folder.ID, "read", options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileShare, fileToken, err := store.Create(owner.Username, owner.ID, "Shared/Clip.mov", "file", "read", options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	folderShare, folderToken, err := store.Create(owner.Username, owner.ID, "Shared", "folder", "read", options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, id, link, path string
+	}{
+		{"single file", fileShare.ID, fileToken, ""},
+		{"directory", folderShare.ID, folderToken, "Clip.mov"},
+		{"collection folder", collection.ID, collectionToken, "Shared/Clip.mov"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			send := func(method, path, body, bearer string, cookie *http.Cookie, want int) *httptest.ResponseRecorder {
+				t.Helper()
+				r := httptest.NewRequest(method, path, strings.NewReader(body))
+				if cookie != nil {
+					r.AddCookie(cookie)
+				}
+				if bearer != "" {
+					r.Header.Set("Authorization", "Bearer "+bearer)
+				}
+				rr := httptest.NewRecorder()
+				handler.ServeHTTP(rr, r)
+				if rr.Code != want {
+					t.Fatalf("%s %s returned %d, want %d: %s", method, path, rr.Code, want, rr.Body)
+				}
+				return rr
+			}
+			claimBody, _ := json.Marshal(map[string]string{"token": test.link})
+			claim := send("POST", "/api/public/shares/claim", string(claimBody), "", nil, 200)
+			cookie := claim.Result().Cookies()[0]
+			handoff := "/api/public/shares/" + test.id + "/video-handoff"
+			videoBody, _ := json.Marshal(map[string]string{"path": test.path})
+			send("POST", handoff, string(videoBody), "", nil, 404)
+			send("POST", handoff, `{"path":"../Private.mov"}`, "", cookie, 400)
+			if test.name == "directory" {
+				send("POST", handoff, `{"path":"Notes.txt"}`, "", cookie, 415)
+			}
+			prepared := send("POST", handoff, string(videoBody), "", cookie, 200)
+			var grant struct {
+				Token     string
+				ExpiresAt time.Time
+			}
+			if err := json.Unmarshal(prepared.Body.Bytes(), &grant); err != nil || len(grant.Token) != 64 || grant.Token == cookie.Value {
+				t.Fatalf("invalid scoped handoff: %v", err)
+			}
+			send("GET", handoff, "", "", cookie, 404)
+			send("GET", handoff, "", cookie.Value, nil, 404)
+			send("GET", "/api/public/shares/"+test.id, "", grant.Token, nil, 404)
+			send("GET", "/api/public/shares/11111111111111111111111111111111/video-handoff", "", grant.Token, nil, 404)
+			download := send("GET", handoff+"?path=Private.mov&view=preview", "", grant.Token, nil, 200)
+			if download.Body.String() != "original video" ||
+				download.Header().Get("Content-Disposition") != "attachment; filename=Clip.mov" {
+				t.Fatal("handoff failed to serve the scoped original")
+			}
+			if _, valid := app.shareVideoGrants.lookup(test.id, grant.Token, grant.ExpiresAt); valid {
+				t.Fatal("expired handoff still valid")
+			}
+			if session, err := store.Session(test.id, cookie.Value); err != nil || session.Uses != 1 {
+				t.Fatalf("handoff changed the number of link uses: %v, %v", session.Uses, err)
+			}
+			if err := store.Revoke(owner.ID, test.id); err != nil {
+				t.Fatal(err)
+			}
+			send("GET", handoff, "", grant.Token, nil, 404)
+		})
+	}
+}

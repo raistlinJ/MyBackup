@@ -37,6 +37,8 @@ func (app *webApp) registerShares(root, api *http.ServeMux, webRoot fs.FS) {
 	root.HandleFunc("POST /api/public/shares/claim", app.claimShare)
 	root.HandleFunc("GET /api/public/shares/{id}", app.browseShare)
 	root.HandleFunc("GET /api/public/shares/{id}/file", app.trackedShareDownload(app.downloadShare))
+	root.HandleFunc("POST /api/public/shares/{id}/video-handoff", app.createShareVideoGrant)
+	root.HandleFunc("GET /api/public/shares/{id}/video-handoff", app.downloadShareVideo)
 	root.HandleFunc("POST /api/public/shares/{id}/archive", app.trackedShareDownload(app.downloadShareArchive))
 	root.HandleFunc("GET /api/public/shares/{id}/downloads/{transfer}", app.shareDownloadStatus)
 	root.HandleFunc("PUT /api/public/shares/{id}/file", app.uploadShare)
@@ -265,7 +267,11 @@ func (app *webApp) guestShare(w http.ResponseWriter, r *http.Request) (shares.Sh
 		shareError(w, shares.ErrUnavailable)
 		return shares.Share{}, nil, false
 	}
-	share, err := app.shares.Session(r.PathValue("id"), cookie.Value)
+	return app.shareSession(w, r.PathValue("id"), cookie.Value)
+}
+
+func (app *webApp) shareSession(w http.ResponseWriter, id, secret string) (shares.Share, *storage.Workspace, bool) {
+	share, err := app.shares.Session(id, secret)
 	if err != nil {
 		shareError(w, err)
 		return shares.Share{}, nil, false

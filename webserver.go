@@ -71,6 +71,7 @@ type webApp struct {
 
 	chunkUploads       library.ChunkUploads
 	shareDownloads     library.ShareDownloads
+	shareVideoGrants   shareVideoGrants
 	stopDuplicateMoves func()
 }
 

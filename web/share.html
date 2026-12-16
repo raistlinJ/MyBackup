@@ -52,12 +52,14 @@
       </nav>
       <p class="form-error" data-image-error role="alert" hidden></p>
       <p class="subtle" data-save-to-photos-status role="status" hidden></p>
+      <p class="subtle" data-native-video-status role="status" hidden></p>
       <progress class="share-photo-progress" data-save-to-photos-progress aria-label="Save to Photos progress" hidden></progress>
       <div class="row spread preview-details">
         <p class="subtle break" data-media-details></p>
         <div class="share-preview-actions">
           <button type="button" class="button secondary" data-action="toggle-full-size" data-preview-label="Preview" hidden>Full size</button>
           <button type="button" class="button primary" data-action="save-to-photos" hidden>Save to Photos</button>
+          <button type="button" class="button secondary" data-native-video hidden>Open in MyBackup</button>
           <div data-photo-download></div>
         </div>
       </div>
@@ -70,8 +72,10 @@
     </header>
     <div class="dialog-body stack">
       <button type="button" class="button primary" data-hold-save>Save to Photos</button>
+      <button type="button" class="button secondary" data-native-video hidden>Open in MyBackup</button>
       <a class="button secondary" data-track-download>Download original</a>
-      <p class="quiet" data-video-save-help hidden>For large videos, download the original, then open it in Files and choose Share → Save Video.</p>
+      <p class="subtle" data-native-video-status role="status" hidden></p>
+      <p class="quiet" data-video-save-help hidden></p>
     </div>
   </dialog>
   <dialog id="share-replace" class="dialog" aria-labelledby="share-replace-title">

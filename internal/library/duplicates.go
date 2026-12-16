@@ -171,6 +171,10 @@ func (h *handler) scanDuplicates(ctx context.Context, root *storage.Root, scope 
 var errFileChanged = errors.New("file changed during hashing")
 
 func digestFile(ctx context.Context, root *storage.Root, name string, buffer []byte, observer *duplicateMoveObserver) (string, fs.FileInfo, error) {
+	return digestCurrentFile(ctx, root, name, buffer, false, observer)
+}
+
+func digestCurrentFile(ctx context.Context, root *storage.Root, name string, buffer []byte, allowHardlinks bool, observer *duplicateMoveObserver) (string, fs.FileInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
@@ -179,7 +183,7 @@ func digestFile(ctx context.Context, root *storage.Root, name string, buffer []b
 		return "", nil, err
 	}
 	defer file.Close()
-	if hardlinked(before) {
+	if !allowHardlinks && hardlinked(before) {
 		return "", nil, errFileChanged
 	}
 	digest := sha256.New()
@@ -202,7 +206,7 @@ func digestFile(ctx context.Context, root *storage.Root, name string, buffer []b
 	if err != nil {
 		return "", nil, err
 	}
-	if after.Size() != read || !sameVersion(after, before) || !sameVersion(after, current) || hardlinked(after) {
+	if after.Size() != read || !sameVersion(after, before) || !sameVersion(after, current) || (!allowHardlinks && hardlinked(after)) {
 		return "", nil, errFileChanged
 	}
 	return hex.EncodeToString(digest.Sum(nil)), after, nil

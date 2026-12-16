@@ -88,6 +88,11 @@ func RegisterWithIndexes(mux *http.ServeMux, workspace func(*http.Request) *stor
 	mux.HandleFunc("GET /api/changes", h.changes)
 	mux.HandleFunc("GET /api/file", h.download)
 	mux.HandleFunc("GET /api/file/info", h.fileInfo)
+	mux.HandleFunc("HEAD /api/file/checksum", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /api/file/checksum", h.fileChecksum)
 	mux.HandleFunc("GET /api/preview", h.preview)
 	mux.HandleFunc("GET /api/thumb", h.thumbnail)
 	mux.HandleFunc("GET /api/duplicates", h.duplicates)

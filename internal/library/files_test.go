@@ -3,14 +3,57 @@
 package library
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"mybackup/internal/storage"
 )
+
+func TestFileChecksumReadsTheCurrentOriginal(t *testing.T) {
+	workspace, mux := testLibrary(t)
+	catalog, err := storage.OpenCatalog(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { catalog.Close() })
+	workspace.SetUploadCatalog(catalog, "checksum-test")
+	const name = "photo.bin"
+	const data = "current file"
+	if err := workspace.Root.WriteFile("files/"+name, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := workspace.Root.Stat("files/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A receipt with matching metadata must not substitute for reading the bytes.
+	stale := fmt.Sprintf("%x", sha256.Sum256([]byte("previous file")))
+	workspace.RememberUploadHash(t.Context(), name, stale, info)
+	if got := workspace.UploadHash(t.Context(), name, info); got != stale {
+		t.Fatalf("fixture failed to cache checksum: %q", got)
+	}
+	request(t, mux, "HEAD", "/api/file/checksum", "", http.StatusNoContent)
+	response := request(t, mux, "GET", fmt.Sprintf("/api/file/checksum?path=%s&size=%d", name, len(data)), "", http.StatusOK)
+	var result struct {
+		SHA256 string `json:"sha256"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || result.SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(data))) {
+		t.Fatalf("unexpected fresh digest: %+v, %v", result, err)
+	}
+	if cache := response.Header().Get("Cache-Control"); cache != "private, no-store" {
+		t.Fatalf("checksum response can be cached: %s", cache)
+	}
+	request(t, mux, "GET", "/api/file/checksum?path=photo.bin&size=1", "", http.StatusConflict)
+	request(t, mux, "GET", "/api/file/checksum?path=missing.bin&size=1", "", http.StatusNotFound)
+	request(t, mux, "GET", "/api/file/checksum?path=..%2Fprivate.bin&size=1", "", http.StatusBadRequest)
+}
 
 func TestTextPreview(t *testing.T) {
 	workspace, mux := testLibrary(t)

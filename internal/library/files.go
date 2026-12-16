@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -362,6 +363,46 @@ func (h *handler) fileInfo(w http.ResponseWriter, r *http.Request) {
 		entry
 		Created *time.Time `json:"created,omitempty"`
 	}{h.entry(name, info), creationTime(localHandle(file), info)})
+}
+
+func (h *handler) fileChecksum(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	name, valid := relativePath(query.Get("path"), false)
+	size, err := strconv.ParseInt(query.Get("size"), 10, 64)
+	if !valid || err != nil || size < 0 {
+		errorJSON(w, http.StatusBadRequest, "Select a valid file and expected size.")
+		return
+	}
+	root, ok := h.withFiles(w, r)
+	if !ok {
+		return
+	}
+	defer root.Close()
+	before, err := statPath(root, name)
+	if err != nil {
+		fileError(w, err)
+		return
+	}
+	if !before.Mode().IsRegular() || before.Size() != size {
+		errorJSON(w, http.StatusConflict, "The server file differs from the expected original.")
+		return
+	}
+	// Re-read the current file even when a catalog or upload receipt has a digest.
+	digest, after, err := digestCurrentFile(r.Context(), root, name, make([]byte, 128<<10), true, nil)
+	if r.Context().Err() != nil {
+		return
+	}
+	if errors.Is(err, errFileChanged) || (err == nil && !sameVersion(before, after)) {
+		errorJSON(w, http.StatusConflict, "The server file changed during verification.")
+		return
+	}
+	if err != nil {
+		fileError(w, err)
+		return
+	}
+	jsonResponse(w, struct {
+		SHA256 string `json:"sha256"`
+	}{digest})
 }
 
 func (h *handler) download(w http.ResponseWriter, r *http.Request) {

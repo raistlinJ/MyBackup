@@ -2425,12 +2425,16 @@ async function trashView(signal) {
   }
   if (signal.aborted) return;
   const items = result.items || [];
+  const unavailable = result.unavailableItems || 0;
+  const warning = unavailable
+    ? `<p class="form-error" role="status">${plural(unavailable, 'Trash item')} could not be read.</p>`
+    : '';
   trashItems = new Map(items.map((item) => [item.id, item]));
   for (const id of trashSelection) if (!trashItems.has(id)) trashSelection.delete(id);
   if (!items.length) {
-    container.innerHTML = search.q
+    container.innerHTML = warning || (search.q
       ? empty('search', 'No matching items', 'Try a different filename search.')
-      : empty('trash', 'Trash is empty', 'Files and folders moved to Trash appear here.');
+      : empty('trash', 'Trash is empty', 'Files and folders moved to Trash appear here.'));
     updateTrashSelection();
     return;
   }
@@ -2439,7 +2443,7 @@ async function trashView(signal) {
   const selectLabel = search.q ? 'Select all matching Trash items' : 'Select all Trash items';
   const prefix = `<label class="share-select" title="${selectLabel}"><input type="checkbox" id="trash-select-all" aria-label="${selectLabel}"></label>`;
   const action = 'sort-trash';
-  container.innerHTML = `<div class="toolbar"><p class="muted-text">${count}${totalSize} in Trash</p></div>
+  container.innerHTML = `${warning}<div class="toolbar"><p class="muted-text">${count}${totalSize} in Trash</p></div>
     <div class="surface table-panel"><table class="data-table file-table trash-table" role="table" aria-label="Trashed items">
     <thead role="rowgroup"><tr role="row">
       ${listingSortHeader('name', 'Name', sort, order, {prefix, action})}

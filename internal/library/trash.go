@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net/http"
@@ -37,6 +38,8 @@ type trashResult struct {
 	Moved []trashEntry `json:"moved"`
 	Error string       `json:"error,omitempty"`
 }
+
+var errInvalidTrashRecord = errors.New("invalid Trash metadata")
 
 func (h *handler) trashFiles(w http.ResponseWriter, r *http.Request) {
 	workspace := h.workspace(r)
@@ -411,15 +414,22 @@ func readTrashRecord(root *storage.Root, id string) (trashEntry, error) {
 	}
 	metadata, _, err := openRegular(root, directory+"/info.json")
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return trashEntry{}, fmt.Errorf("%w: %w", errInvalidTrashRecord, err)
+		}
 		return trashEntry{}, err
 	}
 	defer metadata.Close()
-	var item trashEntry
-	if err := json.NewDecoder(metadata).Decode(&item); err != nil {
+	record, err := io.ReadAll(metadata)
+	if err != nil {
 		return trashEntry{}, err
 	}
+	var item trashEntry
+	if err := json.Unmarshal(record, &item); err != nil {
+		return trashEntry{}, fmt.Errorf("%w: cannot decode info.json", errInvalidTrashRecord)
+	}
 	if _, valid := relativePath(item.Path, false); !valid || item.ID != id {
-		return trashEntry{}, errors.New("invalid trash record")
+		return trashEntry{}, fmt.Errorf("%w: invalid path or ID", errInvalidTrashRecord)
 	}
 	if item.Kind == "" {
 		item.Kind = "file"
@@ -430,7 +440,7 @@ func readTrashRecord(root *storage.Root, id string) (trashEntry, error) {
 	case item.Kind == "folder" && info.IsDir():
 		item.Size = 0
 	default:
-		return trashEntry{}, errors.New("invalid trash record type")
+		return trashEntry{}, fmt.Errorf("%w: wrong item type", errInvalidTrashRecord)
 	}
 	return item, nil
 }
@@ -461,16 +471,19 @@ func (h *handler) trash(w http.ResponseWriter, r *http.Request) {
 	defer workspace.Mu.Unlock()
 	revision := workspaceRevision(workspace)
 	if err := checkFolder(workspace.Root, "trash"); err != nil {
+		log.Printf("open Trash directory: %v", err)
 		fileError(w, err)
 		return
 	}
 	directories, err := fs.ReadDir(workspace.Root.FS(), "trash")
 	if err != nil {
+		log.Printf("list Trash directory: %v", err)
 		fileError(w, err)
 		return
 	}
 	items := make([]trashEntry, 0)
 	var total int64
+	unavailable := 0
 	for _, directory := range directories {
 		if r.Context().Err() != nil {
 			return
@@ -480,10 +493,16 @@ func (h *handler) trash(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		item, err := readTrashRecord(workspace.Root, id)
+		if errors.Is(err, errInvalidTrashRecord) || errors.Is(err, fs.ErrPermission) {
+			log.Printf("skip unreadable Trash entry %s: %v", id, err)
+			unavailable++
+			continue
+		}
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
+			log.Printf("read Trash entry %s: %v", id, err)
 			fileError(w, err)
 			return
 		}
@@ -513,10 +532,11 @@ func (h *handler) trash(w http.ResponseWriter, r *http.Request) {
 		return comparison
 	})
 	jsonResponse(w, struct {
-		Items      []trashEntry `json:"items"`
-		TotalBytes int64        `json:"totalBytes"`
-		Revision   string       `json:"revision"`
-	}{items, total, revision})
+		Items            []trashEntry `json:"items"`
+		TotalBytes       int64        `json:"totalBytes"`
+		Revision         string       `json:"revision"`
+		UnavailableItems int          `json:"unavailableItems,omitempty"`
+	}{items, total, revision, unavailable})
 }
 
 func decodeTrashSelection(w http.ResponseWriter, r *http.Request) ([]string, bool) {

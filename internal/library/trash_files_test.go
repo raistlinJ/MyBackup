@@ -151,6 +151,45 @@ func TestSearchAndSortTrash(t *testing.T) {
 	request(t, mux, "GET", "/api/trash?sort=invalid", "", http.StatusBadRequest)
 }
 
+func TestTrashListingWithUnreadableRecords(t *testing.T) {
+	workspace, mux := testLibrary(t)
+	root := workspace.Root
+	for _, name := range []string{"good.txt", "damaged.txt", "missing-metadata.txt"} {
+		if err := root.WriteFile("files/"+name, []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	response := request(t, mux, "POST", "/api/files/trash", `{"paths":["good.txt","damaged.txt","missing-metadata.txt"]}`, http.StatusOK)
+	var result trashResult
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || len(result.Moved) != 3 {
+		t.Fatalf("unexpected Trash result: %s (%v)", response.Body, err)
+	}
+	good, damaged, missing := result.Moved[0], result.Moved[1], result.Moved[2]
+	if err := root.WriteFile(trashDirectory(damaged.ID)+"/info.json", []byte(`{"path":`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Remove(trashDirectory(missing.ID) + "/info.json"); err != nil {
+		t.Fatal(err)
+	}
+
+	response = request(t, mux, "GET", "/api/trash?q=&regex=0&sort=trashed&order=desc", "", http.StatusOK)
+	var listing struct {
+		Items            []trashEntry
+		TotalBytes       int64
+		UnavailableItems int
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &listing); err != nil || len(listing.Items) != 1 ||
+		listing.Items[0].ID != good.ID || listing.TotalBytes != good.Size || listing.UnavailableItems != 2 {
+		t.Fatalf("unexpected Trash listing: %s (%v)", response.Body, err)
+	}
+	request(t, mux, "POST", "/api/trash/restore", fmt.Sprintf(`{"id":%q}`, good.ID), http.StatusNoContent)
+	for _, item := range []trashEntry{damaged, missing} {
+		if contents, err := fs.ReadFile(root.FS(), trashDirectory(item.ID)+"/file"); err != nil || string(contents) != item.Name {
+			t.Fatalf("expected original in Trash: %q (%v)", contents, err)
+		}
+	}
+}
+
 func TestPurgeTrashSelection(t *testing.T) {
 	workspace, mux := testLibrary(t)
 	if err := workspace.Root.Mkdir("files/Album", 0700); err != nil {

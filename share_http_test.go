@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"mybackup/internal/accounts"
 	"mybackup/internal/shares"
@@ -264,7 +265,16 @@ func TestPublicShares(t *testing.T) {
 		call(otherGuest, "POST", "/api/public/shares/claim", claimBody, "", 200)
 		call(newClient(), "POST", "/api/public/shares/claim", claimBody, "", 404)
 		for _, browser := range []*http.Client{guest, otherGuest} {
-			call(browser, "GET", "/api/public/shares/"+link.ID, "", "", 200)
+			var expiry struct {
+				ExpiresAt     time.Time
+				LinkExpiresAt *time.Time
+				NeverExpires  bool
+			}
+			listing := call(browser, "GET", "/api/public/shares/"+link.ID, "", "", 200)
+			if err := json.Unmarshal(listing, &expiry); err != nil || !expiry.NeverExpires ||
+				expiry.LinkExpiresAt != nil || !expiry.ExpiresAt.After(time.Now()) {
+				t.Fatalf("unexpected expiration for a link without a deadline: %s, %v", listing, err)
+			}
 		}
 		call(ownerClient, "DELETE", "/api/shares/"+link.ID, "", "", 204)
 		call(guest, "GET", "/api/public/shares/"+link.ID, "", "", 404)
@@ -277,12 +287,13 @@ func TestPublicShares(t *testing.T) {
 		claimBody := claim(token)
 		call(guest, "POST", "/api/public/shares/claim", claimBody, "", 200)
 		call(otherGuest, "POST", "/api/public/shares/claim", claimBody, "", 404)
-		const settings = `{"maxUses":2,"neverExpires":true}`
+		const settings = `{"maxUses":2,"neverExpires":true,"sessionHours":0}`
 		call(newClient(), "PATCH", path, settings, "", 401)
 		call(member, "PATCH", path, settings, "", 404)
 		call(ownerClient, "PATCH", path, settings, "https://other.example", 403)
 		call(ownerClient, "PATCH", path, `{"neverExpires":true,"expiresInHours":1}`, "", 400)
 		call(ownerClient, "PATCH", path, `{"maxUses":9007199254740992}`, "", 400)
+		call(ownerClient, "PATCH", path, `{"sessionHours":169}`, "", 400)
 		call(ownerClient, "PATCH", path, `{"mode":"write"}`, "", 400)
 		var update struct {
 			shares.Share
@@ -290,11 +301,17 @@ func TestPublicShares(t *testing.T) {
 		}
 		data := call(ownerClient, "PATCH", path, settings, "", 200)
 		if err := json.Unmarshal(data, &update); err != nil || update.ID != id || update.URL != "" ||
-			update.Uses != 1 || update.MaxUses == nil || *update.MaxUses != 2 || !update.NeverExpires {
+			update.Uses != 1 || update.MaxUses == nil || *update.MaxUses != 2 || !update.NeverExpires ||
+			update.SessionHours == nil || *update.SessionHours != 0 {
 			t.Fatalf("unexpected share edit: %s, %v", data, err)
 		}
-		call(guest, "GET", "/api/public/shares/"+id, "", "", 200)
+		if listing := call(guest, "GET", "/api/public/shares/"+id, "", "", 200); bytes.Contains(listing, []byte(`"sessionNeverExpires":true`)) {
+			t.Fatalf("editing the link extended the existing session: %s", listing)
+		}
 		call(otherGuest, "POST", "/api/public/shares/claim", claimBody, "", 200)
+		if listing := call(otherGuest, "GET", "/api/public/shares/"+id, "", "", 200); !bytes.Contains(listing, []byte(`"sessionNeverExpires":true`)) {
+			t.Fatalf("a new session missed the updated expiration setting: %s", listing)
+		}
 		call(newClient(), "POST", "/api/public/shares/claim", claimBody, "", 404)
 		data = call(ownerClient, "PATCH", path, `{"expiresInHours":7}`, "", 200)
 		update.Share = shares.Share{}
@@ -683,6 +700,14 @@ func testSharedFolderRoutes(t *testing.T, vault *storage.Workspace, owner, membe
 		t.Fatalf("guest is missing the upload settings: %s", limits)
 	}
 	root := call(guest, "GET", readLink, "", "", 200)
+	var expiry struct {
+		ExpiresAt, LinkExpiresAt time.Time
+		NeverExpires             bool
+	}
+	if err := json.Unmarshal(root, &expiry); err != nil || expiry.NeverExpires ||
+		!expiry.ExpiresAt.After(time.Now()) || !expiry.LinkExpiresAt.After(expiry.ExpiresAt) {
+		t.Fatalf("expected separate session and link expiration for the collection: %s, %v", root, err)
+	}
 	if !bytes.Contains(root, []byte(`"kind":"collection"`)) || !bytes.Contains(root, []byte("notes (2).txt")) ||
 		bytes.Contains(root, []byte("Trips/")) || bytes.Contains(root, []byte("private.txt")) {
 		t.Fatalf("unexpected public references: %s", root)

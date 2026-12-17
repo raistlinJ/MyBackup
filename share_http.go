@@ -47,6 +47,7 @@ func (app *webApp) registerShares(root, api *http.ServeMux, webRoot fs.FS) {
 type shareLinkSettings struct {
 	ExpiresInHours   int    `json:"expiresInHours"`
 	NeverExpires     bool   `json:"neverExpires"`
+	SessionHours     *int   `json:"sessionHours"`
 	MaxUses          *int64 `json:"maxUses"`
 	AllowUpload      *bool  `json:"allowUpload"`
 	MaxUploadMB      *int64 `json:"maxUploadMB"`
@@ -60,6 +61,9 @@ func (input shareLinkSettings) update() (shares.LinkUpdate, error) {
 	if input.ExpiresInHours < 0 || input.ExpiresInHours > 168 {
 		return shares.LinkUpdate{}, errors.New("choose a lifetime between one hour and seven days, or Never expires")
 	}
+	if input.SessionHours != nil && (*input.SessionHours < 0 || *input.SessionHours > shares.MaxSessionHours) {
+		return shares.LinkUpdate{}, errors.New("choose a browser session between one hour and seven days, or Never expires")
+	}
 	if input.MaxUses != nil && (*input.MaxUses < 0 || *input.MaxUses > shares.MaxLinkUses) {
 		return shares.LinkUpdate{}, errors.New("choose a valid number of uses or Public")
 	}
@@ -69,7 +73,7 @@ func (input shareLinkSettings) update() (shares.LinkUpdate, error) {
 	if input.MaxTotalUploadMB != nil && (*input.MaxTotalUploadMB < 0 || *input.MaxTotalUploadMB > shares.MaxUploadMB) {
 		return shares.LinkUpdate{}, errors.New("choose a valid total upload limit in MB or No limit")
 	}
-	update := shares.LinkUpdate{MaxUses: input.MaxUses, AllowUpload: input.AllowUpload,
+	update := shares.LinkUpdate{SessionHours: input.SessionHours, MaxUses: input.MaxUses, AllowUpload: input.AllowUpload,
 		MaxUploadMB: input.MaxUploadMB, MaxTotalUploadMB: input.MaxTotalUploadMB}
 	if input.NeverExpires || input.ExpiresInHours != 0 {
 		lifetime := time.Duration(input.ExpiresInHours) * time.Hour
@@ -93,7 +97,7 @@ func (app *webApp) createShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	options := shares.LinkOptions{Lifetime: 24 * time.Hour, MaxUses: 1}
+	options := shares.LinkOptions{Lifetime: 24 * time.Hour, SessionHours: update.SessionHours, MaxUses: 1}
 	if update.Lifetime != nil {
 		options.Lifetime = *update.Lifetime
 	}
@@ -243,13 +247,21 @@ func (app *webApp) claimShare(w http.ResponseWriter, r *http.Request) {
 		shareError(w, err)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name: shareCookie, Value: secret, Path: "/api/public/shares/" + share.ID,
-		Expires: expiresAt, HttpOnly: true, Secure: app.secure, SameSite: http.SameSiteStrictMode,
-	})
+	app.setShareCookie(w, share.ID, secret, expiresAt)
 	writeJSON(w, http.StatusOK, struct {
 		ID string `json:"id"`
 	}{share.ID})
+}
+
+func (app *webApp) setShareCookie(w http.ResponseWriter, id, secret string, expiresAt time.Time) {
+	if expiresAt.IsZero() {
+		// Give unbounded sessions a persistent cookie and renew it on share visits.
+		expiresAt = time.Now().AddDate(1, 0, 0)
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: shareCookie, Value: secret, Path: "/api/public/shares/" + id,
+		Expires: expiresAt, HttpOnly: true, Secure: app.secure, SameSite: http.SameSiteStrictMode,
+	})
 }
 
 func (app *webApp) shareOwnerAvailable(share shares.Share) bool {
@@ -286,8 +298,12 @@ func (app *webApp) shareSession(w http.ResponseWriter, id, secret string) (share
 
 func (app *webApp) browseShare(w http.ResponseWriter, r *http.Request) {
 	if share, workspace, ok := app.guestShare(w, r); ok {
+		if share.SessionExpiresAt.IsZero() {
+			cookie, _ := r.Cookie(shareCookie)
+			app.setShareCookie(w, share.ID, cookie.Value, share.SessionExpiresAt)
+		}
 		if share.Kind != "collection" {
-			library.ListShare(w, r, workspace, share.Path, share.Kind, share.Mode, share.SessionExpiresAt, share.Limits)
+			library.ListShare(w, r, workspace, share)
 			return
 		}
 		folder, err := app.shares.Folder(share.UserID, share.FolderID)
@@ -295,7 +311,7 @@ func (app *webApp) browseShare(w http.ResponseWriter, r *http.Request) {
 			shareError(w, err)
 			return
 		}
-		library.ListSharedFolder(w, r, workspace, folder, share.Mode, share.SessionExpiresAt, share.Limits)
+		library.ListSharedFolder(w, r, workspace, folder, share)
 	}
 }
 

@@ -33,10 +33,12 @@ const (
 	BytesPerMB      = 1_000_000
 	MaxUploadMB     = math.MaxInt64 / BytesPerMB
 	MaxLinkUses     = 1<<53 - 1 // Largest integer both JSON clients can represent exactly.
+	MaxSessionHours = 7 * 24
 )
 
 type LinkOptions struct {
 	Lifetime         time.Duration // Zero leaves the link open until revoked or used up.
+	SessionHours     *int          // Nil uses one hour. Zero has no session deadline.
 	MaxUses          int64         // Zero allows unlimited claims.
 	MaxUploadMB      int64         // Zero allows files of any size.
 	MaxTotalUploadMB int64         // Zero allows any total guest upload size.
@@ -44,6 +46,7 @@ type LinkOptions struct {
 
 type LinkUpdate struct {
 	Lifetime         *time.Duration
+	SessionHours     *int
 	MaxUses          *int64
 	AllowUpload      *bool
 	MaxUploadMB      *int64
@@ -51,7 +54,7 @@ type LinkUpdate struct {
 }
 
 func (u LinkUpdate) Empty() bool {
-	return u.Lifetime == nil && u.MaxUses == nil && u.AllowUpload == nil && u.MaxUploadMB == nil && u.MaxTotalUploadMB == nil
+	return u.Lifetime == nil && u.SessionHours == nil && u.MaxUses == nil && u.AllowUpload == nil && u.MaxUploadMB == nil && u.MaxTotalUploadMB == nil
 }
 
 type Share struct {
@@ -68,6 +71,7 @@ type Share struct {
 	CreatedAt        time.Time    `json:"createdAt"`
 	ExpiresAt        time.Time    `json:"expiresAt"`
 	NeverExpires     bool         `json:"neverExpires,omitempty"`
+	SessionHours     *int         `json:"sessionHours,omitempty"`
 	MaxUses          *int64       `json:"maxUses,omitempty"`
 	Uses             int64        `json:"uses"`
 	CanCopyURL       bool         `json:"canCopyURL,omitempty"`
@@ -101,6 +105,10 @@ func (r record) snapshot() Share {
 	}
 	limit := *r.MaxUses
 	share.MaxUses = &limit
+	if r.SessionHours != nil {
+		hours := *r.SessionHours
+		share.SessionHours = &hours
+	}
 	if share.ClaimedAt != nil {
 		claimedAt := *share.ClaimedAt
 		share.ClaimedAt = &claimedAt
@@ -204,7 +212,7 @@ func (s *Store) CreateFolderLink(username, userID, folderID, mode string, option
 
 func (s *Store) create(username, userID, path, kind, folderID, mode string, options LinkOptions) (Share, string, error) {
 	if username == "" || userID == "" || !validMode(mode) || options.Lifetime < 0 || options.MaxUses < 0 || options.MaxUses > MaxLinkUses ||
-		!validUploadLimit(kind, options.MaxUploadMB) || !validUploadLimit(kind, options.MaxTotalUploadMB) {
+		!validSessionHours(options.SessionHours) || !validUploadLimit(kind, options.MaxUploadMB) || !validUploadLimit(kind, options.MaxTotalUploadMB) {
 		return Share{}, "", ErrInvalid
 	}
 	id := randomHex(idBytes)
@@ -224,9 +232,14 @@ func (s *Store) create(username, userID, path, kind, folderID, mode string, opti
 	if options.Lifetime > 0 {
 		expires = now.Add(options.Lifetime)
 	}
+	if options.SessionHours != nil {
+		hours := *options.SessionHours
+		options.SessionHours = &hours
+	}
 	entry := record{
 		Share: Share{ID: id, Path: path, Kind: kind, FolderID: folderID, Mode: mode,
-			MaxUploadMB: options.MaxUploadMB, MaxTotalUploadMB: options.MaxTotalUploadMB, CreatedAt: now, ExpiresAt: expires, MaxUses: &options.MaxUses},
+			MaxUploadMB: options.MaxUploadMB, MaxTotalUploadMB: options.MaxTotalUploadMB, CreatedAt: now,
+			ExpiresAt: expires, SessionHours: options.SessionHours, MaxUses: &options.MaxUses},
 		OwnerUsername:    username,
 		OwnerID:          userID,
 		FolderGeneration: folder.LinkGeneration,
@@ -315,6 +328,7 @@ func (s *Store) Update(userID, id string, update LinkUpdate) (Share, string, err
 		}
 		entry.MaxUses = &limit
 	}
+	var sessionCap time.Time
 	if update.Lifetime != nil {
 		if *update.Lifetime < 0 {
 			return Share{}, "", ErrInvalid
@@ -322,12 +336,21 @@ func (s *Store) Update(userID, id string, update LinkUpdate) (Share, string, err
 		entry.ExpiresAt = time.Time{}
 		if *update.Lifetime > 0 {
 			entry.ExpiresAt = now.Add(*update.Lifetime)
-			entry.Sessions = maps.Clone(entry.Sessions)
-			for digest, expires := range entry.Sessions {
-				if expires.After(entry.ExpiresAt) {
-					entry.Sessions[digest] = entry.ExpiresAt
-				}
-			}
+		}
+		sessionCap = entry.ExpiresAt
+	}
+	if update.SessionHours != nil {
+		if !validSessionHours(update.SessionHours) {
+			return Share{}, "", ErrInvalid
+		}
+		hours := *update.SessionHours
+		entry.SessionHours = &hours
+		sessionCap = earlierDeadline(sessionCap, sessionDeadline(now, &hours))
+	}
+	if !sessionCap.IsZero() {
+		entry.Sessions = maps.Clone(entry.Sessions)
+		for digest, expires := range entry.Sessions {
+			entry.Sessions[digest] = earlierDeadline(expires, sessionCap)
 		}
 	}
 	var token string
@@ -375,13 +398,10 @@ func (s *Store) Claim(token string, ownerActive func(Share) bool) (Share, string
 	secret := randomHex(secretBytes)
 	entry.ClaimedAt = &now
 	entry.Uses++
-	expires := now.Add(sessionLifetime)
-	if !entry.ExpiresAt.IsZero() && entry.ExpiresAt.Before(expires) {
-		expires = entry.ExpiresAt
-	}
+	expires := earlierDeadline(sessionDeadline(now, entry.SessionHours), entry.ExpiresAt)
 	sessions := make(map[string]time.Time, len(entry.Sessions)+1)
 	for digest, until := range entry.Sessions {
-		if now.Before(until) {
+		if until.IsZero() || now.Before(until) {
 			sessions[digest] = until
 		}
 	}
@@ -415,8 +435,9 @@ func (s *Store) sessionRecord(id, secret string) (record, time.Time, bool) {
 		return record{}, time.Time{}, false
 	}
 	entry, exists := s.records[id]
-	expires := entry.Sessions[digest(secret)]
-	if !exists || !s.now().Before(expires) || !s.folderAvailable(entry) {
+	expires, found := entry.Sessions[digest(secret)]
+	now := s.now()
+	if !exists || !found || !entry.active(now) || (!expires.IsZero() && !now.Before(expires)) || !s.folderAvailable(entry) {
 		return record{}, time.Time{}, false
 	}
 	return entry, expires, true
@@ -530,8 +551,30 @@ func validUploadLimit(kind string, limit int64) bool {
 	return limit == 0 || (kind != "file" && limit > 0 && limit <= MaxUploadMB)
 }
 
+func validSessionHours(hours *int) bool {
+	return hours == nil || (*hours >= 0 && *hours <= MaxSessionHours)
+}
+
+func sessionDeadline(now time.Time, hours *int) time.Time {
+	if hours == nil {
+		return now.Add(sessionLifetime)
+	}
+	if *hours == 0 {
+		return time.Time{}
+	}
+	return now.Add(time.Duration(*hours) * time.Hour)
+}
+
+// A zero deadline is unbounded and always yields to a finite deadline.
+func earlierDeadline(first, second time.Time) time.Time {
+	if !second.IsZero() && (first.IsZero() || second.Before(first)) {
+		return second
+	}
+	return first
+}
+
 func validRecord(entry record) bool {
-	if !validUploadLimit(entry.Kind, entry.MaxUploadMB) || !validUploadLimit(entry.Kind, entry.MaxTotalUploadMB) ||
+	if !validSessionHours(entry.SessionHours) || !validUploadLimit(entry.Kind, entry.MaxUploadMB) || !validUploadLimit(entry.Kind, entry.MaxTotalUploadMB) ||
 		entry.UploadedBytes < 0 || (entry.Kind != "folder" && entry.UploadedBytes != 0) {
 		return false
 	}
@@ -564,7 +607,8 @@ func validRecord(entry record) bool {
 		return false
 	}
 	for digest, expires := range entry.Sessions {
-		if !validHex(digest, sha256.Size) || !entry.CreatedAt.Before(expires) || !entry.ExpiresAt.IsZero() && expires.After(entry.ExpiresAt) {
+		if !validHex(digest, sha256.Size) || (!expires.IsZero() && !entry.CreatedAt.Before(expires)) ||
+			(!entry.ExpiresAt.IsZero() && (expires.IsZero() || expires.After(entry.ExpiresAt))) {
 			return false
 		}
 	}

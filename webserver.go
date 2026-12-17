@@ -352,9 +352,10 @@ func (app *webApp) writeSession(w http.ResponseWriter, r *http.Request, user acc
 		SSHKeys               []string        `json:"sshKeys"`
 		SFTP                  sftpDetails     `json:"sftp"`
 		ShareLinkOptions      bool            `json:"shareLinkOptions"`
+		ShareSessionOptions   bool            `json:"shareSessionOptions"`
 		ShareUploadOptions    bool            `json:"shareUploadOptions"`
 		ShareTotalUploadLimit bool            `json:"shareTotalUploadLimit"`
-	}{direct, app.users.RemoteStorage(), user.ID, user.Username, user.Admin, user.SSHKeys, details, true, true, true})
+	}{direct, app.users.RemoteStorage(), user.ID, user.Username, user.Admin, user.SSHKeys, details, true, true, true, true})
 }
 
 func (app *webApp) newSession(w http.ResponseWriter, r *http.Request, user accounts.User) {

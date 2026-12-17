@@ -36,13 +36,28 @@ type shareListing struct {
 	MaxUploadMB          int64        `json:"maxUploadMB,omitempty"`
 	MaxTotalUploadMB     int64        `json:"maxTotalUploadMB,omitempty"`
 	RemainingUploadBytes *int64       `json:"remainingUploadBytes,omitempty"`
-	ExpiresAt            time.Time    `json:"expiresAt"`
+	ExpiresAt            time.Time    `json:"expiresAt"` // Browser session expiration.
+	SessionNeverExpires  bool         `json:"sessionNeverExpires,omitempty"`
+	LinkExpiresAt        time.Time    `json:"linkExpiresAt,omitzero"`
+	NeverExpires         bool         `json:"neverExpires,omitempty"`
 	Path                 string       `json:"path"`
 	Items                []sharedItem `json:"items"`
 	MediaOnly            bool         `json:"mediaOnly,omitempty"`
 }
 
-func writeShareListing(w http.ResponseWriter, listing shareListing, limits shares.UploadLimits) {
+func writeShareListing(w http.ResponseWriter, listing shareListing, share shares.Share) {
+	listing.Mode = share.Mode
+	listing.ExpiresAt = share.SessionExpiresAt
+	listing.SessionNeverExpires = share.SessionExpiresAt.IsZero()
+	if listing.SessionNeverExpires {
+		// Keep the date field for clients that predate unbounded sessions.
+		listing.ExpiresAt = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
+	}
+	listing.NeverExpires = share.NeverExpires
+	if !share.NeverExpires {
+		listing.LinkExpiresAt = share.ExpiresAt
+	}
+	limits := share.Limits
 	listing.MaxUploadMB = limits.PerFileMB
 	if limits.TotalMB > 0 && listing.Mode == "write" {
 		listing.MaxTotalUploadMB = limits.TotalMB
@@ -112,8 +127,9 @@ func openVerifiedFolder(vault *storage.Root, name string, before fs.FileInfo) (*
 	return root, nil
 }
 
-func ListShare(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, ownerPath, kind, mode string, expiresAt time.Time, limits shares.UploadLimits) {
-	name, err := shareVaultPath(ownerPath)
+func ListShare(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, share shares.Share) {
+	name, err := shareVaultPath(share.Path)
+	kind := share.Kind
 	requested := r.URL.Query().Get("path")
 	relative, valid := relativePath(requested, true)
 	if err != nil || !valid || (kind == "file" && requested != "") {
@@ -126,7 +142,7 @@ func ListShare(w http.ResponseWriter, r *http.Request, workspace *storage.Worksp
 		return
 	}
 	label := info.Name()
-	if ownerPath == "" {
+	if share.Path == "" {
 		label = "Files"
 	}
 	items := []sharedItem{sharedItemFrom("", info)}
@@ -152,8 +168,8 @@ func ListShare(w http.ResponseWriter, r *http.Request, workspace *storage.Worksp
 		}
 	}
 	writeShareListing(w, shareListing{
-		Name: label, Kind: kind, Mode: mode, ExpiresAt: expiresAt, Path: requested, Items: items, MediaOnly: mediaOnly,
-	}, limits)
+		Name: label, Kind: kind, Path: requested, Items: items, MediaOnly: mediaOnly,
+	}, share)
 }
 
 type sharedMediaVisitor func(string) error

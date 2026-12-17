@@ -76,7 +76,7 @@ func (app *webApp) createShareVideoGrant(w http.ResponseWriter, r *http.Request)
 	app.sharedVideo(w, r, share, workspace, input.Path, func() {
 		now := time.Now()
 		expires := now.Add(shareVideoGrantLifetime)
-		if share.SessionExpiresAt.Before(expires) {
+		if !share.SessionExpiresAt.IsZero() && share.SessionExpiresAt.Before(expires) {
 			expires = share.SessionExpiresAt
 		}
 		token := app.shareVideoGrants.issue(shareVideoGrant{share.ID, input.Path, cookie.Value, expires}, now)

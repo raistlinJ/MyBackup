@@ -71,12 +71,19 @@ func TestPublicShareVideoHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	never := 0
+	openShare, openToken, err := store.Create(owner.Username, owner.ID, "Shared", "folder", "read",
+		shares.LinkOptions{SessionHours: &never, MaxUses: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, test := range []struct {
 		name, id, link, path string
 	}{
 		{"single file", fileShare.ID, fileToken, ""},
 		{"directory", folderShare.ID, folderToken, "Clip.mov"},
 		{"collection folder", collection.ID, collectionToken, "Shared/Clip.mov"},
+		{"no session deadline", openShare.ID, openToken, "Clip.mov"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			send := func(method, path, body, bearer string, cookie *http.Cookie, want int) *httptest.ResponseRecorder {
@@ -98,6 +105,16 @@ func TestPublicShareVideoHandoff(t *testing.T) {
 			claimBody, _ := json.Marshal(map[string]string{"token": test.link})
 			claim := send("POST", "/api/public/shares/claim", string(claimBody), "", nil, 200)
 			cookie := claim.Result().Cookies()[0]
+			if test.id == openShare.ID {
+				if !cookie.Expires.After(time.Now().Add(24 * time.Hour)) {
+					t.Fatal("no-expiration session did not receive a persistent cookie")
+				}
+				res := send("GET", "/api/public/shares/"+test.id, "", "", cookie, 200)
+				var listing struct{ SessionNeverExpires bool }
+				if err := json.Unmarshal(res.Body.Bytes(), &listing); err != nil || !listing.SessionNeverExpires {
+					t.Fatalf("public listing did not report the unbounded session: %s, %v", res.Body, err)
+				}
+			}
 			handoff := "/api/public/shares/" + test.id + "/video-handoff"
 			videoBody, _ := json.Marshal(map[string]string{"path": test.path})
 			send("POST", handoff, string(videoBody), "", nil, 404)

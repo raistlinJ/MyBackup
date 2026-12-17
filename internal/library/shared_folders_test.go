@@ -43,7 +43,7 @@ func TestSharedFolderReferencesAndDescendants(t *testing.T) {
 	}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /folder", func(w http.ResponseWriter, r *http.Request) {
-		ListSharedFolder(w, r, workspace, folder, "read", time.Now(), shares.UploadLimits{})
+		ListSharedFolder(w, r, workspace, folder, shares.Share{Mode: "read", SessionExpiresAt: time.Now()})
 	})
 	mux.HandleFunc("GET /file", func(w http.ResponseWriter, r *http.Request) {
 		DownloadSharedFolder(w, r, workspace, folder)
@@ -206,7 +206,7 @@ func TestMixedSharedFolderUploadsAndLegacyReferences(t *testing.T) {
 		})
 	})
 	mux.HandleFunc("GET /folder", func(w http.ResponseWriter, r *http.Request) {
-		ListSharedFolder(w, r, workspace, folder, "write", time.Now(), shares.UploadLimits{})
+		ListSharedFolder(w, r, workspace, folder, shares.Share{Mode: "write", SessionExpiresAt: time.Now()})
 	})
 	mux.HandleFunc("GET /file", func(w http.ResponseWriter, r *http.Request) {
 		DownloadSharedFolder(w, r, workspace, folder)

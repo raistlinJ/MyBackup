@@ -38,7 +38,9 @@ func TestSharedFolderListingAndDownload(t *testing.T) {
 		t.Fatalf("symbolic link was shareable: %v", err)
 	}
 	result := httptest.NewRecorder()
-	ListShare(result, httptest.NewRequest("GET", "/", nil), workspace, "Guests", "folder", "read", time.Now(), shares.UploadLimits{})
+	ListShare(result, httptest.NewRequest("GET", "/", nil), workspace, shares.Share{
+		Path: "Guests", Kind: "folder", Mode: "read", SessionExpiresAt: time.Now(),
+	})
 	var listing struct {
 		Items []sharedItem `json:"items"`
 	}

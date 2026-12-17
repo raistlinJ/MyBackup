@@ -1668,11 +1668,17 @@ async function saveSharedFolder(fields, form) {
 function shareLinkFields(share) {
   const maximum = share?.maxUses ?? 1;
   const isPublic = maximum === 0;
+  const sessionHours = share?.sessionHours ?? 1;
+  const durations = [[1, '1 hour'], [24, '24 hours'], [168, '7 days'], [0, 'Never expires']];
+  if (!durations.some(([hours]) => hours === sessionHours)) durations.unshift([sessionHours, `${sessionHours} hours`]);
   return `<label>Link uses<select name="useMode"><option value="limited">Limited</option><option value="public"${isPublic ? ' selected' : ''}>Public (unlimited)</option></select></label>
     <label${isPublic ? ' hidden' : ''}>Maximum uses<input name="maxUses" type="number" min="1" max="${Number.MAX_SAFE_INTEGER}" step="1" value="${maximum || 1}" required${isPublic ? ' disabled' : ''}></label>
     <label>Link expiration<select name="expiresInHours">
       ${share ? '<option value="keep" selected>Keep current expiration</option>' : ''}
       <option value="1">1 hour</option><option value="24"${share ? '' : ' selected'}>24 hours</option><option value="168">7 days</option><option value="never">Never expires</option>
+    </select></label>
+    <label>Browser session<select name="sessionHours">${durations.map(([hours, label]) =>
+      `<option value="${hours}"${hours === sessionHours ? ' selected' : ''}>${label}</option>`).join('')}
     </select></label>`;
 }
 
@@ -1695,7 +1701,10 @@ function shareUploadLimitField(label, option, amountLabel, modeName, amountName,
 
 function shareLinkSettings(fields, allowsFolderUploads) {
   const lifetime = fields.get('expiresInHours');
-  const settings = {maxUses: fields.get('useMode') === 'public' ? 0 : Number(fields.get('maxUses'))};
+  const settings = {
+    maxUses: fields.get('useMode') === 'public' ? 0 : Number(fields.get('maxUses')),
+    sessionHours: Number(fields.get('sessionHours')),
+  };
   if (allowsFolderUploads) {
     settings.allowUpload = fields.has('allowUpload');
     if (settings.allowUpload) {
@@ -1712,7 +1721,7 @@ function createShareForm(path, folder, sourceLink) {
   const target = folder ? `data-folder-id="${escape(folder.id)}"` : `data-path="${escape(path)}"`;
   const isFolder = folder || path === '' || (sourceLink?.kind ?? entries.get(path)?.kind) === 'folder';
   showDialog('Create share link', `<form id="share-form" class="stack" data-link-settings ${target}>
-    <p class="subtle break">Share <strong>${escape(folder?.name ?? (path || 'All files'))}</strong>. Each use grants access for up to one hour.</p>
+    <p class="subtle break">Share <strong>${escape(folder?.name ?? (path || 'All files'))}</strong>.</p>
     ${isFolder ? shareUploadFields(sourceLink) : `<label>Access<select name="mode">
       <option value="read">Read-only</option><option value="write"${sourceLink?.mode === 'write' ? ' selected' : ''}>Allow replacement</option>
     </select></label>`}
@@ -1842,7 +1851,7 @@ function editShareLink(id) {
     ${share.canCopyURL ? shareLinkTools() : ''}
     ${share.kind === 'file' ? '' : shareUploadFields(share)}
     ${shareLinkFields(share)}
-    <p class="quiet">A new duration starts when you save. Previous uses count toward the new limit.</p>
+    <p class="quiet">Shorter session durations also cap open sessions. Longer durations apply the next time someone opens the link. Previous uses count toward the new use limit.</p>
     ${share.needsNewURL ? '<p class="quiet">If you allow more uses, MyBackup will give you a replacement URL for this older link.</p>' : ''}
     <p class="form-error" role="alert" hidden></p>
     <div class="row end">${button('Cancel', 'close', {appearance: 'plain'})}<button type="submit" class="button primary">Save changes</button></div>
@@ -1859,6 +1868,7 @@ async function saveShareLink(fields, form) {
   if (body.maxUploadMB === (share.maxUploadMB ?? 0)) delete body.maxUploadMB;
   if (body.maxTotalUploadMB === (share.maxTotalUploadMB ?? 0)) delete body.maxTotalUploadMB;
   if (body.maxUses === Number(form.dataset.maxUses)) delete body.maxUses;
+  if (body.sessionHours === (share.sessionHours ?? 1)) delete body.sessionHours;
   if (!Object.keys(body).length) {
     dialog.close();
     return;

@@ -43,7 +43,7 @@ const saveVideoFromFiles = 'Open the original in Files → Downloads, then tap S
 const appStoreURL = 'https://apps.apple.com/app/id6845248187';
 const directPhotoSaveHelp = `Saving directly to Photos requires the <a href="${appStoreURL}">MyBackup app</a>.`;
 let shareId = '';
-let shareExpiresAt = Infinity;
+let shareSessionExpiresAt = Infinity;
 let currentPath = '';
 let currentView = '';
 let shareSort = 'name-asc';
@@ -121,7 +121,7 @@ function setShareId(id) {
     mediaFilter = 'all';
     clearImagePreviewCache();
     clearJPGDownloads();
-    shareExpiresAt = Infinity;
+    shareSessionExpiresAt = Infinity;
   }
   shareId = id;
 }
@@ -521,7 +521,7 @@ function sharedImageSources(item, full = false) {
     original: isHEIF(item) ? `${preview}&size=full&original=1` : undefined,
     fallback: full ? `${preview}&size=full` : preview,
     converted: item.convertedPreview,
-    expiresAt: Math.min(shareExpiresAt, Date.now() + guestPreviewCacheAge),
+    expiresAt: Math.min(shareSessionExpiresAt, Date.now() + guestPreviewCacheAge),
   };
 }
 
@@ -792,8 +792,11 @@ function renderMedia(direction = 1) {
 
 function listing(share) {
   setMediaSelection(false);
-  const expires = Date.parse(share.expiresAt);
-  shareExpiresAt = expires > 0 ? expires : Infinity;
+  const sessionExpires = Date.parse(share.expiresAt);
+  shareSessionExpiresAt = !share.sessionNeverExpires && sessionExpires > 0 ? sessionExpires : Infinity;
+  let expiration = `Browser access ends ${date(share.expiresAt)}.`;
+  if (share.neverExpires) expiration = 'Link never expires.';
+  else if (share.linkExpiresAt) expiration = `Link expires ${date(share.linkExpiresAt)}.`;
   const writable = share.mode === 'write';
   const collection = share.kind === 'collection';
   const selectable = collection || share.kind === 'folder';
@@ -806,7 +809,7 @@ function listing(share) {
   currentView ||= share.mediaOnly ? 'media' : 'files';
   currentFiles = new Map(files.map((item) => [item.path, item]));
   content.innerHTML = `<header class="page-header">
-      <div><h1 class="break" tabindex="-1">${escape(share.name)}</h1><p class="subtle">Access ends ${escape(date(share.expiresAt))}.</p></div>
+      <div><h1 class="break" tabindex="-1">${escape(share.name)}</h1><p class="subtle">${escape(expiration)}</p></div>
       <span class="pill">${writable ? (selectable ? 'Uploads allowed' : 'Replacement allowed') : 'Read-only'}</span>
     </header>
     <div class="row spread share-controls">

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"path"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -20,7 +19,7 @@ import (
 
 // ListSharedFolder presents vault references as entries in a virtual root.
 // Each reference's alias identifies the only real file or subtree it can expose.
-func ListSharedFolder(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, folder shares.Folder, mode string, expiresAt time.Time, limits shares.UploadLimits) {
+func ListSharedFolder(w http.ResponseWriter, r *http.Request, workspace *storage.Workspace, folder shares.Folder, share shares.Share) {
 	requested := r.URL.Query().Get("path")
 	if _, valid := relativePath(requested, true); !valid {
 		errorJSON(w, http.StatusBadRequest, "Choose a valid folder in this share.")
@@ -41,8 +40,8 @@ func ListSharedFolder(w http.ResponseWriter, r *http.Request, workspace *storage
 	}
 	mediaOnly := requested == "" && r.URL.Query().Get("classify") == "1" && sharedFolderContainsOnlyMedia(r, workspace, folder, items)
 	writeShareListing(w, shareListing{
-		Name: folder.Name, Kind: "collection", Mode: mode, ExpiresAt: expiresAt, Path: requested, Items: items, MediaOnly: mediaOnly,
-	}, limits)
+		Name: folder.Name, Kind: "collection", Path: requested, Items: items, MediaOnly: mediaOnly,
+	}, share)
 }
 
 func sharedFolderContainsOnlyMedia(r *http.Request, workspace *storage.Workspace, folder shares.Folder, items []sharedItem) bool {

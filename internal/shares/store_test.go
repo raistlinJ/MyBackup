@@ -198,6 +198,74 @@ func TestShareExpiryAndClaimWriteFailure(t *testing.T) {
 	}
 }
 
+func TestConfigurableShareSessionDeadlines(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	store.now = func() time.Time { return now }
+	never, day := 0, 24
+	link, token, err := store.Create("alex", "alex-id", "", "folder", "read", LinkOptions{SessionHours: &never})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, first, expires, err := store.Claim(token, nil)
+	if err != nil || !expires.IsZero() {
+		t.Fatalf("expected a session with no deadline: %v, %v", expires, err)
+	}
+	now = now.Add(8 * 24 * time.Hour)
+	store, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.now = func() time.Time { return now }
+	if session, err := store.Session(link.ID, first); err != nil || !session.SessionExpiresAt.IsZero() {
+		t.Fatalf("the unbounded session did not survive restart: %v, %v", session.SessionExpiresAt, err)
+	}
+	if _, err := store.Session(link.ID, strings.Repeat("f", 64)); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("an unknown session was accepted: %v", err)
+	}
+	if _, _, err := store.Update("alex-id", link.ID, LinkUpdate{SessionHours: &day}); err != nil {
+		t.Fatal(err)
+	}
+	dayEnd := now.Add(24 * time.Hour)
+	if session, err := store.Session(link.ID, first); err != nil || !session.SessionExpiresAt.Equal(dayEnd) {
+		t.Fatalf("the shorter duration did not cap the active session: %v, %v", session.SessionExpiresAt, err)
+	}
+	if _, _, err := store.Update("alex-id", link.ID, LinkUpdate{SessionHours: &never}); err != nil {
+		t.Fatal(err)
+	}
+	if session, err := store.Session(link.ID, first); err != nil || !session.SessionExpiresAt.Equal(dayEnd) {
+		t.Fatalf("a longer duration changed an existing session: %v, %v", session.SessionExpiresAt, err)
+	}
+	_, second, expires, err := store.Claim(token, nil)
+	if err != nil || !expires.IsZero() {
+		t.Fatalf("the updated duration did not apply to the next opening: %v, %v", expires, err)
+	}
+	linkLifetime := time.Hour
+	if _, _, err := store.Update("alex-id", link.ID, LinkUpdate{Lifetime: &linkLifetime}); err != nil {
+		t.Fatal(err)
+	}
+	linkEnd := now.Add(linkLifetime)
+	_, third, expires, err := store.Claim(token, nil)
+	if err != nil || !expires.Equal(linkEnd) {
+		t.Fatalf("the link deadline did not cap a new session: %v, %v", expires, err)
+	}
+	for _, secret := range []string{first, second, third} {
+		if session, err := store.Session(link.ID, secret); err != nil || !session.SessionExpiresAt.Equal(linkEnd) {
+			t.Fatalf("the link deadline did not cap a session: %v, %v", session.SessionExpiresAt, err)
+		}
+	}
+	now = linkEnd
+	for _, secret := range []string{first, second, third} {
+		if _, err := store.Session(link.ID, secret); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("a session outlived its link: %v", err)
+		}
+	}
+}
+
 func TestLimitedAndPublicShareClaims(t *testing.T) {
 	directory := t.TempDir()
 	store, err := Open(directory)

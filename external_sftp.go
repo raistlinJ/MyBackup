@@ -303,6 +303,7 @@ func (app *webApp) externalLogin(w http.ResponseWriter, r *http.Request) {
 func (app *webApp) writeExternalSession(w http.ResponseWriter, b *sftpBinding, admin bool) {
 	data := map[string]any{"accountId": b.user().ID, "username": b.Username, "admin": false, "provider": "openssh", "sftp": sftpDetails{Host: app.external.Host, Port: app.external.Port, Fingerprint: app.external.Fingerprint}, "filesRoot": path.Join(b.RemoteWorkspace, "files")}
 	data["shareLinkOptions"] = true
+	data["shareSessionOptions"] = true
 	if app.runtime != nil {
 		data["standaloneSFTP"] = true
 		data["transferUser"] = b.Username

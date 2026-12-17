@@ -50,9 +50,17 @@ Browse photos and videos by capture month and open previews, including HEIC phot
 
 <img src="docs/screenshots/web-media.webp" width="900" alt="MyBackup web Media page showing a photo grid grouped by month and a timeline">
 
-Organize your files, find exact duplicates, and restore deleted items from Trash. Create read-only or read-write links for files or albums. In **Shares**, change a link’s expiration or use limit, or revoke it.
+Organize folders, upload and download original files, find exact duplicates, and restore deleted items from Trash.
+
+<img src="docs/screenshots/web-files.webp" width="900" alt="MyBackup web Files page showing folders, original photos, and file actions">
+
+Create read-only or read-write links for files or albums. In **Shares**, change a link’s expiration or use limit, or revoke it.
 
 <img src="docs/screenshots/web-shares.webp" width="900" alt="MyBackup web Shares page showing shared albums and links with expiration dates and use counts">
+
+Guests can browse a shared album, select photos or videos, and download the originals as a ZIP.
+
+<img src="docs/screenshots/web-guest-media.webp" width="900" alt="MyBackup shared photo gallery with three photos selected and a Download ZIP button">
 
 [Explore the web app guide](docs/web-guide.md)
 

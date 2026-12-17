@@ -136,24 +136,50 @@ function originalDownloadURL(path) {
   return endpoint(path, true);
 }
 
+function openAppOrStore(url, signal) {
+  const attempt = new AbortController();
+  const listeners = {signal: attempt.signal};
+  let fallback;
+  const cancel = () => {
+    clearTimeout(fallback);
+    attempt.abort();
+  };
+  const scheduleFallback = () => {
+    clearTimeout(fallback);
+    fallback = setTimeout(() => {
+      cancel();
+      if (!document.hidden && !signal.aborted) location.href = appStoreURL;
+    }, 1800);
+  };
+  signal.addEventListener('abort', cancel, listeners);
+  window.addEventListener('pagehide', cancel, listeners);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) cancel();
+  }, listeners);
+  // Safari can show a confirmation or an error before the navigation finishes.
+  window.addEventListener('blur', () => clearTimeout(fallback), listeners);
+  window.addEventListener('focus', scheduleFallback, listeners);
+  scheduleFallback();
+  location.href = url;
+  return cancel;
+}
+
 function configureNativeVideo(dialog, item, signal) {
   const button = dialog.querySelector('[data-native-video]');
   const status = dialog.querySelector('[data-native-video-status]');
   const help = dialog.querySelector('[data-native-video-help]');
-  button.hidden = !canOpenNativeVideo || item.media !== 'video';
-  const primary = !button.hidden && needsFilesDownload([item]);
-  help.hidden = !primary;
-  if (primary) help.innerHTML = directPhotoSaveHelp;
-  button.classList.toggle('primary', primary);
-  button.classList.toggle('secondary', !primary);
+  button.hidden = !canOpenNativeVideo || item.media !== 'video' || !needsFilesDownload([item]);
+  help.hidden = button.hidden;
   button.onclick = null;
   feedback(status, '');
   if (button.hidden) return;
+  help.innerHTML = directPhotoSaveHelp;
 
   let preparing = false;
   let waitingForLink = false;
   let handoffURL;
   let validUntil = 0;
+  let cancelLaunch;
   async function prepare() {
     if (preparing || signal.aborted) return;
     preparing = true;
@@ -169,7 +195,7 @@ function configureNativeVideo(dialog, item, signal) {
       if (!/^[a-f0-9]{64}$/.test(token) || !Number.isFinite(validUntil)) throw new Error('Invalid video handoff');
       const params = new URLSearchParams({server: location.origin, id: shareId, token});
       handoffURL = `com.jcacosta.mybackup://shared-video?${params}`;
-      feedback(status, waitingForLink ? 'Video ready. Tap Open in MyBackup.' : '');
+      feedback(status, waitingForLink ? 'Video ready. Tap Save to Photos.' : '');
     } catch {
       if (!signal.aborted) feedback(status, 'Couldn’t prepare the video. Try again or download the original.');
     } finally {
@@ -180,11 +206,12 @@ function configureNativeVideo(dialog, item, signal) {
 
   button.onclick = () => {
     if (handoffURL && validUntil > Date.now()) {
-      location.href = handoffURL;
+      cancelLaunch?.();
+      cancelLaunch = openAppOrStore(handoffURL, signal);
       return;
     }
     waitingForLink = true;
-    feedback(status, 'Preparing the video. Tap Open in MyBackup when ready.');
+    feedback(status, 'Preparing the video…');
     prepare();
   };
   signal.addEventListener('abort', () => button.removeAttribute('aria-busy'), {once: true});
@@ -691,7 +718,7 @@ function renderMedia(direction = 1) {
   const viewer = mediaViewer;
   const item = viewer.items[viewer.index];
   const useFiles = needsFilesDownload([item]);
-  const useApp = canOpenNativeVideo && item.media === 'video';
+  const useApp = useFiles && canOpenNativeVideo && item.media === 'video';
   const focused = document.activeElement;
   stopFullImagePreview(viewer);
   viewer.previewRequest?.abort();
@@ -836,7 +863,10 @@ function listing(share) {
     </div>
     ${selectable ? selectionBar() : ''}
     </section>
-    ${selectable ? `<p class="share-app-promo">Back up your photos and videos to your own SFTP server.</p>` : ''}`;
+    ${selectable ? `<aside class="share-app-promo">
+      <span>Back up your photos and videos to your own SFTP server.</span>
+      <a href="${appStoreURL}">Get MyBackup on the App Store</a>
+    </aside>` : ''}`;
   showShareView(currentView);
   updateMediaFilter(mediaFilter);
   updateShareSelection();

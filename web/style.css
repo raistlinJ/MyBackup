@@ -615,12 +615,18 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); width:
 .share-upload label { flex: 1 1 245px; min-width: 0; }
 .share-upload :is(.form-error, .upload-photo-format) { width: 100%; }
 .share-app-promo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0 10px;
   margin-top: 20px;
   color: var(--muted);
   font-size: .85rem;
   line-height: 1.5;
   text-align: center;
 }
+.share-app-promo a { padding-block: 6px; color: var(--green-dark); font-weight: 650; text-underline-offset: .15em; }
 
 @media (max-width: 680px) {
   .public-share { --share-padding: 14px; padding-bottom: max(22px, env(safe-area-inset-bottom)); }

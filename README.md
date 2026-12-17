@@ -78,4 +78,8 @@ Run these commands from the MyBackup checkout. If you started the service with C
 
 The [server setup guide](docs/server-setup.md) covers removing the bootstrap password after first sign-in, storing backups on a mounted drive, connecting an existing SFTP library, and [running without Docker](docs/server-setup.md#run-the-standalone-executable).
 
+## License
+
+MyBackup Server is free and open source under the [MIT License](LICENSE). Third-party components and models are subject to their respective licenses.
+
 Copyright © 2026 Jaime C. Acosta

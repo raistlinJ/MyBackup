@@ -425,17 +425,18 @@ function updateMediaSelection() {
   bar.hidden = !count;
   bar.querySelector('[data-media-selection-count]').textContent = `${count} selected`;
   const items = selectedMediaItems();
-  const useFiles = needsFilesDownload(items);
+  const photoLibraryMedia = items.length > 0 && items.every((item) => item.mediaType);
+  const useFiles = photoLibraryMedia && needsFilesDownload(items);
   const save = bar.querySelector('[data-save-selected-media]');
   save.disabled = !count;
-  save.hidden = useFiles;
+  save.hidden = !canSaveToPhotos || !photoLibraryMedia || useFiles;
   const original = bar.querySelector('[data-media-download-one]');
-  original.hidden = !useFiles || items.length !== 1;
+  original.hidden = items.length !== 1;
   if (!original.hidden) {
     original.href = originalDownloadURL(items[0].path);
     original.dataset.trackDownload = items[0].name;
   }
-  bar.querySelector('#share-media-archive-form').hidden = !useFiles || items.length < 2;
+  bar.querySelector('#share-media-archive-form').hidden = items.length < 2;
   const help = bar.querySelector('[data-media-files-help]');
   help.hidden = !useFiles;
   if (useFiles && items.length === 1 && items[0].media === 'video') {
@@ -472,7 +473,7 @@ function setMediaSelection(enabled) {
   if (enabled) updateMediaSelection();
 }
 
-function mediaGallery(files, canSelect) {
+function mediaGallery(files) {
   const folders = files.filter((item) => item.kind === 'folder');
   const media = files.filter((item) => item.media);
   const tiles = media.map((item) => {
@@ -488,8 +489,8 @@ function mediaGallery(files, canSelect) {
           ${thumbnail}${item.media === 'video' ? '<span class="share-play">▶</span>' : ''}</span>
         <span class="share-media-name break">${escape(item.name)}</span>
       </button>
-      ${canSelect && item.mediaType ? `<label class="share-select share-media-checkbox" hidden><input type="checkbox" data-select-media
-        value="${path}" aria-label="Select ${escape(item.name)}"></label>` : ''}
+      <label class="share-select share-media-checkbox" hidden><input type="checkbox" data-select-media
+        value="${path}" aria-label="Select ${escape(item.name)}"></label>
     </div>`;
   });
   return `
@@ -497,12 +498,12 @@ function mediaGallery(files, canSelect) {
       `<a class="button secondary small break" data-share-path="${pathAttribute(item.path)}" data-share-folder-link href="${escape(address(item.path))}">${escape(item.name)}</a>`).join('')}</nav>` : ''}
     <div class="share-media-grid" data-share-order>${tiles.join('')}</div>
     <div class="surface empty" data-empty-media hidden><h2>No media in this folder</h2></div>
-    ${canSelect ? `<div class="row spread share-selection-bar" data-media-selection-bar hidden>
+    ${media.length ? `<div class="row spread share-selection-bar" data-media-selection-bar hidden>
       <strong data-media-selection-count role="status"></strong>
       <div class="row">
         <button type="button" class="button plain small" data-clear-selected-media>Clear</button>
-        <button type="button" class="button primary small" data-save-selected-media>Save to Photos</button>
-        <a class="button primary small" data-media-download-one data-track-download hidden>Download to Files</a>
+        <button type="button" class="button secondary small" data-save-selected-media hidden>Save to Photos</button>
+        <a class="button primary small" data-media-download-one data-track-download hidden>Download</a>
         <form id="share-media-archive-form" method="post" action="${shareArchiveURL()}" hidden>
           <input type="hidden" name="paths">
           <button type="submit" class="button primary small">Download ZIP</button>
@@ -804,7 +805,7 @@ function listing(share) {
   shareAppLink.hidden = !selectable;
   const canUpload = writable && (share.kind === 'folder' || (collection && !share.path));
   const files = sortedShareItems(share.items || []);
-  const canSelectMedia = canSaveToPhotos && files.some((item) => item.mediaType);
+  const canSelectMedia = files.some((item) => item.media);
   currentPath = share.path;
   currentView ||= share.mediaOnly ? 'media' : 'files';
   currentFiles = new Map(files.map((item) => [item.path, item]));
@@ -857,7 +858,7 @@ function listing(share) {
         </form>` : ''}
       </div>
     </details>` : ''}
-    <section data-share-panel="media" aria-label="Shared media"${currentView === 'media' ? '' : ' hidden'}>${mediaGallery(files, canSelectMedia)}</section>
+    <section data-share-panel="media" aria-label="Shared media"${currentView === 'media' ? '' : ' hidden'}>${mediaGallery(files)}</section>
     <section data-share-panel="files" aria-label="Shared files"${currentView === 'files' ? '' : ' hidden'}>
     <div class="share-list">
       ${files.length ? `<div class="surface table-panel"><table class="data-table guest-file-table" role="table" aria-label="Shared files">
@@ -1148,6 +1149,7 @@ document.addEventListener('click', (event) => {
 });
 
 function mediaActionItem(target) {
+  if (selectingMedia) return;
   const tile = target.closest('[data-preview-path]');
   if (tile) return currentFiles.get(tile.dataset.previewPath);
 }

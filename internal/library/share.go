@@ -4,7 +4,9 @@ package library
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"path"
@@ -267,6 +269,8 @@ func SharedVideo(w http.ResponseWriter, r *http.Request, workspace *storage.Work
 			ready()
 			return
 		}
+		version := fmt.Sprintf("%q/%q/%q/%q/%d", workspace.Root.Name(), ownerPath, requested, fileVersion(info), info.Size())
+		w.Header().Set("ETag", fmt.Sprintf("\"%x\"", sha256.Sum256([]byte(version))))
 		serveOriginal(w, r, file, info, info.Name())
 	})
 }

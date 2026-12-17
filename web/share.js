@@ -423,8 +423,9 @@ function updateMediaSelection() {
   all.textContent = visible > 0 && count === visible ? 'Clear Selection' : 'Select All';
   all.disabled = visible === 0;
   bar.hidden = !count;
-  bar.querySelector('[data-media-selection-count]').textContent = `${count} selected`;
   const items = selectedMediaItems();
+  const totalSize = items.reduce((total, item) => total + (item.size || 0), 0);
+  bar.querySelector('[data-media-selection-count]').textContent = `${count} selected · ${size(totalSize)}`;
   const photoLibraryMedia = items.length > 0 && items.every((item) => item.mediaType);
   const useFiles = photoLibraryMedia && needsFilesDownload(items);
   const save = bar.querySelector('[data-save-selected-media]');
@@ -1008,11 +1009,14 @@ claimForm.addEventListener('submit', async (event) => {
   send.disabled = true;
   feedback(output, '');
   try {
-    const result = await request('/api/public/shares/claim', {
+    const options = {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({token}),
-    });
+    };
+    const {id} = await request('/api/public/shares/resolve', options);
+    if (location.hash.slice(1) !== token) return;
+    const result = await request(`/api/public/shares/${encodeURIComponent(id)}/claim`, options);
     if (location.hash.slice(1) !== token) return;
     setShareId(result.id);
     currentPath = '';

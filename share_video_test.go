@@ -145,10 +145,50 @@ func TestPublicShareVideoHandoff(t *testing.T) {
 			if session, err := store.Session(test.id, cookie.Value); err != nil || session.Uses != 1 {
 				t.Fatalf("handoff changed the number of link uses: %v, %v", session.Uses, err)
 			}
+			probe := httptest.NewRequest("HEAD", handoff, nil)
+			probe.Header.Set("Authorization", "Bearer "+grant.Token)
+			probe.Header.Set(videoResumeHeader, "1")
+			probed := httptest.NewRecorder()
+			handler.ServeHTTP(probed, probe)
+			resume := probed.Header().Get(videoResumeHeader)
+			etag := probed.Header().Get("ETag")
+			if probed.Code != 200 || probed.Header().Get("Content-Length") != "14" || resume == "" || etag == "" {
+				t.Fatalf("missing resumable video metadata: %d %v", probed.Code, probed.Header())
+			}
+			app.shareVideoGrants.mu.Lock()
+			delete(app.shareVideoGrants.grants, grant.Token)
+			app.shareVideoGrants.mu.Unlock()
+			send("GET", handoff, "", grant.Token, nil, 404)
+			send("GET", "/api/public/shares/"+test.id, "", resume, nil, 404)
+			send("GET", "/api/public/shares/11111111111111111111111111111111/video-handoff", "", resume, nil, 404)
+			opened, err := shares.Open(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path, secret, err := opened.OpenVideoResume(test.id, resume)
+			if err != nil || path != test.path || secret != cookie.Value {
+				t.Fatalf("resume credential could not be read after opening the store: %v", err)
+			}
+			part := httptest.NewRequest("GET", handoff, nil)
+			part.Header.Set("Authorization", "Bearer "+resume)
+			part.Header.Set("Range", "bytes=9-13")
+			part.Header.Set("If-Match", etag)
+			received := httptest.NewRecorder()
+			handler.ServeHTTP(received, part)
+			if received.Code != 206 || received.Header().Get("Content-Range") != "bytes 9-13/14" || received.Body.String() != "video" {
+				t.Fatalf("resume returned %d %v %q", received.Code, received.Header(), received.Body.String())
+			}
+			part.Header.Set("If-Match", "\"old-version\"")
+			stale := httptest.NewRecorder()
+			handler.ServeHTTP(stale, part)
+			if stale.Code != http.StatusPreconditionFailed {
+				t.Fatalf("a stale resume validator returned %d", stale.Code)
+			}
 			if err := store.Revoke(owner.ID, test.id); err != nil {
 				t.Fatal(err)
 			}
 			send("GET", handoff, "", grant.Token, nil, 404)
+			send("GET", handoff, "", resume, nil, 404)
 		})
 	}
 }

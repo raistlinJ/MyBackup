@@ -16,6 +16,7 @@ import (
 )
 
 const shareVideoGrantLifetime = 5 * time.Minute
+const videoResumeHeader = "X-MyBackup-Video-Resume"
 
 type shareVideoGrant struct {
 	id, path, session string
@@ -95,19 +96,36 @@ func (app *webApp) downloadShareVideo(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	id := r.PathValue("id")
 	token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !bearer || len(token) != 64 {
+	if !bearer {
 		shareError(w, shares.ErrUnavailable)
 		return
 	}
-	grant, ok := app.shareVideoGrants.lookup(id, token, time.Now())
-	if !ok {
-		shareError(w, shares.ErrUnavailable)
-		return
+	grant, isLaunch := app.shareVideoGrants.lookup(id, token, time.Now())
+	resume := token
+	if !isLaunch {
+		path, secret, err := app.shares.OpenVideoResume(id, token)
+		if err != nil {
+			shareError(w, err)
+			return
+		}
+		grant = shareVideoGrant{id: id, path: path, session: secret}
 	}
 	share, workspace, ok := app.shareSession(w, id, grant.session)
-	if ok {
-		app.sharedVideo(w, r, share, workspace, grant.path, nil)
+	if !ok {
+		return
 	}
+	if r.Header.Get(videoResumeHeader) == "1" {
+		if isLaunch {
+			var err error
+			resume, err = app.shares.SealVideoResume(id, grant.path, grant.session)
+			if err != nil {
+				shareError(w, err)
+				return
+			}
+		}
+		w.Header().Set(videoResumeHeader, resume)
+	}
+	app.sharedVideo(w, r, share, workspace, grant.path, nil)
 }
 
 func (app *webApp) sharedVideo(w http.ResponseWriter, r *http.Request, share shares.Share, workspace *storage.Workspace, path string, ready func()) {

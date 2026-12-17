@@ -281,6 +281,25 @@ func TestPublicShares(t *testing.T) {
 		call(ownerClient, "POST", "/api/shares", `{"path":"Shared","mode":"read","maxUses":-1}`, "", 400)
 		call(ownerClient, "POST", "/api/shares", `{"path":"Shared","mode":"read","neverExpires":true,"expiresInHours":1}`, "", 400)
 	})
+	t.Run("reopen a one-use share in the same browser", func(t *testing.T) {
+		id, token := create("read", "Shared")
+		path := "/api/public/shares/" + id
+		body := claim(token)
+		browser := newClient()
+		// Older pages may already have issued a path-scoped guest cookie.
+		call(browser, "POST", "/api/public/shares/claim", body, "", 200)
+		resolved := call(browser, "POST", "/api/public/shares/resolve", body, "", 200)
+		var target struct{ ID string }
+		if err := json.Unmarshal(resolved, &target); err != nil || target.ID != id {
+			t.Fatalf("could not resolve the used share: %s, %v", resolved, err)
+		}
+		call(browser, "POST", path+"/claim", body, "", 200)
+		call(browser, "GET", path, "", "", 200)
+		call(newClient(), "POST", path+"/claim", body, "", 404)
+		call(browser, "POST", readPath+"/claim", body, "", 404)
+		call(ownerClient, "DELETE", "/api/shares/"+id, "", "", 204)
+		call(browser, "POST", path+"/claim", body, "", 404)
+	})
 	t.Run("edit link settings", func(t *testing.T) {
 		id, token := create("read", "Shared")
 		path := "/api/shares/" + id

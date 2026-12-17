@@ -35,6 +35,8 @@ func (app *webApp) registerShares(root, api *http.ServeMux, webRoot fs.FS) {
 		http.ServeFileFS(w, r, webRoot, "share.html")
 	})
 	root.HandleFunc("POST /api/public/shares/claim", app.claimShare)
+	root.HandleFunc("POST /api/public/shares/resolve", app.resolveShare)
+	root.HandleFunc("POST /api/public/shares/{id}/claim", app.claimShare)
 	root.HandleFunc("GET /api/public/shares/{id}", app.browseShare)
 	root.HandleFunc("GET /api/public/shares/{id}/file", app.trackedShareDownload(app.downloadShare))
 	root.HandleFunc("POST /api/public/shares/{id}/video-handoff", app.createShareVideoGrant)
@@ -235,19 +237,47 @@ func (app *webApp) revokeShare(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (app *webApp) claimShare(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		Token string `json:"token"`
-	}
+type shareClaim struct {
+	Token string `json:"token"`
+}
+
+func (app *webApp) resolveShare(w http.ResponseWriter, r *http.Request) {
+	var input shareClaim
 	if !readJSON(w, r, &input) {
 		return
 	}
-	share, secret, expiresAt, err := app.shares.Claim(input.Token, app.shareOwnerAvailable)
+	id, err := app.shares.ResolveLink(input.Token)
+	if err != nil {
+		shareError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeJSON(w, http.StatusOK, map[string]string{"id": id})
+}
+
+func (app *webApp) claimShare(w http.ResponseWriter, r *http.Request) {
+	var input shareClaim
+	if !readJSON(w, r, &input) {
+		return
+	}
+	var share shares.Share
+	var secret string
+	var expiresAt time.Time
+	var err error
+	if id := r.PathValue("id"); id != "" {
+		if cookie, cookieErr := r.Cookie(shareCookie); cookieErr == nil {
+			secret = cookie.Value
+		}
+		share, secret, expiresAt, err = app.shares.ClaimWithSession(input.Token, id, secret, app.shareOwnerAvailable)
+	} else {
+		share, secret, expiresAt, err = app.shares.Claim(input.Token, app.shareOwnerAvailable)
+	}
 	if err != nil {
 		shareError(w, err)
 		return
 	}
 	app.setShareCookie(w, share.ID, secret, expiresAt)
+	w.Header().Set("Cache-Control", "private, no-store")
 	writeJSON(w, http.StatusOK, struct {
 		ID string `json:"id"`
 	}{share.ID})

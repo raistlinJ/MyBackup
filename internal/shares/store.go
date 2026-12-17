@@ -383,19 +383,53 @@ func (s *Store) Revoke(userID, id string) error {
 }
 
 func (s *Store) Claim(token string, ownerActive func(Share) bool) (Share, string, time.Time, error) {
-	if len(token) != hex.EncodedLen(secretBytes) {
-		return Share{}, "", time.Time{}, ErrUnavailable
-	}
-	linkDigest := digest(token)
+	return s.claim(token, "", "", ownerActive)
+}
+
+// ResolveLink gives the browser the path where its guest cookie is scoped.
+func (s *Store) ResolveLink(token string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	id, exists := s.links[linkDigest]
-	entry := s.records[id]
-	now := s.now().UTC()
-	if !exists || !entry.active(now) || !entry.acceptsClaims() || !s.folderAvailable(entry) || ownerActive != nil && !ownerActive(entry.snapshot()) {
+	entry, ok := s.linkRecord(token, s.now())
+	if !ok {
+		return "", ErrUnavailable
+	}
+	return entry.ID, nil
+}
+
+func (s *Store) ClaimWithSession(token, id, secret string, ownerActive func(Share) bool) (Share, string, time.Time, error) {
+	if id == "" {
 		return Share{}, "", time.Time{}, ErrUnavailable
 	}
-	secret := randomHex(secretBytes)
+	return s.claim(token, id, secret, ownerActive)
+}
+
+func (s *Store) linkRecord(token string, now time.Time) (record, bool) {
+	if len(token) != hex.EncodedLen(secretBytes) {
+		return record{}, false
+	}
+	id, valid := s.links[digest(token)]
+	entry := s.records[id]
+	return entry, valid && entry.active(now) && s.folderAvailable(entry)
+}
+
+func (s *Store) claim(token, id, secret string, ownerActive func(Share) bool) (Share, string, time.Time, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now().UTC()
+	entry, valid := s.linkRecord(token, now)
+	if !valid || (id != "" && id != entry.ID) || (ownerActive != nil && !ownerActive(entry.snapshot())) {
+		return Share{}, "", time.Time{}, ErrUnavailable
+	}
+	if _, expires, valid := s.sessionRecord(entry.ID, secret); valid {
+		share := entry.snapshot()
+		share.SessionExpiresAt = expires
+		return share, secret, expires, nil
+	}
+	if !entry.acceptsClaims() {
+		return Share{}, "", time.Time{}, ErrUnavailable
+	}
+	secret = randomHex(secretBytes)
 	entry.ClaimedAt = &now
 	entry.Uses++
 	expires := earlierDeadline(sessionDeadline(now, entry.SessionHours), entry.ExpiresAt)
@@ -408,7 +442,7 @@ func (s *Store) Claim(token string, ownerActive func(Share) bool) (Share, string
 	sessions[digest(secret)] = expires
 	entry.Sessions = sessions
 	updated := s.activeRecords(now)
-	updated[id] = entry
+	updated[entry.ID] = entry
 	if err := s.save(updated); err != nil {
 		return Share{}, "", time.Time{}, err
 	}

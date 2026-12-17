@@ -726,6 +726,7 @@ function renderMedia(direction = 1) {
   viewer.photoSave = {controller: viewer.previewRequest};
   const {signal} = viewer.previewRequest;
 
+  mediaDialog.classList.toggle('media-viewer', item.media === 'image' || item.media === 'video');
   mediaDialog.querySelector('h2').textContent = item.name;
   mediaDialog.querySelector('[data-photo-download]').innerHTML = photoDownloadButton(item, originalDownloadURL(item.path), {
     appearance: useFiles && !useApp ? 'primary' : 'secondary', label: useFiles ? 'Download to Files' : 'Download', track: true,
@@ -767,7 +768,10 @@ function renderMedia(direction = 1) {
   status.textContent = 'Loading preview…';
   player.controls = true;
   player.preload = 'metadata';
-  if (item.media === 'video') player.playsInline = true;
+  if (item.media === 'video') {
+    player.playsInline = true;
+    player.poster = mediaEndpoint(item.path, 'thumbnail');
+  }
   signal.addEventListener('abort', () => {
     player.pause();
     player.removeAttribute('src');

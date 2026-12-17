@@ -1336,9 +1336,9 @@ async function uploadFiles(_, form) {
   details.querySelector('summary').textContent = skipped + rejected > issues.length ? `First ${issues.length} upload issues` : 'Upload details';
 }
 
-function showDialog(title, body, wide = false) {
+function showDialog(title, body, layout = '') {
   stopImageViewer();
-  dialog.classList.toggle('wide', wide);
+  dialog.className = layout ? `dialog ${layout}` : 'dialog';
   dialog.innerHTML = `<header class="dialog-header"><h2 id="dialog-title">${escape(title)}</h2><button type="button" class="button plain icon-only dialog-close" data-action="close" aria-label="Close">${icon('close')}</button></header><div class="dialog-body">${body}</div>`;
   if (!dialog.open) dialog.showModal();
 }
@@ -1352,7 +1352,8 @@ function preview(path) {
   </nav><p class="form-error" data-image-error role="alert" hidden></p>` : '';
   const text = item.kind === 'file' && item.previewable;
   const player = text ? '<section class="text-preview" aria-label="Text preview"><p class="subtle" role="status">Loading preview…</p></section>' : `<div class="preview">${previewPlayer(item)}</div>`;
-  showDialog(item.name, `${player}${controls}<div class="row spread preview-details">${previewDetails(item)}</div>`, true);
+  const layout = item.kind === 'image' || item.kind === 'video' ? 'media-viewer' : 'wide';
+  showDialog(item.name, `${player}${controls}<div class="row spread preview-details">${previewDetails(item)}</div>`, layout);
   if (item.kind === 'image') {
     startImageViewer(item);
     loadImagePreview(item);
